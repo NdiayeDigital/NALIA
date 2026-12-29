@@ -102,12 +102,16 @@ export async function createPublicBooking(input: {
   void sendPushToBookingAudience({
     salonId: result.salon.id,
     clientPhoneNormalized: result.normalizedPhone,
+    bookingId: result.bookingId,
+    kind: "booking_created",
     message: {
       title: "Réservation confirmée",
       body: `${result.clientName} · ${result.service.name}`,
       url: `/ticket/${result.reference}?token=${encodeURIComponent(result.rawToken)}`,
       tag: `booking-${result.reference}`,
     },
+  }).catch(error => {
+    console.warn("[Booking] push dispatch failed:", error instanceof Error ? error.message : "unknown");
   });
   return result;
 }

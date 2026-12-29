@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS `bookings` (
   CONSTRAINT `bookings_id` PRIMARY KEY(`id`),
   CONSTRAINT `bookings_reference_unique` UNIQUE(`reference`),
   CONSTRAINT `bookings_ticket_hash_unique` UNIQUE(`ticketTokenHash`),
-  CONSTRAINT `bookings_salon_start_unique` UNIQUE(`salonId`,`startsAt`),
+  INDEX `bookings_salon_start_idx` (`salonId`,`startsAt`),
   CONSTRAINT `bookings_salon_fk` FOREIGN KEY (`salonId`) REFERENCES `salons`(`id`),
   CONSTRAINT `bookings_client_fk` FOREIGN KEY (`clientId`) REFERENCES `clients`(`id`),
   CONSTRAINT `bookings_service_fk` FOREIGN KEY (`serviceId`) REFERENCES `services`(`id`)

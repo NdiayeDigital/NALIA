@@ -1,4 +1,4 @@
-import { int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -75,7 +75,7 @@ export const bookings = mysqlTable("bookings", {
   checkedInAt: timestamp("checkedInAt"),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-}, table => ({ bookingSlotIdx: uniqueIndex("bookings_salon_start_idx").on(table.salonId, table.startsAt) }));
+}, table => ({ bookingSlotIdx: index("bookings_salon_start_idx").on(table.salonId, table.startsAt) }));
 
 export const pushSubscriptions = mysqlTable("push_subscriptions", {
   id: int("id").autoincrement().primaryKey(),
