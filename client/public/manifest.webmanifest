@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "name": "NALIA — Réservation & gestion",
+  "short_name": "NALIA",
+  "description": "Réservez auprès de votre salon et gérez vos rendez-vous avec NALIA.",
+  "lang": "fr-FR",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f7f5f0",
+  "theme_color": "#3b2438",
+  "icons": [
+    { "src": "/brand/nalia-app-icon.png", "sizes": "262x262", "type": "image/png", "purpose": "any" }
+  ]
+}
