@@ -1,51 +1,19 @@
-import { and, eq, isNull } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/mysql2";
-import mysql from "mysql2/promise";
+﻿import { and, eq, isNull } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
 import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from './_core/env';
+import { ENV } from "./_core/env";
 
-// The managed database closes a connection after about 340 seconds without
-// traffic, and TCP keep-alive does not prevent it. Keep this pool when changing
-// the file: it closes idle connections first, so a request after a quiet period
-// does not pick up a connection the server already dropped.
-const IDLE_TIMEOUT_MS = 240_000;
-const CONNECTION_LOST_CODES = new Set(["PROTOCOL_CONNECTION_LOST", "ECONNRESET", "EPIPE"]);
-
-function isConnectionLost(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && CONNECTION_LOST_CODES.has(code);
-}
-
-function isReadStatement(query: unknown): boolean {
-  const sql = typeof query === "string" ? query : (query as { sql?: unknown } | null)?.sql;
-  return typeof sql === "string" && /^\s*(select|show)\b/i.test(sql);
-}
-
+// Supabase/Postgres connection.
+// In serverless environments, prefer Supabase's connection pooler URI.
 function createDb(uri: string) {
-  const pool = mysql.createPool({
-    uri,
-    connectionLimit: 10,
-    // mysql2 closes idle connections only when maxIdle is below connectionLimit.
-    maxIdle: 5,
-    idleTimeout: IDLE_TIMEOUT_MS,
+  const client = postgres(uri, {
+    prepare: false,
+    max: 5,
+    idle_timeout: 20,
+    connect_timeout: 10,
   });
-
-  // Retry a read once on another connection when its connection was lost.
-  // Writes are not retried: a lost connection cannot tell whether they applied.
-  for (const method of ["query", "execute"] as const) {
-    const run = pool[method].bind(pool) as (...args: unknown[]) => Promise<unknown>;
-    const runWithRetry = async (...args: unknown[]) => {
-      try {
-        return await run(...args);
-      } catch (error) {
-        if (!isReadStatement(args[0]) || !isConnectionLost(error)) throw error;
-        return run(...args);
-      }
-    };
-    Object.assign(pool, { [method]: runWithRetry });
-  }
-
-  return drizzle(pool);
+  return drizzle(client);
 }
 
 let _db: ReturnType<typeof createDb> | null = null;
@@ -63,22 +31,6 @@ export async function getDb() {
   return _db;
 }
 
-function getAffectedRows(result: unknown): number {
-  const header = Array.isArray(result) ? result[0] : result;
-  const affectedRows = (header as { affectedRows?: unknown } | null)?.affectedRows;
-  return typeof affectedRows === "number" ? affectedRows : 0;
-}
-
-function isDuplicateEntryError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    const candidate = current as { code?: unknown; errno?: unknown; cause?: unknown };
-    if (candidate.code === "ER_DUP_ENTRY" || candidate.errno === 1062) return true;
-    current = candidate.cause;
-  }
-  return false;
-}
-
 function safeDbErrorCode(error: unknown): string {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
@@ -92,6 +44,17 @@ function safeDbErrorCode(error: unknown): string {
     current = candidate.cause;
   }
   return "UNKNOWN";
+}
+
+function isDuplicateEntryError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
+    const candidate = current as { code?: unknown; errno?: unknown; cause?: unknown };
+    // Postgres unique violation
+    if (candidate.code === "23505") return true;
+    current = candidate.cause;
+  }
+  return false;
 }
 
 function buildUserWrite(user: InsertUser): {
@@ -128,8 +91,8 @@ function buildUserWrite(user: InsertUser): {
     values.role = user.role;
     updateSet.role = user.role;
   } else if (user.openId === ENV.ownerOpenId) {
-    values.role = 'admin';
-    updateSet.role = 'admin';
+    values.role = "admin";
+    updateSet.role = "admin";
   }
 
   if (!values.lastSignedIn) {
@@ -151,7 +114,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   }
 
   try {
-    await db.insert(users).values(values).onDuplicateKeyUpdate({
+    await db.insert(users).values(values).onConflictDoUpdate({
+      target: users.openId,
       set: updateSet,
     });
   } catch (error) {
@@ -171,8 +135,12 @@ export async function createUserIfAbsent(
     throw new Error("Database is not available");
   }
   try {
-    await db.insert(users).values(values);
-    return { inserted: true };
+    const rows = await db
+      .insert(users)
+      .values(values)
+      .onConflictDoNothing({ target: users.openId })
+      .returning({ id: users.id });
+    return { inserted: rows.length > 0 };
   } catch (error) {
     if (isDuplicateEntryError(error)) {
       return { inserted: false };
@@ -208,8 +176,8 @@ export async function updateUserTeamRole(
   const result = await db.update(users).set({ teamRole, lastSignedIn }).where(and(
     eq(users.openId, openId),
     expectedRole === null ? isNull(users.teamRole) : eq(users.teamRole, expectedRole),
-  ));
-  return { updated: getAffectedRows(result) === 1 };
+  )).returning({ id: users.id });
+  return { updated: result.length === 1 };
 }
 
 // TODO: add feature queries here as your schema grows.

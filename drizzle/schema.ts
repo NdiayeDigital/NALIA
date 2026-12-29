@@ -1,103 +1,112 @@
-import { index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+﻿import { boolean, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
 
-export const users = mysqlTable("users", {
-  id: int("id").autoincrement().primaryKey(),
+export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
+export const salonStatusEnum = pgEnum("salon_status", ["pending", "approved", "rejected", "suspended"]);
+export const salonPlanEnum = pgEnum("salon_plan", ["free", "monthly", "annual"]);
+export const salonMemberRoleEnum = pgEnum("salon_member_role", ["principal", "Planning", "Accueil", "Clientèle", "Catalogue"]);
+export const serviceCategoryEnum = pgEnum("service_category", ["coiffure", "maquillage"]);
+export const bookingStatusEnum = pgEnum("booking_status", ["confirmed", "checked_in", "cancelled"]);
+export const notificationKindEnum = pgEnum("notification_kind", ["booking_created", "booking_cancelled", "booking_checked_in"]);
+export const notificationStatusEnum = pgEnum("notification_status", ["pending", "sent", "failed"]);
+
+export const users = pgTable("users", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   openId: varchar("openId", { length: 64 }).notNull().unique(),
   name: text("name"),
   email: varchar("email", { length: 320 }),
   loginMethod: varchar("loginMethod", { length: 64 }),
   teamRole: varchar("teamRole", { length: 64 }),
-  role: mysqlEnum("role", ["user", "admin"]).default("user").notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-  lastSignedIn: timestamp("lastSignedIn").defaultNow().notNull(),
+  role: userRoleEnum("role").default("user").notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
+  lastSignedIn: timestamp("lastSignedIn", { withTimezone: true }).defaultNow().notNull(),
 });
 
-export const salons = mysqlTable("salons", {
-  id: int("id").autoincrement().primaryKey(),
-  ownerUserId: int("ownerUserId").notNull().references(() => users.id),
+export const salons = pgTable("salons", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  ownerUserId: integer("ownerUserId").notNull().references(() => users.id),
   name: varchar("name", { length: 160 }).notNull(),
   publicCode: varchar("publicCode", { length: 32 }).notNull().unique(),
   description: text("description"),
   city: varchar("city", { length: 100 }).notNull(),
   address: varchar("address", { length: 255 }),
   phone: varchar("phone", { length: 32 }),
-  status: mysqlEnum("status", ["pending", "approved", "rejected", "suspended"]).default("pending").notNull(),
-  plan: mysqlEnum("plan", ["free", "monthly", "annual"]).default("free").notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  status: salonStatusEnum("status").default("pending").notNull(),
+  plan: salonPlanEnum("plan").default("free").notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
 }, table => ({ publicCodeIdx: uniqueIndex("salons_publicCode_idx").on(table.publicCode) }));
 
-export const salonMembers = mysqlTable("salon_members", {
-  id: int("id").autoincrement().primaryKey(),
-  salonId: int("salonId").notNull().references(() => salons.id),
-  userId: int("userId").notNull().references(() => users.id),
-  role: mysqlEnum("role", ["principal", "Planning", "Accueil", "Clientèle", "Catalogue"]).default("principal").notNull(),
-  active: int("active").default(1).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
+export const salonMembers = pgTable("salon_members", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
+  userId: integer("userId").notNull().references(() => users.id),
+  role: salonMemberRoleEnum("role").default("principal").notNull(),
+  active: boolean("active").default(true).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
 }, table => ({ membershipIdx: uniqueIndex("salon_members_salon_user_idx").on(table.salonId, table.userId) }));
 
-export const services = mysqlTable("services", {
-  id: int("id").autoincrement().primaryKey(),
-  salonId: int("salonId").notNull().references(() => salons.id),
+export const services = pgTable("services", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
   name: varchar("name", { length: 160 }).notNull(),
   description: text("description"),
-  category: mysqlEnum("category", ["coiffure", "maquillage"]).notNull(),
-  durationMinutes: int("durationMinutes").notNull(),
-  priceXof: int("priceXof").notNull(),
-  active: int("active").default(1).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  category: serviceCategoryEnum("category").notNull(),
+  durationMinutes: integer("durationMinutes").notNull(),
+  priceXof: integer("priceXof").notNull(),
+  active: boolean("active").default(true).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 
-export const clients = mysqlTable("clients", {
-  id: int("id").autoincrement().primaryKey(),
-  salonId: int("salonId").notNull().references(() => salons.id),
+export const clients = pgTable("clients", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
   name: varchar("name", { length: 160 }).notNull(),
   phone: varchar("phone", { length: 32 }).notNull(),
   email: varchar("email", { length: 320 }),
   phoneNormalized: varchar("phoneNormalized", { length: 32 }).notNull(),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
 }, table => ({ clientTenantPhoneIdx: uniqueIndex("clients_salon_phone_idx").on(table.salonId, table.phoneNormalized) }));
 
-export const bookings = mysqlTable("bookings", {
-  id: int("id").autoincrement().primaryKey(),
+export const bookings = pgTable("bookings", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   reference: varchar("reference", { length: 24 }).notNull().unique(),
   ticketTokenHash: varchar("ticketTokenHash", { length: 128 }).notNull().unique(),
-  salonId: int("salonId").notNull().references(() => salons.id),
-  clientId: int("clientId").notNull().references(() => clients.id),
-  serviceId: int("serviceId").notNull().references(() => services.id),
-  startsAt: timestamp("startsAt").notNull(),
-  endsAt: timestamp("endsAt").notNull(),
-  priceXof: int("priceXof").notNull(),
-  status: mysqlEnum("status", ["confirmed", "checked_in", "cancelled"]).default("confirmed").notNull(),
-  checkedInAt: timestamp("checkedInAt"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-}, table => ({ bookingSlotIdx: index("bookings_salon_start_idx").on(table.salonId, table.startsAt) }));
+  salonId: integer("salonId").notNull().references(() => salons.id),
+  clientId: integer("clientId").notNull().references(() => clients.id),
+  serviceId: integer("serviceId").notNull().references(() => services.id),
+  startsAt: timestamp("startsAt", { withTimezone: true }).notNull(),
+  endsAt: timestamp("endsAt", { withTimezone: true }).notNull(),
+  priceXof: integer("priceXof").notNull(),
+  status: bookingStatusEnum("status").default("confirmed").notNull(),
+  checkedInAt: timestamp("checkedInAt", { withTimezone: true }),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
+}, table => ({ bookingSlotIdx: uniqueIndex("bookings_salon_start_idx").on(table.salonId, table.startsAt) }));
 
-export const pushSubscriptions = mysqlTable("push_subscriptions", {
-  id: int("id").autoincrement().primaryKey(),
+export const pushSubscriptions = pgTable("push_subscriptions", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   endpoint: varchar("endpoint", { length: 2048 }).notNull().unique(),
   p256dh: varchar("p256dh", { length: 255 }).notNull(),
   auth: varchar("auth", { length: 255 }).notNull(),
-  salonId: int("salonId").references(() => salons.id),
+  salonId: integer("salonId").references(() => salons.id),
   clientPhoneNormalized: varchar("clientPhoneNormalized", { length: 32 }),
-  userId: int("userId").references(() => users.id),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  lastUsedAt: timestamp("lastUsedAt"),
+  userId: integer("userId").references(() => users.id),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  lastUsedAt: timestamp("lastUsedAt", { withTimezone: true }),
 });
 
-export const notificationEvents = mysqlTable("notification_events", {
-  id: int("id").autoincrement().primaryKey(),
-  bookingId: int("bookingId").references(() => bookings.id),
-  kind: mysqlEnum("kind", ["booking_created", "booking_cancelled", "booking_checked_in"]).notNull(),
+export const notificationEvents = pgTable("notification_events", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  bookingId: integer("bookingId").references(() => bookings.id),
+  kind: notificationKindEnum("kind").notNull(),
   recipient: varchar("recipient", { length: 320 }).notNull(),
-  status: mysqlEnum("status", ["pending", "sent", "failed"]).default("pending").notNull(),
+  status: notificationStatusEnum("status").default("pending").notNull(),
   errorCode: varchar("errorCode", { length: 64 }),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  sentAt: timestamp("sentAt"),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sentAt", { withTimezone: true }),
 });
 
 export type User = typeof users.$inferSelect;

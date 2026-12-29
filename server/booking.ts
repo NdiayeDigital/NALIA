@@ -26,7 +26,7 @@ export async function getPublicSalon(publicCode: string) {
   const salonRows = await db.select().from(salons).where(and(eq(salons.publicCode, publicCode.trim().toUpperCase()), eq(salons.status, "approved"))).limit(1);
   const salon = salonRows[0];
   if (!salon) return null;
-  const serviceRows = await db.select().from(services).where(and(eq(services.salonId, salon.id), eq(services.active, 1)));
+  const serviceRows = await db.select().from(services).where(and(eq(services.salonId, salon.id), eq(services.active, true)));
   return { salon, services: serviceRows };
 }
 
@@ -61,7 +61,7 @@ export async function createPublicBooking(input: {
     const salonRows = await tx.select().from(salons).where(and(eq(salons.publicCode, input.publicCode.trim().toUpperCase()), eq(salons.status, "approved"))).limit(1);
     const salon = salonRows[0];
     if (!salon) throw new Error("SALON_NOT_FOUND");
-    const serviceRows = await tx.select().from(services).where(and(eq(services.id, input.serviceId), eq(services.salonId, salon.id), eq(services.active, 1))).limit(1);
+    const serviceRows = await tx.select().from(services).where(and(eq(services.id, input.serviceId), eq(services.salonId, salon.id), eq(services.active, true))).limit(1);
     const service = serviceRows[0];
     if (!service) throw new Error("SERVICE_NOT_FOUND");
 
@@ -79,8 +79,8 @@ export async function createPublicBooking(input: {
     if (clientId) {
       await tx.update(clients).set({ name: input.clientName.trim(), email: input.clientEmail?.trim() || null, phone: input.clientPhone.trim(), updatedAt: new Date() }).where(eq(clients.id, clientId));
     } else {
-      const inserted = await tx.insert(clients).values({ salonId: salon.id, name: input.clientName.trim(), phone: input.clientPhone.trim(), email: input.clientEmail?.trim() || null, phoneNormalized: normalizedPhone });
-      clientId = Number(inserted[0].insertId);
+      const inserted = await tx.insert(clients).values({ salonId: salon.id, name: input.clientName.trim(), phone: input.clientPhone.trim(), email: input.clientEmail?.trim() || null, phoneNormalized: normalizedPhone }).returning({ id: clients.id });
+      clientId = inserted[0]!.id;
     }
     const rawToken = makeToken();
     const reference = makeReference();
@@ -94,8 +94,8 @@ export async function createPublicBooking(input: {
       endsAt,
       priceXof: service.priceXof,
       status: "confirmed",
-    });
-    const bookingId = Number(insertedBooking[0].insertId);
+    }).returning({ id: bookings.id });
+    const bookingId = insertedBooking[0]!.id;
     return { bookingId, reference, rawToken, salon, service, clientName: input.clientName.trim(), clientPhone: input.clientPhone.trim(), startsAt: input.startsAt, priceXof: service.priceXof, normalizedPhone };
   });
 
