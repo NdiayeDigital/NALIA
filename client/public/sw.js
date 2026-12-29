@@ -1,91 +1,72 @@
-/* Service Worker NALIA — notifications Web Push & cache sélectif hors-ligne */
-const CACHE_NAME = "nalia-shell-v1";
-const SHELL_ASSETS = [
+﻿const CACHE = "nalia-v1";
+const APP_SHELL = [
+  "/",
+  "/index.html",
   "/manifest.webmanifest",
+  "/icon.svg",
   "/brand/nalia-app-icon.png",
-  "/brand/nalia-wordmark.png",
+  "/brand/nalia-wordmark.png"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS).catch(() => undefined))
-      .then(() => self.skipWaiting()),
+    caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
-      .then(() => self.clients.claim()),
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))
+    ).then(() => self.clients.claim())
   );
 });
 
-function isSafeRelativeUrl(url) {
-  if (typeof url !== "string" || !url) return false;
+function isNavigationRequest(request) {
+  return request.mode === "navigate" || (request.headers.get("accept") || "").includes("text/html");
+}
+
+async function networkFirst(request, fallbackUrl) {
+  const cache = await caches.open(CACHE);
   try {
-    const resolved = new URL(url, self.location.origin);
-    return resolved.origin === self.location.origin;
+    const response = await fetch(request);
+    if (response && response.ok && request.method === "GET") {
+      cache.put(request, response.clone());
+    }
+    return response;
   } catch {
-    return false;
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    if (fallbackUrl) {
+      const fallback = await cache.match(fallbackUrl);
+      if (fallback) return fallback;
+    }
+    return new Response("Hors connexion. Vérifiez votre réseau et réessayez.", {
+      status: 503,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
   }
 }
 
-self.addEventListener("push", (event) => {
-  let payload = {
-    title: "NALIA",
-    body: "Vous avez une nouvelle notification.",
-    url: "/",
-    tag: "nalia-notification",
-  };
-  if (event.data) {
-    try {
-      const parsed = event.data.json();
-      payload = {
-        title: typeof parsed.title === "string" && parsed.title ? parsed.title : payload.title,
-        body: typeof parsed.body === "string" ? parsed.body : payload.body,
-        url: isSafeRelativeUrl(parsed.url) ? parsed.url : "/",
-        tag: typeof parsed.tag === "string" && parsed.tag ? parsed.tag : payload.tag,
-      };
-    } catch {
-      payload.body = event.data.text() || payload.body;
-    }
+async function staleWhileRevalidate(request) {
+  const cache = await caches.open(CACHE);
+  const cached = await cache.match(request);
+  const networkPromise = fetch(request)
+    .then((response) => {
+      if (response && response.ok && request.method === "GET") {
+        cache.put(request, response.clone());
+      }
+      return response;
+    })
+    .catch(() => undefined);
+
+  if (cached) {
+    return cached;
   }
-
-  event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: "/brand/nalia-app-icon.png",
-      badge: "/brand/nalia-app-icon.png",
-      tag: payload.tag,
-      data: { url: payload.url },
-    }),
-  );
-});
-
-self.addEventListener("notificationclick", (event) => {
-  event.notification.close();
-  const rawUrl = event.notification.data?.url;
-  const targetUrl = isSafeRelativeUrl(rawUrl) ? new URL(rawUrl, self.location.origin).href : `${self.location.origin}/`;
-
-  event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
-      for (const client of windowClients) {
-        if (client.url.startsWith(self.location.origin) && "focus" in client) {
-          client.navigate(targetUrl).catch(() => undefined);
-          return client.focus();
-        }
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
-      return undefined;
-    }),
-  );
-});
+  const response = await networkPromise;
+  if (response) return response;
+  return new Response("", { status: 504 });
+}
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -94,36 +75,67 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Ne jamais mettre en cache les API, les données privées, les tickets ni l'administration.
-  const pathname = url.pathname;
-  if (
-    pathname.startsWith("/api/") ||
-    pathname.startsWith("/ticket/") ||
-    pathname.startsWith("/gestion") ||
-    pathname.startsWith("/admin") ||
-    pathname.startsWith("/__manus__/")
-  ) {
+  // API: network-first (do not cache API responses aggressively by default)
+  if (url.pathname.startsWith("/api/")) {
+    event.respondWith(networkFirst(request));
     return;
   }
 
-  // Ressources statiques publiques (brand, gallery, assets Vite hashés) : cache-first.
-  if (
-    pathname.startsWith("/assets/") ||
-    pathname.startsWith("/brand/") ||
-    pathname.startsWith("/gallery/") ||
-    pathname === "/manifest.webmanifest"
-  ) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        if (cached) return cached;
-        return fetch(request).then((response) => {
-          if (response && response.ok && response.type === "basic") {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
-          }
-          return response;
-        });
-      }),
-    );
+  // SPA navigation: network-first, fallback to app shell
+  if (isNavigationRequest(request)) {
+    event.respondWith(networkFirst(request, "/index.html"));
+    return;
   }
+
+  // Static assets/images: stale-while-revalidate
+  if (
+    url.pathname.startsWith("/assets/") ||
+    url.pathname.startsWith("/brand/") ||
+    url.pathname.startsWith("/gallery/") ||
+    /\.(?:png|jpg|jpeg|webp|svg|css|js|woff2?)$/i.test(url.pathname) ||
+    url.pathname === "/manifest.webmanifest"
+  ) {
+    event.respondWith(staleWhileRevalidate(request));
+    return;
+  }
+
+  event.respondWith(networkFirst(request));
+});
+
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : "" };
+  }
+
+  const title = data.title || "NALIA";
+  const options = {
+    body: data.body || "Vous avez une nouvelle notification.",
+    icon: "/brand/nalia-app-icon.png",
+    badge: "/brand/nalia-app-icon.png",
+    tag: data.tag || "nalia-notification",
+    data: { url: data.url || "/" },
+    vibrate: [80, 40, 80],
+    renotify: false,
+  };
+
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientsArr) => {
+      for (const client of clientsArr) {
+        if ("focus" in client && "navigate" in client) {
+          return client.navigate(target).then((c) => (c && c.focus ? c.focus() : c)).catch(() => client.focus());
+        }
+      }
+      return self.clients.openWindow(target);
+    })
+  );
 });

@@ -44,3 +44,19 @@
 .brand-mark .brand-icon{display:block;width:100%;height:100%;object-fit:cover;border-radius:inherit}
 .loader-brand-icon{width:32px;height:32px;border-radius:7px;object-fit:cover}
 .mini-brand-icon,.small-brand-icon{width:23px;height:23px;display:block;object-fit:cover;border-radius:7px}
+
+/* PWA / install / offline */
+.offline-pill,.installed-pill{height:34px;border-radius:7px;padding:0 10px;display:inline-flex;align-items:center;gap:7px;background:#f5eee8;color:#7a5a52;font-size:10px;font-weight:650;border:1px solid #eadfd8;white-space:nowrap}
+.installed-pill{background:#eef4ea;color:#657a5e;border-color:#dce7d6}
+.install-button{cursor:pointer}
+.ticket-offline-note{margin-top:10px;display:inline-flex;align-items:center;gap:8px;padding:8px 10px;border-radius:6px;background:#fbf5e9;border:1px solid #f1e5ce;color:#7a664d;font-size:10px}
+.ticket-pwa-hint{margin:14px 0 0;display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border-radius:7px;background:#f5f1ed;border:1px solid #ece6e1;color:#74696d;font-size:10px;line-height:1.6}
+.ticket-pwa-hint b{color:#5a4955}
+@media (max-width: 700px){
+  .header-actions{gap:8px}
+  .offline-pill,.installed-pill,.install-button{height:32px;padding:0 8px;font-size:9px}
+  .install-button span{display:none}
+}
+@media print{
+  .offline-pill,.installed-pill,.install-button,.ticket-pwa-hint,.ticket-offline-note{display:none!important}
+}

@@ -1,16 +1,36 @@
-{
+﻿{
   "id": "/",
-  "name": "NALIA — Réservation & gestion",
+  "name": "NALIA – Réservation & gestion de salons",
   "short_name": "NALIA",
-  "description": "Réservez auprès de votre salon et gérez vos rendez-vous avec NALIA.",
+  "description": "Réservez auprès de votre salon et gérez vos rendez-vous avec NALIA. Fonctionne aussi en mode installation sur mobile.",
   "lang": "fr-FR",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui", "browser"],
   "orientation": "portrait-primary",
   "background_color": "#f7f5f0",
   "theme_color": "#3b2438",
+  "categories": ["beauty", "business", "lifestyle"],
   "icons": [
-    { "src": "/brand/nalia-app-icon.png", "sizes": "262x262", "type": "image/png", "purpose": "any" }
+    { "src": "/brand/nalia-app-icon.png", "sizes": "262x262", "type": "image/png", "purpose": "any" },
+    { "src": "/brand/nalia-app-icon.png", "sizes": "262x262", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Trouver un salon",
+      "short_name": "Salon",
+      "description": "Entrer un code salon et réserver",
+      "url": "/salon",
+      "icons": [{ "src": "/brand/nalia-app-icon.png", "sizes": "262x262" }]
+    },
+    {
+      "name": "Mon espace",
+      "short_name": "Gestion",
+      "description": "Accéder à l'espace de gestion du salon",
+      "url": "/gestion",
+      "icons": [{ "src": "/brand/nalia-app-icon.png", "sizes": "262x262" }]
+    }
   ]
 }
