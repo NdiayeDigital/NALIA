@@ -18,6 +18,7 @@ export type OtpSessionUser = {
   phone: string | null;
   role: "user" | "admin";
   accountType?: AccountType;
+  mustChangePin?: boolean;
   loginMethod: AuthChannel | "supabase";
   verifiedAt: string;
 };
@@ -32,6 +33,7 @@ export type AdminAccountView = {
   email: string | null;
   accountType: AccountType;
   status: AccountStatus;
+  mustChangePin?: boolean;
   salonCode: string | null;
   createdAt: string;
   lastSignedIn: string;
@@ -57,12 +59,15 @@ type AccountRecord = {
   pinHash: string | null;
   accountType: AccountType;
   status: AccountStatus;
+  mustChangePin?: boolean;
   salonCode: string | null;
   role: "user" | "admin";
   loginMethod: AuthChannel | "supabase";
   createdAt: string;
   lastSignedIn: string;
 };
+
+const PIN_RESET_MARKER = "pin_reset_required";
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
@@ -294,6 +299,7 @@ function toAdminAccountView(account: AccountRecord): AdminAccountView {
     email: account.email,
     accountType: account.accountType,
     status: account.status,
+    mustChangePin: Boolean(account.mustChangePin),
     salonCode: account.salonCode,
     createdAt: account.createdAt,
     lastSignedIn: account.lastSignedIn,
@@ -352,6 +358,7 @@ async function loadAccountFromDbByOpenId(openId: string): Promise<AccountRecord 
       pinHash: row.pinHash ?? null,
       accountType: row.accountType === "salon" ? "salon" : "user",
       status: normalizeAccountStatus(row.accountStatus),
+      mustChangePin: row.teamRole === PIN_RESET_MARKER,
       salonCode,
       role: row.role === "admin" ? "admin" : "user",
       loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -393,6 +400,7 @@ async function syncAccountToDb(
           pinHash: account.pinHash,
           accountType: account.accountType,
           accountStatus: account.status,
+          teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
           loginMethod: account.loginMethod,
           lastSignedIn: new Date(),
         })
@@ -409,6 +417,7 @@ async function syncAccountToDb(
           pinHash: account.pinHash,
           accountType: account.accountType,
           accountStatus: account.status,
+          teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
           loginMethod: account.loginMethod,
           role: "user",
           lastSignedIn: new Date(),
@@ -484,6 +493,7 @@ export async function listAccountsForAdmin(): Promise<AdminAccountView[]> {
           pinHash: row.pinHash ?? null,
           accountType: row.accountType === "salon" ? "salon" : "user",
           status: normalizeAccountStatus(row.accountStatus),
+          mustChangePin: row.teamRole === PIN_RESET_MARKER,
           salonCode,
           role: row.role === "admin" ? "admin" : "user",
           loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -583,7 +593,7 @@ export async function registerPendingAccount(input: {
   city?: string;
   plan?: "free" | "monthly" | "annual";
   ip: string;
-}): Promise<{ ok: true; status: "pending_approval" }> {
+}): Promise<{ ok: true; status: "active" | "pending_approval" }> {
   const ipLimit = checkRateLimit(`signup-pending-ip:${input.ip}`, 10, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
@@ -610,6 +620,8 @@ export async function registerPendingAccount(input: {
   const { salt, hash } = hashSecretPin(cleanPin);
   const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
 
+  // Accounts can log in immediately to access their dashboard on the FREE plan.
+  // Any paid salon plan stays locked in "pending" (effective plan: free) until admin validates payment.
   const account: AccountRecord = {
     id: nextAccountId++,
     openId,
@@ -619,7 +631,7 @@ export async function registerPendingAccount(input: {
     pinSalt: salt,
     pinHash: hash,
     accountType: input.accountType,
-    status: "pending_approval",
+    status: "active",
     salonCode,
     role: "user",
     loginMethod: "phone",
@@ -641,15 +653,15 @@ export async function registerPendingAccount(input: {
 
   const maskedPhone = `${normalized.slice(0, 4)}****${normalized.slice(-2)}`;
   await createBroadcastNotification({
-    title: input.accountType === "salon" ? "Nouveau salon à valider (paiement)" : "Nouvelle cliente à valider",
-    body: `${cleanName} (${maskedPhone})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / accès.`,
+    title: input.accountType === "salon" ? "Nouveau salon inscrit (mode Gratuit)" : "Nouveau compte inscrit",
+    body: `${cleanName} (${maskedPhone})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""} accède en mode Gratuit en attendant la validation du paiement.`,
     audience: "salons",
     salonCode: account.salonCode ?? undefined,
     kind: "system",
     targetUrl: "/#admin",
   }).catch(() => undefined);
 
-  return { ok: true, status: "pending_approval" };
+  return { ok: true, status: "active" };
 }
 
 export async function setAccountStatusByAdmin(input: {
@@ -691,9 +703,42 @@ export async function resetAccountPinByAdmin(input: {
   const { salt, hash } = hashSecretPin(cleanPin);
   account.pinSalt = salt;
   account.pinHash = hash;
+  account.mustChangePin = true;
   pinFailures.delete(input.openId);
   await syncAccountToDb(account);
   return toAdminAccountView(account);
+}
+
+export async function changeOwnPin(input: {
+  openId: string;
+  newPin: string;
+  currentPin?: string;
+  ip: string;
+}): Promise<{ ok: true; mustChangePin: false }> {
+  const rate = checkRateLimit(`pin-change:${input.openId}:${input.ip}`, 10, 15 * 60 * 1000);
+  if (!rate.allowed) throw new Error(`RATE_LIMITED:${rate.retryAfterSeconds}`);
+
+  const account = (await loadAccountFromDbByOpenId(input.openId)) ?? accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  if (account.status !== "active") throw new Error("ACCOUNT_PENDING");
+
+  if (!account.mustChangePin) {
+    const cleanCurrent = (input.currentPin ?? "").replace(/\D/g, "");
+    if (!isValidSecretPin(cleanCurrent) || !verifySecretPin(cleanCurrent, account.pinSalt, account.pinHash)) {
+      throw new Error("INVALID_CREDENTIALS");
+    }
+  }
+
+  const cleanNew = input.newPin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanNew)) throw new Error("INVALID_PIN");
+
+  const { salt, hash } = hashSecretPin(cleanNew);
+  account.pinSalt = salt;
+  account.pinHash = hash;
+  account.mustChangePin = false;
+  pinFailures.delete(input.openId);
+  await syncAccountToDb(account);
+  return { ok: true, mustChangePin: false };
 }
 
 export async function deleteAccountByAdmin(input: { openId: string }): Promise<void> {
@@ -1109,6 +1154,7 @@ export async function loginWithPhonePin(input: {
     phone: account.phone,
     role: "user",
     accountType: account.accountType,
+    mustChangePin: Boolean(account.mustChangePin),
     loginMethod: "phone",
     verifiedAt: new Date().toISOString(),
   };
@@ -1145,6 +1191,7 @@ export async function verifyBearerToken(rawHeader: string | undefined): Promise<
       phone,
       role,
       accountType: stored?.accountType ?? (payload.accountType === "salon" ? "salon" : "user"),
+      mustChangePin: Boolean(stored?.mustChangePin),
       loginMethod: (payload.method === "email" || payload.method === "phone" ? payload.method : "supabase"),
       verifiedAt: typeof payload.verifiedAt === "string" ? payload.verifiedAt : new Date().toISOString(),
     };

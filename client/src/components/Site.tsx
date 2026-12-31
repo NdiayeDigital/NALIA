@@ -17,6 +17,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { getLastTicketUrl } from "@/lib/demoStore";
 import NotificationsBell from "./NotificationsBell";
+import BackgroundRefreshButton from "./BackgroundRefreshButton";
 import SubscriptionFloat from "./SubscriptionFloat";
 
 type BeforeInstallPromptEvent = Event & {
@@ -84,6 +85,7 @@ export function Header({ active = "" }: { active?: string }) {
           {!online && <span className="offline-pill" aria-live="polite"><WifiOff size={14} /> <span>Hors ligne</span></span>}
           {installPrompt && !installed && <button type="button" className="icon-label install-button" onClick={install}><Download size={15} /> <span>Installer</span></button>}
           {installed && <span className="icon-label installed-pill"><Smartphone size={15} /> <span>Installée</span></span>}
+          <BackgroundRefreshButton />
           <NotificationsBell audience="client" />
           {isAuthenticated && user ? (
             <>

@@ -23,6 +23,7 @@ import {
   Users,
 } from "lucide-react";
 import { Footer, Header } from "@/components/Site";
+import PinResetBanner from "@/components/PinResetBanner";
 import { useAuthSession } from "@/contexts/AuthContext";
 import {
   clearClientProfile,
@@ -350,6 +351,8 @@ function ProfileInner() {
             <LogOut size={14} /> Se déconnecter
           </button>
         </div>
+
+        <PinResetBanner />
 
         {/* Hero Identity Card */}
         <section className="profile-hero-card">

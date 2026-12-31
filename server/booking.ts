@@ -351,8 +351,8 @@ export async function registerSalonInDb(input: {
   });
 
   await pushInAppNotification({
-    title: "Nouveau salon en attente",
-    body: `${cleanName} (${cleanCity} · ${publicCode}) attend la validation du paiement.`,
+    title: "Nouveau salon inscrit (mode Gratuit)",
+    body: `${cleanName} (${cleanCity} · ${publicCode}) est en mode Gratuit en attendant la validation du paiement.`,
     audience: "all",
     kind: "system",
     targetUrl: "/#admin",

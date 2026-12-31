@@ -101,6 +101,7 @@ export default function Register() {
       description: "Votre prochain rendez-vous, dans un espace pensé pour vous.",
       services: initialServices,
       plan: selectedPlan,
+      requestedPlan: selectedPlan,
       portfolioCategories: ["Tresses", "Maquillage"],
       portfolioPhotos: [],
     };

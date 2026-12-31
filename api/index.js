@@ -244,16 +244,20 @@ import postgres from "postgres";
 
 // server/_core/env.ts
 import crypto from "node:crypto";
-var ephemeralAuthSecret = crypto.randomBytes(32).toString("base64url");
+var globalForSecret = globalThis;
+if (!globalForSecret.__naliaEphemeralAuthSecret) {
+  globalForSecret.__naliaEphemeralAuthSecret = crypto.randomBytes(32).toString("base64url");
+}
+var ephemeralAuthSecret = globalForSecret.__naliaEphemeralAuthSecret;
 var ENV = {
   get databaseUrl() {
     return process.env.DATABASE_URL ?? "";
   },
   get authSecret() {
-    return process.env.AUTH_SECRET?.trim() || ephemeralAuthSecret;
+    return process.env.AUTH_SECRET?.trim() || process.env.JWT_SECRET?.trim() || ephemeralAuthSecret;
   },
   get hasConfiguredAuthSecret() {
-    return Boolean(process.env.AUTH_SECRET?.trim());
+    return Boolean(process.env.AUTH_SECRET?.trim() || process.env.JWT_SECRET?.trim());
   },
   get ownerEmail() {
     return (process.env.OWNER_EMAIL ?? "").trim().toLowerCase();
@@ -1095,8 +1099,8 @@ async function registerSalonInDb(input) {
     return { salon, service: insertedServices[0] };
   });
   await pushInAppNotification({
-    title: "Nouveau salon en attente",
-    body: `${cleanName} (${cleanCity} \xB7 ${publicCode2}) attend la validation du paiement.`,
+    title: "Nouveau salon inscrit (mode Gratuit)",
+    body: `${cleanName} (${cleanCity} \xB7 ${publicCode2}) est en mode Gratuit en attendant la validation du paiement.`,
     audience: "all",
     kind: "system",
     targetUrl: "/#admin"
@@ -1455,6 +1459,7 @@ function checkRateLimit(key, maxRequests, windowMs, now = Date.now()) {
 import crypto4 from "node:crypto";
 import { eq as eq4, inArray } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
+var PIN_RESET_MARKER = "pin_reset_required";
 var OTP_TTL_MS = 10 * 60 * 1e3;
 var MAX_OTP_ATTEMPTS = 5;
 var PIN_LOCK_MAX_ATTEMPTS = 5;
@@ -1620,6 +1625,7 @@ function toAdminAccountView(account) {
     email: account.email,
     accountType: account.accountType,
     status: account.status,
+    mustChangePin: Boolean(account.mustChangePin),
     salonCode: account.salonCode,
     createdAt: account.createdAt,
     lastSignedIn: account.lastSignedIn,
@@ -1661,6 +1667,7 @@ async function loadAccountFromDbByOpenId(openId) {
       pinHash: row.pinHash ?? null,
       accountType: row.accountType === "salon" ? "salon" : "user",
       status: normalizeAccountStatus(row.accountStatus),
+      mustChangePin: row.teamRole === PIN_RESET_MARKER,
       salonCode,
       role: row.role === "admin" ? "admin" : "user",
       loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -1691,6 +1698,7 @@ async function syncAccountToDb(account, salonDetails) {
         pinHash: account.pinHash,
         accountType: account.accountType,
         accountStatus: account.status,
+        teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
         loginMethod: account.loginMethod,
         lastSignedIn: /* @__PURE__ */ new Date()
       }).where(eq4(users.id, dbUserId));
@@ -1704,6 +1712,7 @@ async function syncAccountToDb(account, salonDetails) {
         pinHash: account.pinHash,
         accountType: account.accountType,
         accountStatus: account.status,
+        teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
         loginMethod: account.loginMethod,
         role: "user",
         lastSignedIn: /* @__PURE__ */ new Date()
@@ -1764,6 +1773,7 @@ async function listAccountsForAdmin() {
           pinHash: row.pinHash ?? null,
           accountType: row.accountType === "salon" ? "salon" : "user",
           status: normalizeAccountStatus(row.accountStatus),
+          mustChangePin: row.teamRole === PIN_RESET_MARKER,
           salonCode,
           role: row.role === "admin" ? "admin" : "user",
           loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -1861,7 +1871,7 @@ async function registerPendingAccount(input) {
     pinSalt: salt,
     pinHash: hash,
     accountType: input.accountType,
-    status: "pending_approval",
+    status: "active",
     salonCode,
     role: "user",
     loginMethod: "phone",
@@ -1877,14 +1887,14 @@ async function registerPendingAccount(input) {
   await syncAccountToDb(account, salonDetails);
   const maskedPhone = `${normalized.slice(0, 4)}****${normalized.slice(-2)}`;
   await createBroadcastNotification({
-    title: input.accountType === "salon" ? "Nouveau salon \xE0 valider (paiement)" : "Nouvelle cliente \xE0 valider",
-    body: `${cleanName} (${maskedPhone})${salonDetails ? ` \xB7 ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / acc\xE8s.`,
+    title: input.accountType === "salon" ? "Nouveau salon inscrit (mode Gratuit)" : "Nouveau compte inscrit",
+    body: `${cleanName} (${maskedPhone})${salonDetails ? ` \xB7 ${salonDetails.salonName} (${salonDetails.city})` : ""} acc\xE8de en mode Gratuit en attendant la validation du paiement.`,
     audience: "salons",
     salonCode: account.salonCode ?? void 0,
     kind: "system",
     targetUrl: "/#admin"
   }).catch(() => void 0);
-  return { ok: true, status: "pending_approval" };
+  return { ok: true, status: "active" };
 }
 async function setAccountStatusByAdmin(input) {
   const account = await loadAccountFromDbByOpenId(input.openId) ?? accountsByOpenId.get(input.openId);
@@ -1916,9 +1926,32 @@ async function resetAccountPinByAdmin(input) {
   const { salt, hash } = hashSecretPin(cleanPin);
   account.pinSalt = salt;
   account.pinHash = hash;
+  account.mustChangePin = true;
   pinFailures.delete(input.openId);
   await syncAccountToDb(account);
   return toAdminAccountView(account);
+}
+async function changeOwnPin(input) {
+  const rate = checkRateLimit(`pin-change:${input.openId}:${input.ip}`, 10, 15 * 60 * 1e3);
+  if (!rate.allowed) throw new Error(`RATE_LIMITED:${rate.retryAfterSeconds}`);
+  const account = await loadAccountFromDbByOpenId(input.openId) ?? accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  if (account.status !== "active") throw new Error("ACCOUNT_PENDING");
+  if (!account.mustChangePin) {
+    const cleanCurrent = (input.currentPin ?? "").replace(/\D/g, "");
+    if (!isValidSecretPin(cleanCurrent) || !verifySecretPin(cleanCurrent, account.pinSalt, account.pinHash)) {
+      throw new Error("INVALID_CREDENTIALS");
+    }
+  }
+  const cleanNew = input.newPin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanNew)) throw new Error("INVALID_PIN");
+  const { salt, hash } = hashSecretPin(cleanNew);
+  account.pinSalt = salt;
+  account.pinHash = hash;
+  account.mustChangePin = false;
+  pinFailures.delete(input.openId);
+  await syncAccountToDb(account);
+  return { ok: true, mustChangePin: false };
 }
 async function deleteAccountByAdmin(input) {
   const account = await loadAccountFromDbByOpenId(input.openId) ?? accountsByOpenId.get(input.openId);
@@ -2237,6 +2270,7 @@ async function loginWithPhonePin(input) {
     phone: account.phone,
     role: "user",
     accountType: account.accountType,
+    mustChangePin: Boolean(account.mustChangePin),
     loginMethod: "phone",
     verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -2268,6 +2302,7 @@ async function verifyBearerToken(rawHeader) {
       phone,
       role,
       accountType: stored?.accountType ?? (payload.accountType === "salon" ? "salon" : "user"),
+      mustChangePin: Boolean(stored?.mustChangePin),
       loginMethod: payload.method === "email" || payload.method === "phone" ? payload.method : "supabase",
       verifiedAt: typeof payload.verifiedAt === "string" ? payload.verifiedAt : (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -2320,7 +2355,7 @@ async function verifyBearerToken(rawHeader) {
 
 // server/adminAuth.ts
 var CHALLENGE_TTL_MS = 5 * 60 * 1e3;
-var ADMIN_SESSION_TTL = "30m";
+var ADMIN_SESSION_TTL = "2h";
 var MAX_OTP_ATTEMPTS2 = 5;
 var claimedPasswordHash = null;
 var claimedOwnerEmail = null;
@@ -2941,6 +2976,37 @@ var appRouter = router({
         throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Inscription impossible pour le moment." });
       }
     }),
+    changeOwnPin: protectedProcedure.input(z2.object({
+      newPin: z2.string().regex(/^\d{6}$/, "Le nouveau code PIN doit contenir exactement 6 chiffres."),
+      currentPin: z2.string().regex(/^\d{6}$/).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await changeOwnPin({
+          openId: ctx.user.openId,
+          newPin: input.newPin,
+          currentPin: input.currentPin,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Le nouveau code PIN doit contenir exactement 6 chiffres." });
+        }
+        if (msg === "INVALID_CREDENTIALS") {
+          throw new TRPCError2({ code: "UNAUTHORIZED", message: "Le code PIN actuel est incorrect." });
+        }
+        if (msg === "ACCOUNT_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Compte introuvable." });
+        }
+        if (msg === "ACCOUNT_PENDING") {
+          throw new TRPCError2({ code: "FORBIDDEN", message: "Votre compte est en attente de validation." });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de modifier votre code PIN." });
+      }
+    }),
     claimAdmin: protectedProcedure.mutation(() => {
       throw new TRPCError2({
         code: "FORBIDDEN",
@@ -3165,7 +3231,8 @@ var appRouter = router({
           status: salon.status,
           submittedAt: salon.createdAt.toISOString().slice(0, 10),
           description: salon.description ?? "",
-          plan: salon.plan,
+          plan: salon.status === "approved" ? salon.plan : "free",
+          requestedPlan: salon.plan,
           portfolioCategories: [],
           portfolioPhotos: [],
           services: serviceRows.map((service) => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category }))
@@ -3458,7 +3525,7 @@ async function createContext(opts) {
     accountType: verified.accountType ?? "user",
     accountStatus: "active",
     loginMethod: verified.loginMethod,
-    teamRole: null,
+    teamRole: verified.mustChangePin ? "pin_reset_required" : null,
     role: "user",
     createdAt: now,
     updatedAt: now,

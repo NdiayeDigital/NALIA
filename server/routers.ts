@@ -32,6 +32,7 @@ import {
   verifyAdminPasswordAndSendOtp,
 } from "./adminAuth";
 import {
+  changeOwnPin,
   completePhonePinSetup,
   createAccountByAdmin,
   deleteAccountByAdmin,
@@ -337,6 +338,39 @@ export const appRouter = router({
           throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Inscription impossible pour le moment." });
         }
       }),
+    changeOwnPin: protectedProcedure
+      .input(z.object({
+        newPin: z.string().regex(/^\d{6}$/, "Le nouveau code PIN doit contenir exactement 6 chiffres."),
+        currentPin: z.string().regex(/^\d{6}$/).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await changeOwnPin({
+            openId: ctx.user.openId,
+            newPin: input.newPin,
+            currentPin: input.currentPin,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Le nouveau code PIN doit contenir exactement 6 chiffres." });
+          }
+          if (msg === "INVALID_CREDENTIALS") {
+            throw new TRPCError({ code: "UNAUTHORIZED", message: "Le code PIN actuel est incorrect." });
+          }
+          if (msg === "ACCOUNT_NOT_FOUND") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Compte introuvable." });
+          }
+          if (msg === "ACCOUNT_PENDING") {
+            throw new TRPCError({ code: "FORBIDDEN", message: "Votre compte est en attente de validation." });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de modifier votre code PIN." });
+        }
+      }),
     claimAdmin: protectedProcedure.mutation(() => {
       throw new TRPCError({
         code: "FORBIDDEN",
@@ -567,7 +601,7 @@ export const appRouter = router({
         .where(and(eq(salonMembers.salonId, salon.id), eq(salonMembers.active, true)));
       return {
         salon: {
-          id: String(salon.id), name: salon.name, code: salon.publicCode, city: salon.city, address: salon.address ?? "", phone: salon.phone ?? "", status: salon.status, submittedAt: salon.createdAt.toISOString().slice(0, 10), description: salon.description ?? "", plan: salon.plan,
+          id: String(salon.id), name: salon.name, code: salon.publicCode, city: salon.city, address: salon.address ?? "", phone: salon.phone ?? "", status: salon.status, submittedAt: salon.createdAt.toISOString().slice(0, 10), description: salon.description ?? "", plan: salon.status === "approved" ? salon.plan : "free", requestedPlan: salon.plan,
           portfolioCategories: [], portfolioPhotos: [],
           services: serviceRows.map(service => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category })),
         },

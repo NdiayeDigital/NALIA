@@ -1,18 +1,23 @@
 import crypto from "node:crypto";
 
 // Generate an ephemeral secret only when AUTH_SECRET is not configured yet.
+// Store on globalThis so dev module reloads don't invalidate active sessions.
 // Production deployments should always set AUTH_SECRET in Vercel / server env.
-const ephemeralAuthSecret = crypto.randomBytes(32).toString("base64url");
+const globalForSecret = globalThis as typeof globalThis & { __naliaEphemeralAuthSecret?: string };
+if (!globalForSecret.__naliaEphemeralAuthSecret) {
+  globalForSecret.__naliaEphemeralAuthSecret = crypto.randomBytes(32).toString("base64url");
+}
+const ephemeralAuthSecret = globalForSecret.__naliaEphemeralAuthSecret;
 
 export const ENV = {
   get databaseUrl() {
     return process.env.DATABASE_URL ?? "";
   },
   get authSecret() {
-    return process.env.AUTH_SECRET?.trim() || ephemeralAuthSecret;
+    return process.env.AUTH_SECRET?.trim() || process.env.JWT_SECRET?.trim() || ephemeralAuthSecret;
   },
   get hasConfiguredAuthSecret() {
-    return Boolean(process.env.AUTH_SECRET?.trim());
+    return Boolean(process.env.AUTH_SECRET?.trim() || process.env.JWT_SECRET?.trim());
   },
   get ownerEmail() {
     return (process.env.OWNER_EMAIL ?? "").trim().toLowerCase();

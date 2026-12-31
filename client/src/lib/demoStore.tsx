@@ -91,6 +91,7 @@ export type Salon = {
   description: string;
   services: Service[];
   plan: SalonPlan;
+  requestedPlan?: SalonPlan;
   portfolioCategories: string[];
   portfolioPhotos: PortfolioPhoto[];
 };

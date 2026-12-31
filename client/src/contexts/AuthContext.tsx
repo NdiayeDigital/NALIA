@@ -11,6 +11,8 @@ export type AuthUser = {
   email: string | null;
   phone: string | null;
   role: "user" | "admin";
+  accountType?: "user" | "salon";
+  mustChangePin?: boolean;
   loginMethod: AuthChannel | "supabase";
 };
 
@@ -46,7 +48,8 @@ type AuthContextValue = {
     salonName?: string;
     city?: string;
     plan?: "free" | "monthly" | "annual";
-  }) => Promise<{ ok: true; status: "pending_approval" }>;
+  }) => Promise<{ ok: true; status: "active" | "pending_approval" }>;
+  changeOwnPin: (newPin: string, currentPin?: string) => Promise<{ ok: true; mustChangePin: false }>;
   claimAdmin: () => Promise<AuthUser>;
   logout: () => Promise<void>;
 };
@@ -250,7 +253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     salonName?: string;
     city?: string;
     plan?: "free" | "monthly" | "annual";
-  }): Promise<{ ok: true; status: "pending_approval" }> => {
+  }): Promise<{ ok: true; status: "active" | "pending_approval" }> => {
     const cleanPhone = normalizePhone(input.phone);
     const cleanPin = input.pin.replace(/\D/g, "");
     return trpcClient.auth.registerPending.mutate({
@@ -258,6 +261,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       phone: cleanPhone,
       pin: cleanPin,
     });
+  }, []);
+
+  const changeOwnPin = useCallback(async (
+    newPin: string,
+    currentPin?: string,
+  ): Promise<{ ok: true; mustChangePin: false }> => {
+    const cleanNew = newPin.replace(/\D/g, "");
+    const cleanCurrent = currentPin ? currentPin.replace(/\D/g, "") : undefined;
+    const res = await trpcClient.auth.changeOwnPin.mutate({
+      newPin: cleanNew,
+      currentPin: cleanCurrent || undefined,
+    });
+    setUser(prev => (prev ? { ...prev, mustChangePin: false } : prev));
+    return res;
   }, []);
 
   const claimAdmin = useCallback(async (): Promise<AuthUser> => {
@@ -286,10 +303,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSecretPin,
     loginWithPin,
     registerPending,
+    changeOwnPin,
     claimAdmin,
     logout,
   }), [
     authConfig,
+    changeOwnPin,
     claimAdmin,
     loginWithPin,
     logout,

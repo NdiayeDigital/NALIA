@@ -12,6 +12,7 @@ import {
   LogOut,
   Mail,
   MapPin,
+  MessageCircle,
   Search,
   Send,
   ShieldAlert,
@@ -32,6 +33,7 @@ import {
   YAxis,
 } from "recharts";
 import { Footer } from "@/components/Site";
+import BackgroundRefreshButton, { NALIA_REFRESH_EVENT } from "@/components/BackgroundRefreshButton";
 import { getAuthToken, setAuthToken } from "@/lib/authToken";
 import { formatDate, formatMoney, makeId, PLAN_DETAILS, useDemo, type Salon } from "@/lib/demoStore";
 import { showBrowserNotification } from "@/lib/push";
@@ -49,11 +51,39 @@ type AdminAccountRow = {
   email: string | null;
   accountType: "user" | "salon";
   status: "active" | "pending_approval" | "rejected";
+  mustChangePin?: boolean;
   salonCode: string | null;
   createdAt: string;
   lastSignedIn: string;
   hasPin: boolean;
 };
+
+type LastResetShare = {
+  openId: string;
+  name: string;
+  phone: string | null;
+  pin: string;
+  whatsappUrl: string | null;
+};
+
+function buildResetPinWhatsAppUrl(name: string, phone: string | null, pin: string): string | null {
+  if (!phone) return null;
+  const rawDigits = phone.replace(/\D/g, "");
+  if (rawDigits.length < 8) return null;
+  const digits = rawDigits.length === 9 && rawDigits.startsWith("7") ? `221${rawDigits}` : rawDigits;
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://nalia.sn";
+  const text = `Bonjour ${name}, votre code PIN NALIA a été réinitialisé par l’administrateur.\n\nNouveau code PIN temporaire : ${pin}\n\nConnectez-vous sur ${origin}/connexion puis modifiez votre code PIN dès votre arrivée dans votre espace.`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+}
+
+function isAdminForbiddenError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return (
+    msg.includes("Accès réservé à l’administrateur") ||
+    msg.includes("Accès réservé") ||
+    msg.includes("FORBIDDEN")
+  );
+}
 
 type AdminStatus = {
   envPasswordConfigured: boolean;
@@ -259,6 +289,15 @@ export default function AdminPage() {
       <AdminConsole
         adminUser={adminUser}
         onLock={() => { void lockConsole(false, true); }}
+        onSessionExpired={() => {
+          setAuthToken(null);
+          setAdminUser(null);
+          setChallenge(null);
+          setPassword("");
+          setOtpCode("");
+          setErrorMsg("Votre session administrateur a expiré. Reconnectez-vous pour continuer.");
+          setPhase(status?.setupRequired ? "setup" : "password");
+        }}
         onExit={() => { void lockConsole(true, true); }}
       />
     );
@@ -272,6 +311,9 @@ export default function AdminPage() {
           <div>
             <strong>NALIA</strong>
             <span>Console protégée</span>
+          </div>
+          <div style={{ marginLeft: "auto" }}>
+            <BackgroundRefreshButton />
           </div>
         </div>
 
@@ -495,10 +537,12 @@ function getLastSixMonths(): { key: string; label: string }[] {
 function AdminConsole({
   adminUser,
   onLock,
+  onSessionExpired,
   onExit,
 }: {
   adminUser: AdminIdentity;
   onLock: () => void;
+  onSessionExpired: () => void;
   onExit: () => void;
 }) {
   const { data, setData, addNotification } = useDemo();
@@ -541,6 +585,7 @@ function AdminConsole({
   const [accBusy, setAccBusy] = useState(false);
   const [resetTarget, setResetTarget] = useState<string | null>(null);
   const [resetPinValue, setResetPinValue] = useState("");
+  const [lastResetShare, setLastResetShare] = useState<LastResetShare | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   const loadAccounts = useCallback(async () => {
@@ -550,11 +595,15 @@ function AdminConsole({
       const list = await trpcClient.admin.listAccounts.query();
       setAccounts(list);
     } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
       setAccountsError(extractTrpcMessage(error, "Impossible de charger les comptes."));
     } finally {
       setAccountsLoading(false);
     }
-  }, []);
+  }, [onSessionExpired]);
 
   const loadNotifMeta = useCallback(async () => {
     try {
@@ -617,6 +666,20 @@ function AdminConsole({
     } else if (adminTab === "notifications") {
       void loadNotifMeta();
     }
+  }, [adminTab, loadAccounts, loadSalons, loadNotifMeta]);
+
+  useEffect(() => {
+    const onRefresh = () => {
+      if (adminTab === "accounts") {
+        void loadAccounts();
+      } else if (adminTab === "salons" || adminTab === "dashboard") {
+        void loadSalons();
+      } else if (adminTab === "notifications") {
+        void loadNotifMeta();
+      }
+    };
+    window.addEventListener(NALIA_REFRESH_EVENT, onRefresh);
+    return () => window.removeEventListener(NALIA_REFRESH_EVENT, onRefresh);
   }, [adminTab, loadAccounts, loadSalons, loadNotifMeta]);
 
   const handleCreateAccount = async (event: React.FormEvent) => {
@@ -694,8 +757,19 @@ function AdminConsole({
       setAccounts(prev => prev.map(item => (item.openId === openId ? updated : item)));
       setResetTarget(null);
       setResetPinValue("");
-      setSentNotice(`Code PIN mis à jour pour ${updated.name}.`);
+      setLastResetShare({
+        openId: updated.openId,
+        name: updated.name,
+        phone: updated.phone,
+        pin: cleanPin,
+        whatsappUrl: buildResetPinWhatsAppUrl(updated.name, updated.phone, cleanPin),
+      });
+      setSentNotice(`Code PIN réinitialisé pour ${updated.name}. Envoyez-le maintenant via WhatsApp.`);
     } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
       setAccountsError(extractTrpcMessage(error, "Impossible de modifier le code PIN."));
     } finally {
       setAccBusy(false);
@@ -714,6 +788,10 @@ function AdminConsole({
           : `Demande refusée pour ${updated.name}.`,
       );
     } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
       setAccountsError(extractTrpcMessage(error, "Impossible de mettre à jour le statut."));
     } finally {
       setAccBusy(false);
@@ -729,6 +807,10 @@ function AdminConsole({
       setDeleteTarget(null);
       setSentNotice("Compte supprimé.");
     } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
       setAccountsError(extractTrpcMessage(error, "Impossible de supprimer le compte."));
     } finally {
       setAccBusy(false);
@@ -1039,6 +1121,7 @@ function AdminConsole({
           </div>
         </div>
         <div className="admin-console-actions">
+          <BackgroundRefreshButton />
           <button type="button" className="button button-secondary button-small" onClick={onLock}>
             <LogOut size={14} aria-hidden="true" /> <span>Se déconnecter</span>
           </button>
@@ -1183,7 +1266,9 @@ function AdminConsole({
                       <div className="reminder-row" key={salon.id}>
                         <div>
                           <b>{salon.name} ({salon.code})</b>
-                          <small>{salon.city} · {PLAN_DETAILS[salon.plan].name} · {formatMoney(PLAN_DETAILS[salon.plan].price)}</small>
+                          <small>
+                            {salon.city} · Mode Gratuit · Demandé : {PLAN_DETAILS[salon.plan].name} ({formatMoney(PLAN_DETAILS[salon.plan].price)})
+                          </small>
                         </div>
                         <div className="reminder-actions">
                           <button type="button" className="approve-btn" onClick={() => decide(salon.id, "approved")}>
@@ -1273,8 +1358,9 @@ function AdminConsole({
                     <div className="application-date">
                       {formatDate(salon.submittedAt)}
                       <span className="nalia-tabular">
-                        {PLAN_DETAILS[salon.plan].name} · {formatMoney(PLAN_DETAILS[salon.plan].price)}
-                        {PLAN_DETAILS[salon.plan].period}
+                        {salon.status === "pending"
+                          ? `Gratuit → ${PLAN_DETAILS[salon.plan].name} (${formatMoney(PLAN_DETAILS[salon.plan].price)}${PLAN_DETAILS[salon.plan].period})`
+                          : `${PLAN_DETAILS[salon.plan].name} · ${formatMoney(PLAN_DETAILS[salon.plan].price)}${PLAN_DETAILS[salon.plan].period}`}
                       </span>
                       {salon.subscriptionExpiresAt && (
                         <small className="nalia-meta-line" style={{ margin: "4px 0 0" }}>
@@ -1621,6 +1707,54 @@ function AdminConsole({
               </div>
             )}
 
+            {lastResetShare && (
+              <div
+                role="status"
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  padding: "14px 18px",
+                  marginBottom: 16,
+                  borderRadius: 14,
+                  background: "rgba(37, 211, 102, 0.1)",
+                  border: "1.5px solid rgba(37, 211, 102, 0.35)",
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ display: "block", fontSize: 14.5 }}>
+                    Nouveau PIN temporaire prêt pour {lastResetShare.name}
+                  </strong>
+                  <small style={{ fontSize: 13, opacity: 0.85 }}>
+                    Code PIN : <b className="nalia-tabular" style={{ letterSpacing: 2 }}>{lastResetShare.pin}</b>
+                    {lastResetShare.phone ? ` · ${lastResetShare.phone}` : ""} · L’utilisateur devra le changer à sa connexion.
+                  </small>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {lastResetShare.whatsappUrl && (
+                    <a
+                      href={lastResetShare.whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="button button-primary button-small"
+                      style={{ background: "#1e9e52", borderColor: "#1e9e52" }}
+                    >
+                      <MessageCircle size={15} aria-hidden="true" /> Envoyer sur WhatsApp
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="button button-secondary button-small"
+                    onClick={() => setLastResetShare(null)}
+                  >
+                    Fermer
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="admin-two-col">
               <div className="panel data-panel">
                 <div className="panel-heading">
@@ -1780,6 +1914,11 @@ function AdminConsole({
                             <span className={`admin-account-badge ${acc.status === "pending_approval" ? "badge-pending" : acc.status === "rejected" ? "badge-rejected" : "badge-active"}`}>
                               {acc.status === "pending_approval" ? "En attente" : acc.status === "rejected" ? "Refusé" : "Actif"}
                             </span>
+                            {acc.mustChangePin && (
+                              <span className="admin-account-badge badge-pending">
+                                PIN à changer
+                              </span>
+                            )}
                           </div>
                           <small>{acc.phone || acc.email || "—"}</small>
                           {acc.salonCode && <small className="small-muted">Code salon : {acc.salonCode}</small>}

@@ -8,7 +8,7 @@ import { checkRateLimit } from "./_core/rateLimit";
 import { normalizeEmail, type OtpSessionUser } from "./otpAuth";
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
-const ADMIN_SESSION_TTL = "30m";
+const ADMIN_SESSION_TTL = "2h";
 const MAX_OTP_ATTEMPTS = 5;
 
 type PasswordHash = { salt: string; derived: string };

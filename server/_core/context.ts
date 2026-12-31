@@ -59,7 +59,7 @@ export async function createContext(
         accountType: verified.accountType ?? "user",
         accountStatus: "active",
         loginMethod: verified.loginMethod,
-        teamRole: null,
+        teamRole: verified.mustChangePin ? "pin_reset_required" : null,
         role: "user",
         createdAt: now,
         updatedAt: now,

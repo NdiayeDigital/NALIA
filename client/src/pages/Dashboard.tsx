@@ -37,6 +37,8 @@ import {
 import { RequireAuth } from "@/components/RequireAuth";
 import { OfflineBanner, ScreenStatePanel } from "@/components/ScreenState";
 import NotificationsBell from "@/components/NotificationsBell";
+import BackgroundRefreshButton, { NALIA_REFRESH_EVENT } from "@/components/BackgroundRefreshButton";
+import PinResetBanner from "@/components/PinResetBanner";
 import QrScannerModal from "@/components/QrScannerModal";
 import SalonQrShareModal from "@/components/SalonQrShareModal";
 import SubscriptionFloat from "@/components/SubscriptionFloat";
@@ -225,6 +227,14 @@ function DashboardInner() {
     }
   }, [allowedTabIds, tab]);
 
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const onRefresh = () => setRefreshTick(t => t + 1);
+    window.addEventListener(NALIA_REFRESH_EVENT, onRefresh);
+    return () => window.removeEventListener(NALIA_REFRESH_EVENT, onRefresh);
+  }, []);
+
   useEffect(() => {
     if (!user?.openId) return;
     let active = true;
@@ -251,6 +261,7 @@ function DashboardInner() {
             subscriptionExpiresAt: existing?.subscriptionExpiresAt,
             description: summary.salon.description || existing?.description || "",
             plan: summary.salon.plan,
+            requestedPlan: summary.salon.requestedPlan ?? summary.salon.plan,
             portfolioCategories: existing?.portfolioCategories ?? [],
             portfolioPhotos: existing?.portfolioPhotos ?? [],
             services: summary.salon.services.map(srv => {
@@ -308,7 +319,7 @@ function DashboardInner() {
     return () => {
       active = false;
     };
-  }, [user?.openId, setData]);
+  }, [user?.openId, setData, refreshTick]);
 
   useEffect(() => {
     if (!salon?.code) return;
@@ -329,7 +340,7 @@ function DashboardInner() {
     return () => {
       active = false;
     };
-  }, [salon?.code, tab]);
+  }, [salon?.code, tab, refreshTick]);
 
   const getReminderChipMeta = (b: Booking): { label: string; cls: string } | null => {
     const serverEntry = serverReminderMap[b.id.toUpperCase()];
@@ -511,7 +522,9 @@ function DashboardInner() {
     );
   }
 
-  const managerLimit = managerLimitForPlan(salon.plan);
+  const effectivePlan = salon.status === "approved" ? salon.plan : "free";
+  const requestedPlan = salon.requestedPlan ?? salon.plan;
+  const managerLimit = managerLimitForPlan(effectivePlan);
   const managerSlotsUsed = salonManagers.length;
   const activeName = activeManager?.name || "Responsable salon";
   const activeFirstName = activeName.split(" ")[0] || activeName;
@@ -1119,6 +1132,7 @@ function DashboardInner() {
             >
               <KeyRound size={14} /> <span>{activeFirstName}</span>
             </button>
+            <BackgroundRefreshButton />
             <NotificationsBell audience="salon" salonCode={salon.code} />
             <button
               type="button"
@@ -1134,13 +1148,17 @@ function DashboardInner() {
 
         <div className="dashboard-content">
           <OfflineBanner message="Vous êtes hors ligne. Vous pouvez consulter les tickets déjà enregistrés. Reconnectez-vous pour synchroniser." />
+          <PinResetBanner />
           {salon.status === "pending" && isPrincipal && (
             <div className="pending-banner" role="status" style={{ marginBottom: 16 }}>
               <span className="pending-dot" aria-hidden="true" />
               <div>
-                <b>Demande enregistrée · En attente de validation</b>
+                <b>Mode Gratuit actif · Paiement en attente de validation</b>
                 <small>
-                  Préparez vos prestations, votre galerie et vos gérantes dès maintenant. Vos créneaux publics s’ouvriront dès validation.
+                  Votre tableau de bord est ouvert en forfait <b>Gratuit</b> (10 clients/mois, 2 gérantes).
+                  {requestedPlan !== "free"
+                    ? ` Votre forfait ${PLAN_DETAILS[requestedPlan].name} (${formatMoney(PLAN_DETAILS[requestedPlan].price)}${PLAN_DETAILS[requestedPlan].period}) s’activera automatiquement dès validation du paiement par l’administrateur.`
+                    : " Configurez vos prestations, votre galerie et vos gérantes dès maintenant."}
                 </small>
               </div>
             </div>
@@ -1218,7 +1236,8 @@ function DashboardInner() {
                   <MessageCircle size={16} aria-hidden="true" /> <span>WhatsApp</span>
                 </a>
                 <button type="button" className="dash-quick-btn" onClick={() => setUpgradeModalOpen(true)}>
-                  <Crown size={16} aria-hidden="true" /> <span>{PLAN_DETAILS[salon.plan].name}</span>
+                  <Crown size={16} aria-hidden="true" />{" "}
+                  <span>{salon.status === "pending" ? "Gratuit (en attente)" : PLAN_DETAILS[effectivePlan].name}</span>
                 </button>
               </div>
 
@@ -1978,7 +1997,7 @@ function DashboardInner() {
                   </form>
                 ) : (
                   <div className="limit-reached">
-                    <CheckCircle2 size={17} /> Plafond de {managerLimit} gérantes atteint pour la formule {PLAN_DETAILS[salon.plan].name}.
+                    <CheckCircle2 size={17} /> Plafond de {managerLimit} gérantes atteint pour la formule {PLAN_DETAILS[effectivePlan].name}.
                   </div>
                 )}
               </section>
@@ -2160,17 +2179,17 @@ function DashboardInner() {
         </div>
       )}
 
-      {salon.plan === "free" && (
+      {effectivePlan === "free" && (
         <SubscriptionFloat
           forceVisible
-          planName={PLAN_DETAILS[salon.plan].name}
+          planName={PLAN_DETAILS[effectivePlan].name}
           onUpgradeClick={() => setUpgradeModalOpen(true)}
         />
       )}
 
       {upgradeModalOpen && (
         <UpgradePlanModal
-          currentPlan={salon.plan}
+          currentPlan={effectivePlan}
           salonName={salon.name}
           onSelectPlan={plan => {
             if (plan === "free") {

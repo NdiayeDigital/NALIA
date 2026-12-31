@@ -40,6 +40,7 @@ export default function LoginPage() {
   const [maskedTarget, setMaskedTarget] = useState("");
   const [previewCode, setPreviewCode] = useState<string | null>(null);
   const [supabaseMode, setSupabaseMode] = useState(authConfig.supabaseConfigured);
+  const [showLoginPin, setShowLoginPin] = useState(false);
   const [showSignupPin, setShowSignupPin] = useState(false);
   const [pendingSubmitted, setPendingSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -100,7 +101,12 @@ export default function LoginPage() {
     }
     setBusy(true);
     try {
-      await loginWithPin(phone, cleanPin);
+      const loggedInUser = await loginWithPin(phone, cleanPin);
+      if (loggedInUser.mustChangePin) {
+        const dest = loggedInUser.accountType === "salon" ? "/gestion" : "/profil";
+        navigate(nextPath === "/gestion" || nextPath === "/profil" ? nextPath : dest);
+        return;
+      }
       navigate(nextPath);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Numéro ou code secret incorrect.");
@@ -284,19 +290,40 @@ export default function LoginPage() {
                 </label>
 
                 <label>
-                  Code secret (6 chiffres)
-                  <input
-                    required
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="current-password"
-                    pattern="\d{6}"
-                    maxLength={6}
-                    placeholder="••••••"
-                    className="otp-digit-input"
-                    value={loginPin}
-                    onChange={e => setLoginPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  />
+                  Code PIN (6 chiffres)
+                  <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                    <input
+                      required
+                      type={showLoginPin ? "text" : "password"}
+                      inputMode="numeric"
+                      autoComplete="current-password"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      placeholder="••••••"
+                      className="otp-digit-input"
+                      style={{ width: "100%", paddingRight: 44 }}
+                      value={loginPin}
+                      onChange={e => setLoginPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPin(prev => !prev)}
+                      aria-label={showLoginPin ? "Masquer le code PIN" : "Afficher le code PIN"}
+                      style={{
+                        position: "absolute",
+                        right: 10,
+                        background: "transparent",
+                        border: 0,
+                        cursor: "pointer",
+                        padding: 4,
+                        display: "inline-flex",
+                        color: "inherit",
+                        opacity: 0.7,
+                      }}
+                    >
+                      {showLoginPin ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
                 </label>
 
                 {error && <p className="form-message" role="alert">{error}</p>}
@@ -307,7 +334,7 @@ export default function LoginPage() {
 
                 <div className="auth-verify-footer">
                   <button type="button" className="text-link" onClick={() => switchMode("reset")}>
-                    Code secret oublié ?
+                    Code PIN oublié ?
                   </button>
                   <button type="button" className="text-link" onClick={() => switchMode("signup")}>
                     Créer un compte
@@ -324,13 +351,13 @@ export default function LoginPage() {
             {mode === "signup" && pendingSubmitted && (
               <div className="stacked-form" style={{ textAlign: "center", padding: "12px 0" }}>
                 <span className="confirmed-icon" style={{ margin: "0 auto" }}><CheckCircle2 size={24} /></span>
-                <h3 style={{ margin: "8px 0 4px" }}>Demande envoyée</h3>
+                <h3 style={{ margin: "8px 0 4px" }}>Compte créé !</h3>
                 <p className="small-muted" style={{ margin: 0 }}>
-                  Votre compte est en attente de validation du paiement par l’administrateur. Une fois validé,
-                  vous pourrez vous connecter avec votre numéro et votre code secret à 6 chiffres.
+                  Connectez-vous dès maintenant avec votre numéro et votre code PIN à 6 chiffres.
+                  Votre salon démarre en <b>forfait Gratuit</b> en attendant la validation du paiement par l’administrateur.
                 </p>
                 <button type="button" className="button button-primary button-wide nalia-touch-btn" onClick={() => switchMode("login")}>
-                  Retour à la connexion <ArrowRight size={16} />
+                  Me connecter <ArrowRight size={16} />
                 </button>
               </div>
             )}

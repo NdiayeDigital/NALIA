@@ -25,8 +25,10 @@ import {
   updateReminderPolicy,
 } from "./notificationsHub";
 import {
+  changeOwnPin,
   loginWithPhonePin,
   registerPendingAccount,
+  resetAccountPinByAdmin,
   setAccountStatusByAdmin,
   verifyBearerToken,
 } from "./otpAuth";
@@ -149,7 +151,7 @@ describe("notificationsHub persistence fallback", () => {
 describe("manual payment validation & admin auth", () => {
   beforeEach(() => resetRateLimitsForTest());
 
-  it("bloque la connexion tant que l’admin n’a pas validé le paiement puis autorise et révoque le JWT", async () => {
+  it("autorise la connexion immédiate à l’inscription (mode Gratuit) puis bloque immédiatement en cas de refus ou mise en attente admin", async () => {
     const phone = "+221779990011";
     const reg = await registerPendingAccount({
       phone,
@@ -161,19 +163,27 @@ describe("manual payment validation & admin auth", () => {
       plan: "monthly",
       ip: "127.0.0.1",
     });
-    expect(reg.status).toBe("pending_approval");
+    expect(reg.status).toBe("active");
 
-    await expect(
-      loginWithPhonePin({ phone, pin: "482913", ip: "127.0.0.1" }),
-    ).rejects.toThrow("ACCOUNT_PENDING");
-
-    await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "active" });
+    // Salon can log in immediately to access their dashboard (in free mode while salon is pending)
     const session = await loginWithPhonePin({ phone, pin: "482913", ip: "127.0.0.1" });
     expect(await verifyBearerToken(`Bearer ${session.token}`)).not.toBeNull();
 
+    // Admin placing account back in pending_approval immediately blocks login and JWTs
+    await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "pending_approval" });
+    await expect(
+      loginWithPhonePin({ phone, pin: "482913", ip: "127.0.0.1" }),
+    ).rejects.toThrow("ACCOUNT_PENDING");
+    expect(await verifyBearerToken(`Bearer ${session.token}`)).toBeNull();
+
+    // Admin validating restores access
+    await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "active" });
+    const session2 = await loginWithPhonePin({ phone, pin: "482913", ip: "127.0.0.1" });
+    expect(await verifyBearerToken(`Bearer ${session2.token}`)).not.toBeNull();
+
     // Revoking access immediately blocks existing Bearer JWTs
     await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "rejected" });
-    expect(await verifyBearerToken(`Bearer ${session.token}`)).toBeNull();
+    expect(await verifyBearerToken(`Bearer ${session2.token}`)).toBeNull();
   });
 
   it("connecte l’admin avec OWNER_EMAIL + ADMIN_PASSWORD sans blocage OTP quand RESEND_API_KEY est absent", async () => {
@@ -275,6 +285,36 @@ describe("salons & bookings lifecycle + notification filtering", () => {
     expect(filterNotificationsForViewer(sample, { role: "user", accountType: "user" }).map(n => n.id)).toEqual(["1"]);
     expect(filterNotificationsForViewer(sample, { role: "user", accountType: "salon" }).map(n => n.id)).toEqual(["1", "3"]);
     expect(filterNotificationsForViewer(sample, { role: "admin", accountType: "user" }).map(n => n.id)).toEqual(["1", "2", "3"]);
+  });
+
+  it("marque mustChangePin après reset admin puis l’efface quand l’utilisateur change son PIN", async () => {
+    const phone = "+221778887766";
+    await registerPendingAccount({
+      phone,
+      pin: "112233",
+      name: "Cliente Reset Test",
+      accountType: "user",
+      ip: "127.0.0.1",
+    });
+    await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "active" });
+
+    // Admin resets PIN to temporary value
+    const afterReset = await resetAccountPinByAdmin({ openId: `phone:${phone}`, pin: "654321" });
+    expect(afterReset.mustChangePin).toBe(true);
+
+    // Login with temporary PIN exposes mustChangePin === true
+    const tempLogin = await loginWithPhonePin({ phone, pin: "654321", ip: "127.0.0.1" });
+    expect(tempLogin.user.mustChangePin).toBe(true);
+    expect((await verifyBearerToken(`Bearer ${tempLogin.token}`))?.mustChangePin).toBe(true);
+
+    // User sets their own new PIN
+    const changed = await changeOwnPin({ openId: `phone:${phone}`, newPin: "908070", ip: "127.0.0.1" });
+    expect(changed.mustChangePin).toBe(false);
+
+    // Temporary PIN no longer works; new PIN logs in with mustChangePin === false
+    await expect(loginWithPhonePin({ phone, pin: "654321", ip: "127.0.0.1" })).rejects.toThrow("INVALID_CREDENTIALS");
+    const finalLogin = await loginWithPhonePin({ phone, pin: "908070", ip: "127.0.0.1" });
+    expect(finalLogin.user.mustChangePin).toBe(false);
   });
 });
 
