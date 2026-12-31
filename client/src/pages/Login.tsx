@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowLeft, ArrowRight, CheckCircle2, KeyRound, Lock, Phone, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, Lock, Phone, ShieldCheck } from "lucide-react";
 import { Footer, Header } from "@/components/Site";
 import { sanitizeNextPath, useAuthSession } from "@/contexts/AuthContext";
 
@@ -40,9 +40,7 @@ export default function LoginPage() {
   const [maskedTarget, setMaskedTarget] = useState("");
   const [previewCode, setPreviewCode] = useState<string | null>(null);
   const [supabaseMode, setSupabaseMode] = useState(authConfig.supabaseConfigured);
-  const [accountType, setAccountType] = useState<"user" | "salon">("user");
-  const [salonName, setSalonName] = useState("");
-  const [city, setCity] = useState("Dakar");
+  const [showSignupPin, setShowSignupPin] = useState(false);
   const [pendingSubmitted, setPendingSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -179,14 +177,14 @@ export default function LoginPage() {
   const handlePendingSignup = async (event: React.FormEvent) => {
     event.preventDefault();
     setError("");
-    const cleanNew = newPin.replace(/\D/g, "");
-    const cleanConfirm = confirmPin.replace(/\D/g, "");
-    if (cleanNew.length !== 6) {
-      setError("Choisissez un code secret de 6 chiffres exactement.");
+    const cleanName = fullName.trim();
+    if (cleanName.length < 2) {
+      setError("Indiquez votre prénom et nom.");
       return;
     }
-    if (cleanNew !== cleanConfirm) {
-      setError("Les deux codes secrets ne correspondent pas. Saisissez le même code.");
+    const cleanNew = newPin.replace(/\D/g, "");
+    if (cleanNew.length !== 6) {
+      setError("Choisissez un code PIN de 6 chiffres exactement.");
       return;
     }
     setBusy(true);
@@ -194,10 +192,8 @@ export default function LoginPage() {
       await registerPending({
         phone,
         pin: cleanNew,
-        name: fullName,
-        accountType,
-        salonName: accountType === "salon" ? (salonName.trim() || fullName.trim()) : undefined,
-        city: accountType === "salon" ? city.trim() || "Dakar" : undefined,
+        name: cleanName,
+        accountType: "user",
       });
       setPendingSubmitted(true);
     } catch (err) {
@@ -255,7 +251,9 @@ export default function LoginPage() {
               <span className="eyebrow">
                 {mode === "login"
                   ? "ACCÈS RAPIDE"
-                  : `ÉTAPE ${step === "phone" ? "1" : step === "otp" ? "2" : "3"} / 3`}
+                  : mode === "signup"
+                    ? "INSCRIPTION"
+                    : `ÉTAPE ${step === "phone" ? "1" : step === "otp" ? "2" : "3"} / 3`}
               </span>
               <h2>
                 {mode === "login"
@@ -266,11 +264,7 @@ export default function LoginPage() {
                       : step === "otp"
                         ? "Vérifiez votre numéro"
                         : "Nouveau code secret"
-                    : step === "phone"
-                      ? "Créer mon compte"
-                      : step === "otp"
-                        ? "Vérifiez votre numéro"
-                        : "Définir mon code secret"}
+                    : "Créer mon compte"}
               </h2>
             </div>
 
@@ -341,31 +335,10 @@ export default function LoginPage() {
               </div>
             )}
 
-            {mode === "signup" && !pendingSubmitted && !authConfig.supabaseConfigured && (
+            {mode === "signup" && !pendingSubmitted && (
               <form className="stacked-form" onSubmit={handlePendingSignup}>
-                <div className="auth-channel-toggle" role="tablist" aria-label="Type de compte">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={accountType === "user"}
-                    className={accountType === "user" ? "auth-tab-active" : ""}
-                    onClick={() => setAccountType("user")}
-                  >
-                    Cliente / Utilisateur
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={accountType === "salon"}
-                    className={accountType === "salon" ? "auth-tab-active" : ""}
-                    onClick={() => setAccountType("salon")}
-                  >
-                    Salon
-                  </button>
-                </div>
-
                 <label>
-                  {accountType === "salon" ? "Nom de la gérante" : "Prénom & nom"}
+                  Nom complet
                   <input
                     required
                     type="text"
@@ -376,33 +349,6 @@ export default function LoginPage() {
                     maxLength={120}
                   />
                 </label>
-
-                {accountType === "salon" && (
-                  <div className="form-row">
-                    <label>
-                      Nom du salon
-                      <input
-                        required
-                        type="text"
-                        placeholder="Ex. Maison Éclat"
-                        value={salonName}
-                        onChange={e => setSalonName(e.target.value)}
-                        maxLength={160}
-                      />
-                    </label>
-                    <label>
-                      Ville
-                      <input
-                        required
-                        type="text"
-                        placeholder="Dakar"
-                        value={city}
-                        onChange={e => setCity(e.target.value)}
-                        maxLength={100}
-                      />
-                    </label>
-                  </div>
-                )}
 
                 <label>
                   Numéro de téléphone
@@ -417,41 +363,45 @@ export default function LoginPage() {
                   />
                 </label>
 
-                <div className="form-row">
-                  <label>
-                    Code secret (6 chiffres)
+                <label>
+                  Code PIN (6 chiffres)
+                  <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
                     <input
                       required
-                      type="password"
+                      type={showSignupPin ? "text" : "password"}
                       inputMode="numeric"
                       autoComplete="new-password"
                       pattern="\d{6}"
                       maxLength={6}
                       placeholder="••••••"
                       className="otp-digit-input"
+                      style={{ width: "100%", paddingRight: 44 }}
                       value={newPin}
                       onChange={e => setNewPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     />
-                  </label>
-                  <label>
-                    Confirmer le code
-                    <input
-                      required
-                      type="password"
-                      inputMode="numeric"
-                      autoComplete="new-password"
-                      pattern="\d{6}"
-                      maxLength={6}
-                      placeholder="••••••"
-                      className="otp-digit-input"
-                      value={confirmPin}
-                      onChange={e => setConfirmPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    />
-                  </label>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowSignupPin(prev => !prev)}
+                      aria-label={showSignupPin ? "Masquer le code PIN" : "Afficher le code PIN"}
+                      style={{
+                        position: "absolute",
+                        right: 10,
+                        background: "transparent",
+                        border: 0,
+                        cursor: "pointer",
+                        padding: 4,
+                        display: "inline-flex",
+                        color: "inherit",
+                        opacity: 0.7,
+                      }}
+                    >
+                      {showSignupPin ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </label>
 
                 <p className="small-muted" style={{ margin: 0 }}>
-                  Votre demande sera validée par l’administrateur avant votre première connexion.
+                  Votre accès sera activé après validation du paiement par l’administrateur.
                 </p>
 
                 {error && <p className="form-message" role="alert">{error}</p>}
@@ -459,9 +409,9 @@ export default function LoginPage() {
                 <button
                   type="submit"
                   className="button button-primary button-wide nalia-touch-btn"
-                  disabled={busy || newPin.length !== 6 || confirmPin.length !== 6}
+                  disabled={busy || newPin.length !== 6 || fullName.trim().length < 2}
                 >
-                  {busy ? "Envoi en cours…" : "Envoyer ma demande"} <ArrowRight size={16} />
+                  {busy ? "Inscription…" : "Créer mon compte"} <ArrowRight size={16} />
                 </button>
 
                 <div className="auth-verify-footer">
@@ -478,23 +428,8 @@ export default function LoginPage() {
               </form>
             )}
 
-            {(mode === "reset" || (mode === "signup" && authConfig.supabaseConfigured)) && !pendingSubmitted && step === "phone" && (
+            {mode === "reset" && !pendingSubmitted && step === "phone" && (
               <form className="stacked-form" onSubmit={handleRequestOtp}>
-                {mode === "signup" && (
-                  <label>
-                    Prénom & nom
-                    <input
-                      required
-                      type="text"
-                      autoComplete="name"
-                      placeholder="Ex. Aminata Diop"
-                      value={fullName}
-                      onChange={e => setFullName(e.target.value)}
-                      maxLength={120}
-                    />
-                  </label>
-                )}
-
                 <label>
                   Numéro de téléphone
                   <input
@@ -509,9 +444,7 @@ export default function LoginPage() {
                 </label>
 
                 <p className="small-muted" style={{ margin: 0 }}>
-                  {mode === "signup"
-                    ? "Nous vous enverrons un code de vérification par SMS."
-                    : "Nous vous enverrons un code par SMS pour définir un nouveau code secret."}
+                  Nous vous enverrons un code par SMS pour définir un nouveau code secret.
                 </p>
 
                 {error && <p className="form-message" role="alert">{error}</p>}
@@ -534,7 +467,7 @@ export default function LoginPage() {
               </form>
             )}
 
-            {mode !== "login" && step === "otp" && (
+            {mode === "reset" && step === "otp" && (
               <form className="stacked-form" onSubmit={handleVerifyOtp}>
                 <p className="auth-sent-info">
                   <KeyRound size={16} /> Un code OTP à 6 chiffres a été envoyé au <b>{maskedTarget}</b>.
@@ -589,7 +522,7 @@ export default function LoginPage() {
               </form>
             )}
 
-            {mode !== "login" && step === "pin" && (
+            {mode === "reset" && step === "pin" && (
               <form className="stacked-form" onSubmit={handleSavePin}>
                 <p className="auth-sent-info">
                   <Lock size={16} /> Numéro vérifié. Choisissez un code secret à 6 chiffres pour vos prochaines visites.
@@ -634,11 +567,7 @@ export default function LoginPage() {
                   className="button button-primary button-wide nalia-touch-btn"
                   disabled={busy || newPin.length !== 6 || confirmPin.length !== 6}
                 >
-                  {busy
-                    ? "Enregistrement…"
-                    : mode === "reset"
-                      ? "Enregistrer le nouveau code"
-                      : "Créer mon compte"}
+                  {busy ? "Enregistrement…" : "Enregistrer le nouveau code"}
                   <ArrowRight size={16} />
                 </button>
               </form>
