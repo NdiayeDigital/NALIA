@@ -209,6 +209,212 @@ export async function listAllSalonsForAdmin() {
   }));
 }
 
+export const PLAN_PRICE_XOF: Record<"free" | "monthly" | "annual", number> = {
+  free: 0,
+  monthly: 4900,
+  annual: 39900,
+};
+
+export type AdminBookingRow = {
+  id: number;
+  reference: string;
+  salonId: number;
+  salonCode: string;
+  salonName: string;
+  serviceName: string;
+  durationMinutes: number;
+  priceXof: number;
+  stylist: string;
+  startsAt: string;
+  endsAt: string;
+  date: string;
+  time: string;
+  clientName: string;
+  clientPhone: string;
+  status: "confirmed" | "checked_in" | "cancelled";
+  checkedInAt: string | null;
+  createdAt: string;
+};
+
+export type AdminSubscriptionPaymentRow = {
+  id: string;
+  salonId: number;
+  salonCode: string;
+  salonName: string;
+  salonCity: string;
+  salonPhone: string;
+  plan: "monthly" | "annual";
+  amountXof: number;
+  salonStatus: "pending" | "approved" | "rejected" | "suspended";
+  status: "validated" | "pending" | "failed";
+  paidAt: string;
+  submittedAt: string;
+};
+
+export async function listAllBookingsForAdmin(): Promise<AdminBookingRow[]> {
+  const db = await getDb();
+  if (!db) {
+    return [...mockBookings]
+      .sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime())
+      .slice(0, 500)
+      .map(booking => {
+        const salon = mockSalons.find(item => item.id === booking.salonId);
+        const service = mockServices.find(item => item.id === booking.serviceId);
+        const client = mockClients.find(item => item.id === booking.clientId);
+        const isoStart = booking.startsAt.toISOString();
+        return {
+          id: booking.id,
+          reference: booking.reference,
+          salonId: booking.salonId,
+          salonCode: salon?.publicCode ?? "—",
+          salonName: salon?.name ?? "Salon supprimé",
+          serviceName: service?.name ?? "Prestation",
+          durationMinutes: Math.max(
+            15,
+            Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 60_000),
+          ),
+          priceXof: booking.priceXof,
+          stylist: booking.stylist || "Équipe du salon",
+          startsAt: isoStart,
+          endsAt: booking.endsAt.toISOString(),
+          date: isoStart.slice(0, 10),
+          time: isoStart.slice(11, 16),
+          clientName: client?.name ?? "Cliente",
+          clientPhone: client?.phone ?? "",
+          status: booking.status,
+          checkedInAt: null,
+          createdAt: isoStart,
+        };
+      });
+  }
+
+  const rows = await db
+    .select({
+      booking: bookings,
+      salon: salons,
+      service: services,
+      client: clients,
+    })
+    .from(bookings)
+    .innerJoin(salons, eq(bookings.salonId, salons.id))
+    .innerJoin(services, eq(bookings.serviceId, services.id))
+    .innerJoin(clients, eq(bookings.clientId, clients.id))
+    .orderBy(desc(bookings.startsAt))
+    .limit(500);
+
+  return rows.map(({ booking, salon, service, client }) => {
+    const isoStart = booking.startsAt.toISOString();
+    return {
+      id: booking.id,
+      reference: booking.reference,
+      salonId: salon.id,
+      salonCode: salon.publicCode,
+      salonName: salon.name,
+      serviceName: service.name,
+      durationMinutes: Math.max(
+        15,
+        Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 60_000),
+      ),
+      priceXof: booking.priceXof,
+      stylist: "Équipe du salon",
+      startsAt: isoStart,
+      endsAt: booking.endsAt.toISOString(),
+      date: isoStart.slice(0, 10),
+      time: isoStart.slice(11, 16),
+      clientName: client.name,
+      clientPhone: client.phone,
+      status: booking.status,
+      checkedInAt: booking.checkedInAt ? booking.checkedInAt.toISOString() : null,
+      createdAt: booking.createdAt.toISOString(),
+    };
+  });
+}
+
+export async function listSubscriptionPaymentsForAdmin(): Promise<AdminSubscriptionPaymentRow[]> {
+  const db = await getDb();
+  if (!db) {
+    return [...mockSalons]
+      .filter((salon): salon is MockSalon & { plan: "monthly" | "annual" } => salon.plan !== "free")
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0))
+      .map(salon => {
+        const created = (salon.createdAt ?? new Date()).toISOString();
+        return {
+          id: `sub-${salon.id}`,
+          salonId: salon.id,
+          salonCode: salon.publicCode,
+          salonName: salon.name,
+          salonCity: salon.city,
+          salonPhone: salon.phone ?? "",
+          plan: salon.plan,
+          amountXof: PLAN_PRICE_XOF[salon.plan],
+          salonStatus: salon.status,
+          status:
+            salon.status === "approved"
+              ? "validated"
+              : salon.status === "pending"
+                ? "pending"
+                : "failed",
+          paidAt: created,
+          submittedAt: created,
+        };
+      });
+  }
+
+  const allSalons = await db.select().from(salons).orderBy(desc(salons.updatedAt));
+  return allSalons
+    .filter(salon => salon.plan === "monthly" || salon.plan === "annual")
+    .map(salon => {
+      const plan = salon.plan as "monthly" | "annual";
+      return {
+        id: `sub-${salon.id}`,
+        salonId: salon.id,
+        salonCode: salon.publicCode,
+        salonName: salon.name,
+        salonCity: salon.city,
+        salonPhone: salon.phone ?? "",
+        plan,
+        amountXof: PLAN_PRICE_XOF[plan],
+        salonStatus: salon.status,
+        status:
+          salon.status === "approved"
+            ? "validated"
+            : salon.status === "pending"
+              ? "pending"
+              : "failed",
+        paidAt: (salon.status === "approved" ? salon.updatedAt : salon.createdAt).toISOString(),
+        submittedAt: salon.createdAt.toISOString(),
+      };
+    });
+}
+
+export async function updateBookingStatusByAdmin(
+  reference: string,
+  status: "confirmed" | "checked_in" | "cancelled",
+) {
+  const cleanRef = reference.trim().toUpperCase();
+  const db = await getDb();
+  if (!db) {
+    const booking = mockBookings.find(item => item.reference.toUpperCase() === cleanRef);
+    if (!booking) throw new Error("BOOKING_NOT_FOUND");
+    booking.status = status;
+    return { success: true as const, reference: booking.reference, status };
+  }
+
+  const updated = await db
+    .update(bookings)
+    .set({
+      status,
+      checkedInAt: status === "checked_in" ? new Date() : null,
+      updatedAt: new Date(),
+    })
+    .where(eq(bookings.reference, cleanRef))
+    .returning({ reference: bookings.reference, status: bookings.status });
+
+  if (!updated[0]) throw new Error("BOOKING_NOT_FOUND");
+  return { success: true as const, reference: updated[0].reference, status: updated[0].status };
+}
+
+
 export async function registerSalonInDb(input: {
   ownerUserId: number;
   name: string;

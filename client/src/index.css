@@ -10638,6 +10638,96 @@ textarea {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.nalia-section-tabs.nalia-section-tabs-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.admin-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.admin-filter-controls select {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #dfd3c8;
+  background: #fffdfb;
+  color: var(--plum);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.admin-kpi-strip-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.admin-kpi-mini {
+  background: #fffdfb;
+  border: 1px solid #e9dfd6;
+  border-radius: 16px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-kpi-mini span {
+  font-size: 12px;
+  color: #6b5e63;
+  font-weight: 600;
+}
+
+.admin-kpi-mini b {
+  font-size: 20px;
+  color: var(--plum);
+}
+
+.admin-kpi-mini small {
+  font-size: 12px;
+  color: #7c6f74;
+}
+
+.admin-account-badge.badge-confirmed {
+  background: rgba(59, 36, 56, 0.1);
+  color: var(--plum);
+}
+
+.admin-account-badge.badge-checked {
+  background: rgba(30, 158, 82, 0.12);
+  color: #166a38;
+}
+
+.admin-account-badge.badge-cancelled {
+  background: rgba(180, 50, 50, 0.12);
+  color: #9e2626;
+}
+
+.admin-top-salon-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid #eee5dc;
+}
+
+.admin-top-salon-row:last-child {
+  border-bottom: 0;
+}
+
+@media (min-width: 768px) and (max-width: 1120px) {
+  .nalia-section-tabs.nalia-section-tabs-6 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 .nalia-section-tabs button {
   min-height: 44px;
   padding: 9px 10px;
@@ -10705,8 +10795,12 @@ textarea {
 
 /* Mobile refinements (360px - 767px) */
 @media (max-width: 767px) {
-  .nalia-section-tabs.nalia-section-tabs-4 {
+  .nalia-section-tabs.nalia-section-tabs-4,
+  .nalia-section-tabs.nalia-section-tabs-6 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .admin-kpi-strip-3 {
+    grid-template-columns: 1fr;
   }
   .reminder-row {
     flex-direction: column;

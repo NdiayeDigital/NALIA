@@ -11,11 +11,14 @@ import {
   getPublicSalon,
   getReservedIntervals,
   getReservedStarts,
+  listAllBookingsForAdmin,
   listAllSalonsForAdmin,
   listMockNotifications,
   listPublicSalons,
+  listSubscriptionPaymentsForAdmin,
   pushInAppNotification,
   registerSalonInDb,
+  updateBookingStatusByAdmin,
 } from "./booking";
 import {
   cancelBookingReminder,
@@ -762,6 +765,24 @@ export const appRouter = router({
   }),
   admin: router({
     listSalons: adminProcedure.query(async () => listAllSalonsForAdmin()),
+    listBookings: adminProcedure.query(async () => listAllBookingsForAdmin()),
+    listPayments: adminProcedure.query(async () => listSubscriptionPaymentsForAdmin()),
+    updateBookingStatus: adminProcedure
+      .input(z.object({
+        reference: z.string().trim().min(4).max(32),
+        status: z.enum(["confirmed", "checked_in", "cancelled"]),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          return await updateBookingStatusByAdmin(input.reference, input.status);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "BOOKING_NOT_FOUND") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Réservation introuvable." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre à jour cette réservation." });
+        }
+      }),
     pendingSalons: adminProcedure.query(async () => {
       const all = await listAllSalonsForAdmin();
       return all

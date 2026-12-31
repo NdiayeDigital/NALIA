@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
+  Ban,
   Bell,
   CalendarDays,
   Check,
   Clock3,
+  CreditCard,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -13,6 +15,7 @@ import {
   Mail,
   MapPin,
   MessageCircle,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -39,9 +42,49 @@ import { formatDate, formatMoney, makeId, PLAN_DETAILS, useDemo, type Salon } fr
 import { showBrowserNotification } from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
 
-type AdminTab = "dashboard" | "salons" | "accounts" | "notifications";
+type AdminTab = "dashboard" | "salons" | "bookings" | "payments" | "accounts" | "notifications";
 type StatusFilter = "all" | Salon["status"];
+type BookingStatusFilter = "all" | "confirmed" | "checked_in" | "cancelled";
+type PaymentStatusFilter = "all" | "validated" | "pending" | "failed";
+type AccountTypeFilter = "all" | "user" | "salon";
+type AccountStatusFilter = "all" | "active" | "pending_approval" | "rejected" | "pin_reset";
 type AuthPhase = "loading" | "setup" | "password" | "otp" | "unlocked";
+
+type AdminBookingRow = {
+  id: number;
+  reference: string;
+  salonId: number;
+  salonCode: string;
+  salonName: string;
+  serviceName: string;
+  durationMinutes: number;
+  priceXof: number;
+  stylist: string;
+  startsAt: string;
+  endsAt: string;
+  date: string;
+  time: string;
+  clientName: string;
+  clientPhone: string;
+  status: "confirmed" | "checked_in" | "cancelled";
+  checkedInAt: string | null;
+  createdAt: string;
+};
+
+type AdminSubscriptionPaymentRow = {
+  id: string;
+  salonId: number;
+  salonCode: string;
+  salonName: string;
+  salonCity: string;
+  salonPhone: string;
+  plan: "monthly" | "annual";
+  amountXof: number;
+  salonStatus: "pending" | "approved" | "rejected" | "suspended";
+  status: "validated" | "pending" | "failed";
+  paidAt: string;
+  submittedAt: string;
+};
 
 type AdminAccountRow = {
   id: number;
@@ -570,10 +613,27 @@ function AdminConsole({
     }>
   >([]);
 
-  // Super Admin account creation state
+  // Real Supabase-backed bookings & subscription payments
+  const [serverBookings, setServerBookings] = useState<AdminBookingRow[]>([]);
+  const [bookingsLoading, setBookingsLoading] = useState(false);
+  const [bookingsError, setBookingsError] = useState("");
+  const [bookingQuery, setBookingQuery] = useState("");
+  const [bookingStatusFilter, setBookingStatusFilter] = useState<BookingStatusFilter>("all");
+  const [bookingSalonFilter, setBookingSalonFilter] = useState("all");
+
+  const [serverPayments, setServerPayments] = useState<AdminSubscriptionPaymentRow[]>([]);
+  const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [paymentsError, setPaymentsError] = useState("");
+  const [paymentQuery, setPaymentQuery] = useState("");
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<PaymentStatusFilter>("all");
+
+  // Super Admin account creation & filtering state
   const [accounts, setAccounts] = useState<AdminAccountRow[]>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [accountsError, setAccountsError] = useState("");
+  const [accountQuery, setAccountQuery] = useState("");
+  const [accountTypeFilter, setAccountTypeFilter] = useState<AccountTypeFilter>("all");
+  const [accountStatusFilter, setAccountStatusFilter] = useState<AccountStatusFilter>("all");
   const [accType, setAccType] = useState<"user" | "salon">("user");
   const [accName, setAccName] = useState("");
   const [accSalonName, setAccSalonName] = useState("");
@@ -587,6 +647,40 @@ function AdminConsole({
   const [resetPinValue, setResetPinValue] = useState("");
   const [lastResetShare, setLastResetShare] = useState<LastResetShare | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+
+  const loadBookings = useCallback(async () => {
+    setBookingsLoading(true);
+    setBookingsError("");
+    try {
+      const list = await trpcClient.admin.listBookings.query();
+      setServerBookings(list);
+    } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
+      setBookingsError(extractTrpcMessage(error, "Impossible de charger les réservations."));
+    } finally {
+      setBookingsLoading(false);
+    }
+  }, [onSessionExpired]);
+
+  const loadPayments = useCallback(async () => {
+    setPaymentsLoading(true);
+    setPaymentsError("");
+    try {
+      const list = await trpcClient.admin.listPayments.query();
+      setServerPayments(list);
+    } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
+      setPaymentsError(extractTrpcMessage(error, "Impossible de charger les paiements."));
+    } finally {
+      setPaymentsLoading(false);
+    }
+  }, [onSessionExpired]);
 
   const loadAccounts = useCallback(async () => {
     setAccountsLoading(true);
@@ -653,34 +747,47 @@ function AdminConsole({
         const keptLocal = prev.salons.filter(s => !remoteCodes.has(s.code.toUpperCase()));
         return { ...prev, salons: [...mergedRemote, ...keptLocal] };
       });
-    } catch {
-      // Keep local data if offline or DB unset
+    } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+      }
     }
-  }, [setData]);
+  }, [onSessionExpired, setData]);
 
   useEffect(() => {
     if (adminTab === "accounts") {
-      loadAccounts();
-    } else if (adminTab === "salons" || adminTab === "dashboard") {
+      void loadAccounts();
+    } else if (adminTab === "bookings") {
+      void loadBookings();
       void loadSalons();
+    } else if (adminTab === "payments") {
+      void loadPayments();
+      void loadSalons();
+    } else if (adminTab === "salons") {
+      void loadSalons();
+    } else if (adminTab === "dashboard") {
+      void loadSalons();
+      void loadBookings();
+      void loadPayments();
     } else if (adminTab === "notifications") {
       void loadNotifMeta();
+      void loadBookings();
     }
-  }, [adminTab, loadAccounts, loadSalons, loadNotifMeta]);
+  }, [adminTab, loadAccounts, loadBookings, loadNotifMeta, loadPayments, loadSalons]);
 
   useEffect(() => {
     const onRefresh = () => {
-      if (adminTab === "accounts") {
-        void loadAccounts();
-      } else if (adminTab === "salons" || adminTab === "dashboard") {
-        void loadSalons();
-      } else if (adminTab === "notifications") {
+      void loadSalons();
+      void loadBookings();
+      void loadPayments();
+      void loadAccounts();
+      if (adminTab === "notifications") {
         void loadNotifMeta();
       }
     };
     window.addEventListener(NALIA_REFRESH_EVENT, onRefresh);
     return () => window.removeEventListener(NALIA_REFRESH_EVENT, onRefresh);
-  }, [adminTab, loadAccounts, loadSalons, loadNotifMeta]);
+  }, [adminTab, loadAccounts, loadBookings, loadNotifMeta, loadPayments, loadSalons]);
 
   const handleCreateAccount = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -776,7 +883,7 @@ function AdminConsole({
     }
   };
 
-  const handleSetAccountStatus = async (openId: string, status: "active" | "rejected") => {
+  const handleSetAccountStatus = async (openId: string, status: "active" | "rejected", previousStatus?: AdminAccountRow["status"]) => {
     setAccountsError("");
     setAccBusy(true);
     try {
@@ -784,8 +891,12 @@ function AdminConsole({
       setAccounts(prev => prev.map(item => (item.openId === openId ? updated : item)));
       setSentNotice(
         status === "active"
-          ? `Paiement et accès validés pour ${updated.name}.`
-          : `Demande refusée pour ${updated.name}.`,
+          ? previousStatus === "rejected"
+            ? `Compte réactivé pour ${updated.name}.`
+            : `Paiement et accès validés pour ${updated.name}.`
+          : previousStatus === "active"
+            ? `Compte bloqué pour ${updated.name}. Ses sessions actives sont révoquées.`
+            : `Demande refusée pour ${updated.name}.`,
       );
     } catch (error) {
       if (isAdminForbiddenError(error)) {
@@ -795,6 +906,40 @@ function AdminConsole({
       setAccountsError(extractTrpcMessage(error, "Impossible de mettre à jour le statut."));
     } finally {
       setAccBusy(false);
+    }
+  };
+
+  const handleUpdateBookingStatus = async (
+    reference: string,
+    status: "confirmed" | "checked_in" | "cancelled",
+  ) => {
+    setBookingsError("");
+    try {
+      await trpcClient.admin.updateBookingStatus.mutate({ reference, status });
+      setServerBookings(prev =>
+        prev.map(b =>
+          b.reference === reference
+            ? {
+                ...b,
+                status,
+                checkedInAt: status === "checked_in" ? new Date().toISOString() : null,
+              }
+            : b,
+        ),
+      );
+      flashNotice(
+        status === "checked_in"
+          ? `Rendez-vous ${reference} marqué comme pointé.`
+          : status === "cancelled"
+            ? `Rendez-vous ${reference} annulé.`
+            : `Rendez-vous ${reference} rétabli en confirmé.`,
+      );
+    } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
+      setBookingsError(extractTrpcMessage(error, "Impossible de modifier cette réservation."));
     }
   };
 
@@ -818,26 +963,57 @@ function AdminConsole({
   };
 
   const pendingAccountsCount = accounts.filter(a => a.status === "pending_approval").length;
+  const pendingPaymentsCount = serverPayments.filter(p => p.status === "pending").length;
+  const confirmedBookingsCount = serverBookings.filter(b => b.status === "confirmed").length;
 
   useEffect(() => {
-    loadAccounts();
-  }, [loadAccounts]);
+    void loadAccounts();
+    void loadBookings();
+    void loadPayments();
+  }, [loadAccounts, loadBookings, loadPayments]);
 
   const currentMonthKey = new Date().toISOString().slice(0, 7);
 
-  // A1: Calculated strictly from validated payments
+  // Calculated strictly from real server-side validated subscription payments & bookings
   const dashboardStats = useMemo(() => {
-    const validatedPayments = data.payments.filter(p => p.status === "validated");
+    const validatedPayments = serverPayments.filter(p => p.status === "validated");
+    const pendingPayments = serverPayments.filter(p => p.status === "pending");
+    const failedPayments = serverPayments.filter(p => p.status === "failed");
     const monthlyRevenue = validatedPayments
       .filter(p => p.paidAt.slice(0, 7) === currentMonthKey)
       .reduce((sum, p) => sum + p.amountXof, 0);
     const totalValidatedRevenue = validatedPayments.reduce((sum, p) => sum + p.amountXof, 0);
+    const pendingRevenue = pendingPayments.reduce((sum, p) => sum + p.amountXof, 0);
+    const failedRevenue = failedPayments.reduce((sum, p) => sum + p.amountXof, 0);
     const pendingSalons = data.salons.filter(s => s.status === "pending");
     const approvedSalons = data.salons.filter(s => s.status === "approved");
     const monthlyCount = approvedSalons.filter(s => s.plan === "monthly").length;
     const annualCount = approvedSalons.filter(s => s.plan === "annual").length;
     const freeCount = approvedSalons.filter(s => s.plan === "free").length;
-    const uniqueClients = new Set(data.bookings.map(b => b.clientPhone)).size;
+    const uniqueClients = new Set(
+      serverBookings.map(b => b.clientPhone.replace(/\D/g, "")).filter(Boolean),
+    ).size;
+    const checkedInCount = serverBookings.filter(b => b.status === "checked_in").length;
+    const cancelledCount = serverBookings.filter(b => b.status === "cancelled").length;
+    const activeBookingTotal = serverBookings.length - cancelledCount;
+    const attendanceRate = activeBookingTotal > 0 ? Math.round((checkedInCount / activeBookingTotal) * 100) : 0;
+
+    const topSalonMap = new Map<string, { code: string; name: string; bookings: number; revenueXof: number }>();
+    for (const b of serverBookings) {
+      if (b.status === "cancelled") continue;
+      const prev = topSalonMap.get(b.salonCode) ?? {
+        code: b.salonCode,
+        name: b.salonName,
+        bookings: 0,
+        revenueXof: 0,
+      };
+      prev.bookings += 1;
+      prev.revenueXof += b.priceXof;
+      topSalonMap.set(b.salonCode, prev);
+    }
+    const topSalons = [...topSalonMap.values()]
+      .sort((a, b) => b.bookings - a.bookings || b.revenueXof - a.revenueXof)
+      .slice(0, 5);
 
     const sixMonthSeries = getLastSixMonths().map(({ key, label }) => {
       const revenue = validatedPayments
@@ -849,7 +1025,11 @@ function AdminConsole({
     return {
       monthlyRevenue,
       totalValidatedRevenue,
+      pendingRevenue,
+      failedRevenue,
       validatedCount: validatedPayments.length,
+      pendingPaymentsCount: pendingPayments.length,
+      failedPaymentsCount: failedPayments.length,
       pendingCount: pendingSalons.length,
       pendingSalons,
       approvedCount: approvedSalons.length,
@@ -858,10 +1038,14 @@ function AdminConsole({
       annualCount,
       freeCount,
       uniqueClients,
-      totalBookings: data.bookings.length,
+      totalBookings: serverBookings.length,
+      checkedInCount,
+      cancelledCount,
+      attendanceRate,
+      topSalons,
       sixMonthSeries,
     };
-  }, [currentMonthKey, data.bookings, data.payments, data.salons]);
+  }, [currentMonthKey, data.salons, serverBookings, serverPayments]);
 
   const filteredSalons = useMemo(() => {
     const q = salonQuery.trim().toLocaleLowerCase("fr");
@@ -877,12 +1061,88 @@ function AdminConsole({
     });
   }, [data.salons, salonQuery, statusFilter]);
 
+  const filteredBookings = useMemo(() => {
+    const q = bookingQuery.trim().toLocaleLowerCase("fr");
+    return serverBookings.filter(b => {
+      if (bookingStatusFilter !== "all" && b.status !== bookingStatusFilter) return false;
+      if (bookingSalonFilter !== "all" && b.salonCode !== bookingSalonFilter) return false;
+      if (!q) return true;
+      return (
+        b.reference.toLocaleLowerCase("fr").includes(q) ||
+        b.clientName.toLocaleLowerCase("fr").includes(q) ||
+        b.clientPhone.toLocaleLowerCase("fr").includes(q) ||
+        b.salonName.toLocaleLowerCase("fr").includes(q) ||
+        b.salonCode.toLocaleLowerCase("fr").includes(q) ||
+        b.serviceName.toLocaleLowerCase("fr").includes(q)
+      );
+    });
+  }, [bookingQuery, bookingSalonFilter, bookingStatusFilter, serverBookings]);
+
+  const filteredBookingsTotalXof = useMemo(
+    () =>
+      filteredBookings
+        .filter(b => b.status !== "cancelled")
+        .reduce((sum, b) => sum + b.priceXof, 0),
+    [filteredBookings],
+  );
+
+  const filteredPayments = useMemo(() => {
+    const q = paymentQuery.trim().toLocaleLowerCase("fr");
+    return serverPayments.filter(p => {
+      if (paymentStatusFilter !== "all" && p.status !== paymentStatusFilter) return false;
+      if (!q) return true;
+      return (
+        p.salonName.toLocaleLowerCase("fr").includes(q) ||
+        p.salonCode.toLocaleLowerCase("fr").includes(q) ||
+        p.salonCity.toLocaleLowerCase("fr").includes(q) ||
+        p.salonPhone.toLocaleLowerCase("fr").includes(q)
+      );
+    });
+  }, [paymentQuery, paymentStatusFilter, serverPayments]);
+
+  const filteredAccounts = useMemo(() => {
+    const q = accountQuery.trim().toLocaleLowerCase("fr");
+    return accounts.filter(acc => {
+      if (accountTypeFilter !== "all" && acc.accountType !== accountTypeFilter) return false;
+      if (accountStatusFilter === "pin_reset") {
+        if (!acc.mustChangePin) return false;
+      } else if (accountStatusFilter !== "all" && acc.status !== accountStatusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        acc.name.toLocaleLowerCase("fr").includes(q) ||
+        (acc.phone ?? "").toLocaleLowerCase("fr").includes(q) ||
+        (acc.email ?? "").toLocaleLowerCase("fr").includes(q) ||
+        (acc.salonCode ?? "").toLocaleLowerCase("fr").includes(q)
+      );
+    });
+  }, [accountQuery, accountStatusFilter, accountTypeFilter, accounts]);
+
+  const bookingSalonOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of data.salons) map.set(s.code, s.name);
+    for (const b of serverBookings) map.set(b.salonCode, b.salonName);
+    return [...map.entries()].map(([code, name]) => ({ code, name }));
+  }, [data.salons, serverBookings]);
+
   const upcomingBookings = useMemo(
     () =>
-      [...data.bookings]
+      serverBookings
         .filter(b => b.status === "confirmed")
-        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)),
-    [data.bookings],
+        .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))
+        .map(b => ({
+          id: b.reference,
+          clientName: b.clientName,
+          clientPhone: b.clientPhone,
+          salonName: b.salonName,
+          salonCode: b.salonCode,
+          serviceName: b.serviceName,
+          date: b.date,
+          time: b.time,
+          remindedAt: undefined as string | undefined,
+        })),
+    [serverBookings],
   );
 
   const flashNotice = (msg: string) => {
@@ -962,11 +1222,37 @@ function AdminConsole({
       targetUrl: "/gestion",
     });
 
+    void loadPayments();
+    void loadAccounts();
+
     flashNotice(
       status === "approved"
         ? `${target.name} validé et publié.`
         : `Statut de ${target.name} mis à jour.`,
     );
+  };
+
+  const decideBySalonDbId = async (salonId: number, salonName: string, status: "approved" | "rejected" | "suspended") => {
+    const matched = data.salons.find(s => s.dbId === salonId);
+    if (matched) {
+      await decide(matched.id, status);
+      return;
+    }
+    try {
+      await trpcClient.admin.decideSalon.mutate({ id: salonId, status });
+      await Promise.all([loadSalons(), loadPayments(), loadAccounts()]);
+      flashNotice(
+        status === "approved"
+          ? `${salonName} validé et publié.`
+          : `Statut de ${salonName} mis à jour.`,
+      );
+    } catch (error) {
+      if (isAdminForbiddenError(error)) {
+        onSessionExpired();
+        return;
+      }
+      setPaymentsError(extractTrpcMessage(error, "Impossible de mettre à jour ce paiement."));
+    }
   };
 
   const broadcast = async (event: React.FormEvent) => {
@@ -1005,9 +1291,8 @@ function AdminConsole({
   };
 
   const sendBookingReminder = async (bookingId: string) => {
-    const booking = data.bookings.find(b => b.id === bookingId);
+    const booking = upcomingBookings.find(b => b.id === bookingId);
     if (!booking) return;
-    const nowIso = new Date().toISOString();
     const msg = `Rappel : ${booking.clientName}, rendez-vous ${booking.serviceName} le ${formatDate(booking.date)} à ${booking.time} chez ${booking.salonName}.`;
     try {
       await trpcClient.notifications.send.mutate({
@@ -1018,10 +1303,6 @@ function AdminConsole({
         kind: "booking_reminder",
         targetUrl: `/ticket/${encodeURIComponent(booking.id)}`,
       });
-      setData(prev => ({
-        ...prev,
-        bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, remindedAt: nowIso, reminderStatus: "sent_push" } : b)),
-      }));
       showBrowserNotification(`Rappel RDV · ${booking.salonName}`, msg, `/ticket/${encodeURIComponent(booking.id)}`);
       flashNotice(`Rappel diffusé en temps réel pour ${booking.clientName}.`);
     } catch (error) {
@@ -1138,7 +1419,7 @@ function AdminConsole({
           </span>
         </div>
 
-        <nav className="nalia-section-tabs nalia-section-tabs-4" aria-label="Navigation administration">
+        <nav className="nalia-section-tabs nalia-section-tabs-6" aria-label="Navigation administration">
           <button
             type="button"
             className={adminTab === "dashboard" ? "nalia-tab-active" : ""}
@@ -1158,6 +1439,26 @@ function AdminConsole({
           </button>
           <button
             type="button"
+            className={adminTab === "bookings" ? "nalia-tab-active" : ""}
+            onClick={() => setAdminTab("bookings")}
+          >
+            <CalendarDays size={17} aria-hidden="true" /> <span>Réservations</span>
+            {confirmedBookingsCount > 0 && (
+              <span className="nalia-tab-count nalia-tabular">{confirmedBookingsCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={adminTab === "payments" ? "nalia-tab-active" : ""}
+            onClick={() => setAdminTab("payments")}
+          >
+            <CreditCard size={17} aria-hidden="true" /> <span>Paiements</span>
+            {pendingPaymentsCount > 0 && (
+              <span className="nalia-tab-count nalia-tabular">{pendingPaymentsCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
             className={adminTab === "accounts" ? "nalia-tab-active" : ""}
             onClick={() => setAdminTab("accounts")}
           >
@@ -1171,7 +1472,7 @@ function AdminConsole({
             className={adminTab === "notifications" ? "nalia-tab-active" : ""}
             onClick={() => setAdminTab("notifications")}
           >
-            <Bell size={17} aria-hidden="true" /> <span>Notifications</span>
+            <Bell size={17} aria-hidden="true" /> <span>Alertes</span>
           </button>
         </nav>
 
@@ -1201,14 +1502,14 @@ function AdminConsole({
                 <BadgeCheck size={18} aria-hidden="true" />
               </div>
               <div>
-                <span>Formule Mensuel</span>
-                <b className="nalia-tabular">{dashboardStats.monthlyCount}</b>
-                <Store size={18} aria-hidden="true" />
+                <span>Réservations totales</span>
+                <b className="nalia-tabular">{dashboardStats.totalBookings}</b>
+                <CalendarDays size={18} aria-hidden="true" />
               </div>
               <div>
-                <span>Formule Annuel</span>
-                <b className="nalia-tabular">{dashboardStats.annualCount}</b>
-                <CalendarDays size={18} aria-hidden="true" />
+                <span>Taux de présence</span>
+                <b className="nalia-tabular">{dashboardStats.attendanceRate} %</b>
+                <Check size={18} aria-hidden="true" />
               </div>
               <div>
                 <span>Clientes uniques</span>
@@ -1221,7 +1522,7 @@ function AdminConsole({
               <div className="panel data-panel">
                 <div className="panel-heading">
                   <div>
-                    <span className="eyebrow">Paiements validés</span>
+                    <span className="eyebrow">Abonnements validés (serveur)</span>
                     <h2>Courbe sur 6 mois</h2>
                   </div>
                   <span className="small-muted nalia-tabular">
@@ -1285,34 +1586,71 @@ function AdminConsole({
               </div>
             </div>
 
-            <div className="panel data-panel" style={{ marginTop: 18 }}>
-              <div className="panel-heading">
-                <div>
-                  <span className="eyebrow">Répartition</span>
-                  <h2>Salons par formule</h2>
+            <div className="admin-comm-grid" style={{ marginTop: 18 }}>
+              <div className="panel data-panel">
+                <div className="panel-heading">
+                  <div>
+                    <span className="eyebrow">Répartition</span>
+                    <h2>Salons par formule</h2>
+                  </div>
+                  <span className="small-muted nalia-tabular">Total validé : {formatMoney(dashboardStats.totalValidatedRevenue)}</span>
                 </div>
-                <span className="small-muted nalia-tabular">Total validé : {formatMoney(dashboardStats.totalValidatedRevenue)}</span>
+                <div className="nalia-plan-bars">
+                  {[
+                    { label: "Mensuel (5 gérantes)", count: dashboardStats.monthlyCount },
+                    { label: "Annuel (10 gérantes)", count: dashboardStats.annualCount },
+                    { label: "Gratuit", count: dashboardStats.freeCount },
+                  ].map(item => {
+                    const total = Math.max(1, dashboardStats.approvedCount);
+                    const pct = Math.round((item.count / total) * 100);
+                    return (
+                      <div key={item.label} className="nalia-plan-bar-row">
+                        <div className="nalia-plan-bar-head">
+                          <span>{item.label}</span>
+                          <b className="nalia-tabular">{item.count} ({pct} %)</b>
+                        </div>
+                        <div className="nalia-plan-bar-track">
+                          <div className="nalia-plan-bar-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="nalia-plan-bars">
-                {[
-                  { label: "Mensuel (5 gérantes)", count: dashboardStats.monthlyCount },
-                  { label: "Annuel (10 gérantes)", count: dashboardStats.annualCount },
-                  { label: "Gratuit", count: dashboardStats.freeCount },
-                ].map(item => {
-                  const total = Math.max(1, dashboardStats.approvedCount);
-                  const pct = Math.round((item.count / total) * 100);
-                  return (
-                    <div key={item.label} className="nalia-plan-bar-row">
-                      <div className="nalia-plan-bar-head">
-                        <span>{item.label}</span>
-                        <b className="nalia-tabular">{item.count} ({pct} %)</b>
+
+              <div className="panel data-panel">
+                <div className="panel-heading">
+                  <div>
+                    <span className="eyebrow">Activité réelle</span>
+                    <h2>Top salons</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="button button-secondary button-small nalia-touch-btn"
+                    onClick={() => setAdminTab("bookings")}
+                  >
+                    Voir les RDV
+                  </button>
+                </div>
+                {dashboardStats.topSalons.length === 0 ? (
+                  <p className="notif-empty">Aucune réservation enregistrée sur le serveur pour le moment.</p>
+                ) : (
+                  <div>
+                    {dashboardStats.topSalons.map(item => (
+                      <div className="admin-top-salon-row" key={item.code}>
+                        <div>
+                          <b>{item.name}</b>
+                          <small style={{ display: "block", color: "#6b5e63" }}>
+                            {item.code} · {item.bookings} RDV actif{item.bookings > 1 ? "s" : ""}
+                          </small>
+                        </div>
+                        <strong className="nalia-tabular" style={{ color: "var(--plum)" }}>
+                          {formatMoney(item.revenueXof)}
+                        </strong>
                       </div>
-                      <div className="nalia-plan-bar-track">
-                        <div className="nalia-plan-bar-fill" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </section>
@@ -1403,6 +1741,331 @@ function AdminConsole({
             ) : (
               <div className="admin-empty"><p>Aucun salon ne correspond à ce filtre.</p></div>
             )}
+          </section>
+        )}
+
+        {/* Réservations globales (Supabase) */}
+        {adminTab === "bookings" && (
+          <section aria-label="Toutes les réservations de la plateforme">
+            <div className="admin-heading" style={{ marginTop: 20 }}>
+              <span className="eyebrow">Supervision · Réservations</span>
+              <h1>Tous les <em>rendez-vous.</em></h1>
+              <p>Vue en temps réel de toutes les réservations enregistrées sur Supabase.</p>
+            </div>
+
+            <div className="admin-kpi-strip-3">
+              <div className="admin-kpi-mini">
+                <span>Total filtré</span>
+                <b className="nalia-tabular">{filteredBookings.length} RDV</b>
+                <small>Sur {serverBookings.length} au total</small>
+              </div>
+              <div className="admin-kpi-mini">
+                <span>Pointés (présents)</span>
+                <b className="nalia-tabular">{dashboardStats.checkedInCount}</b>
+                <small>Taux de présence : {dashboardStats.attendanceRate} %</small>
+              </div>
+              <div className="admin-kpi-mini">
+                <span>Volume prestations filtré</span>
+                <b className="nalia-tabular">{formatMoney(filteredBookingsTotalXof)}</b>
+                <small>Hors rendez-vous annulés</small>
+              </div>
+            </div>
+
+            {bookingsError && (
+              <div className="admin-mfa-alert admin-mfa-error" role="alert" style={{ marginBottom: 16 }}>
+                <ShieldAlert size={15} aria-hidden="true" />
+                <span>{bookingsError}</span>
+              </div>
+            )}
+
+            <div className="panel data-panel" style={{ marginBottom: 16 }}>
+              <div className="smart-search-input">
+                <Search size={18} aria-hidden="true" />
+                <input
+                  aria-label="Rechercher une réservation"
+                  placeholder="Référence, cliente, téléphone, salon ou prestation"
+                  value={bookingQuery}
+                  onChange={e => setBookingQuery(e.target.value)}
+                />
+              </div>
+              <div className="admin-filter-controls">
+                <div className="public-gallery-filters" style={{ margin: 0 }}>
+                  {(
+                    [
+                      ["all", "Tous"],
+                      ["confirmed", "Confirmés"],
+                      ["checked_in", "Pointés"],
+                      ["cancelled", "Annulés"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={bookingStatusFilter === val ? "gallery-filter-active" : ""}
+                      onClick={() => setBookingStatusFilter(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  aria-label="Filtrer par salon"
+                  value={bookingSalonFilter}
+                  onChange={e => setBookingSalonFilter(e.target.value)}
+                >
+                  <option value="all">Tous les salons</option>
+                  {bookingSalonOptions.map(s => (
+                    <option key={s.code} value={s.code}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="panel data-panel">
+              <div className="panel-heading">
+                <div>
+                  <span className="eyebrow">Base serveur</span>
+                  <h2>Liste des réservations</h2>
+                </div>
+                <span className="small-muted nalia-tabular">{filteredBookings.length}</span>
+              </div>
+              {bookingsLoading ? (
+                <p className="notif-empty">Chargement des réservations…</p>
+              ) : filteredBookings.length === 0 ? (
+                <p className="notif-empty">Aucune réservation ne correspond à vos filtres.</p>
+              ) : (
+                <div className="reminder-list">
+                  {filteredBookings.map(b => {
+                    const waUrl = getWhatsAppUrl({
+                      clientName: b.clientName,
+                      clientPhone: b.clientPhone,
+                      salonName: b.salonName,
+                      serviceName: b.serviceName,
+                      date: b.date,
+                      time: b.time,
+                      id: b.reference,
+                    });
+                    const badgeClass =
+                      b.status === "checked_in"
+                        ? "badge-checked"
+                        : b.status === "cancelled"
+                          ? "badge-cancelled"
+                          : "badge-confirmed";
+                    const badgeLabel =
+                      b.status === "checked_in"
+                        ? "Pointé"
+                        : b.status === "cancelled"
+                          ? "Annulé"
+                          : "Confirmé";
+                    return (
+                      <div className="reminder-row" key={b.reference}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <b>{b.clientName}</b>
+                            <span className={`admin-account-badge ${badgeClass}`}>{badgeLabel}</span>
+                            <span className="small-muted nalia-tabular">{b.reference}</span>
+                          </div>
+                          <small>
+                            {b.salonName} ({b.salonCode}) · {b.serviceName} · <b className="nalia-tabular">{formatMoney(b.priceXof)}</b>
+                          </small>
+                          <small className="small-muted">
+                            {formatDate(b.date)} à {b.time} · {b.clientPhone || "—"}
+                          </small>
+                        </div>
+                        <div className="reminder-actions">
+                          {waUrl && (
+                            <a
+                              className="button button-whatsapp button-small"
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              WhatsApp
+                            </a>
+                          )}
+                          {b.status === "confirmed" && (
+                            <>
+                              <button
+                                type="button"
+                                className="approve-btn"
+                                onClick={() => void handleUpdateBookingStatus(b.reference, "checked_in")}
+                              >
+                                <Check size={14} aria-hidden="true" /> Pointer
+                              </button>
+                              <button
+                                type="button"
+                                className="reject-btn"
+                                onClick={() => void handleUpdateBookingStatus(b.reference, "cancelled")}
+                              >
+                                <X size={14} aria-hidden="true" /> Annuler
+                              </button>
+                            </>
+                          )}
+                          {b.status !== "confirmed" && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => void handleUpdateBookingStatus(b.reference, "confirmed")}
+                            >
+                              <RotateCcw size={13} aria-hidden="true" /> Rétablir
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Paiements abonnements (Supabase) */}
+        {adminTab === "payments" && (
+          <section aria-label="Suivi des paiements abonnements">
+            <div className="admin-heading" style={{ marginTop: 20 }}>
+              <span className="eyebrow">Supervision · Paiements</span>
+              <h1>Abonnements &amp; <em>validations.</em></h1>
+              <p>Historique serveur des souscriptions payantes (Mensuel et Annuel) issu de Supabase.</p>
+            </div>
+
+            <div className="admin-kpi-strip-3">
+              <div className="admin-kpi-mini">
+                <span>Total validé</span>
+                <b className="nalia-tabular">{formatMoney(dashboardStats.totalValidatedRevenue)}</b>
+                <small>{dashboardStats.validatedCount} abonnement{dashboardStats.validatedCount > 1 ? "s" : ""} actif{dashboardStats.validatedCount > 1 ? "s" : ""}</small>
+              </div>
+              <div className="admin-kpi-mini">
+                <span>En attente de validation</span>
+                <b className="nalia-tabular">{formatMoney(dashboardStats.pendingRevenue)}</b>
+                <small>{dashboardStats.pendingPaymentsCount} demande{dashboardStats.pendingPaymentsCount > 1 ? "s" : ""} (en mode Gratuit)</small>
+              </div>
+              <div className="admin-kpi-mini">
+                <span>Refusés / suspendus</span>
+                <b className="nalia-tabular">{formatMoney(dashboardStats.failedRevenue)}</b>
+                <small>{dashboardStats.failedPaymentsCount} dossier{dashboardStats.failedPaymentsCount > 1 ? "s" : ""}</small>
+              </div>
+            </div>
+
+            {paymentsError && (
+              <div className="admin-mfa-alert admin-mfa-error" role="alert" style={{ marginBottom: 16 }}>
+                <ShieldAlert size={15} aria-hidden="true" />
+                <span>{paymentsError}</span>
+              </div>
+            )}
+
+            <div className="panel data-panel" style={{ marginBottom: 16 }}>
+              <div className="smart-search-input">
+                <Search size={18} aria-hidden="true" />
+                <input
+                  aria-label="Rechercher un paiement"
+                  placeholder="Nom du salon, code, ville ou téléphone"
+                  value={paymentQuery}
+                  onChange={e => setPaymentQuery(e.target.value)}
+                />
+              </div>
+              <div className="public-gallery-filters" style={{ marginTop: 12, marginBottom: 0 }}>
+                {(
+                  [
+                    ["all", "Tous"],
+                    ["validated", "Validés"],
+                    ["pending", "En attente"],
+                    ["failed", "Refusés / suspendus"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={paymentStatusFilter === val ? "gallery-filter-active" : ""}
+                    onClick={() => setPaymentStatusFilter(val)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="panel data-panel">
+              <div className="panel-heading">
+                <div>
+                  <span className="eyebrow">Base serveur</span>
+                  <h2>Abonnements payants</h2>
+                </div>
+                <span className="small-muted nalia-tabular">{filteredPayments.length}</span>
+              </div>
+              {paymentsLoading ? (
+                <p className="notif-empty">Chargement des paiements…</p>
+              ) : filteredPayments.length === 0 ? (
+                <p className="notif-empty">Aucun abonnement payant ne correspond à ce filtre.</p>
+              ) : (
+                <div className="reminder-list">
+                  {filteredPayments.map(p => {
+                    const badgeClass =
+                      p.status === "validated"
+                        ? "badge-active"
+                        : p.status === "pending"
+                          ? "badge-pending"
+                          : "badge-rejected";
+                    const badgeLabel =
+                      p.status === "validated"
+                        ? "Paiement validé"
+                        : p.status === "pending"
+                          ? "En attente (Gratuit)"
+                          : p.salonStatus === "suspended"
+                            ? "Suspendu"
+                            : "Refusé";
+                    return (
+                      <div className="reminder-row" key={p.id}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <b>{p.salonName}</b>
+                            <span className={`admin-account-badge ${badgeClass}`}>{badgeLabel}</span>
+                            <span className="small-muted nalia-tabular">{p.salonCode}</span>
+                          </div>
+                          <small>
+                            Forfait {PLAN_DETAILS[p.plan].name} · <b className="nalia-tabular">{formatMoney(p.amountXof)}</b>{PLAN_DETAILS[p.plan].period}
+                          </small>
+                          <small className="small-muted">
+                            {p.salonCity} · {p.salonPhone || "—"} · {p.status === "validated" ? `Validé le ${formatDate(p.paidAt)}` : `Demandé le ${formatDate(p.submittedAt)}`}
+                          </small>
+                        </div>
+                        <div className="reminder-actions">
+                          {p.salonStatus !== "approved" && (
+                            <button
+                              type="button"
+                              className="approve-btn"
+                              onClick={() => void decideBySalonDbId(p.salonId, p.salonName, "approved")}
+                            >
+                              <Check size={14} aria-hidden="true" /> Valider le paiement
+                            </button>
+                          )}
+                          {p.salonStatus === "approved" && (
+                            <button
+                              type="button"
+                              className="reject-btn"
+                              onClick={() => void decideBySalonDbId(p.salonId, p.salonName, "suspended")}
+                            >
+                              <Ban size={14} aria-hidden="true" /> Suspendre
+                            </button>
+                          )}
+                          {p.salonStatus === "pending" && (
+                            <button
+                              type="button"
+                              className="reject-btn"
+                              onClick={() => void decideBySalonDbId(p.salonId, p.salonName, "rejected")}
+                            >
+                              <X size={14} aria-hidden="true" /> Refuser
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
@@ -1894,16 +2557,68 @@ function AdminConsole({
               <div className="panel data-panel">
                 <div className="panel-heading">
                   <div><span className="eyebrow">Comptes enregistrés</span><h2>Liste des accès</h2></div>
-                  <span className="small-muted nalia-tabular">{accounts.length}</span>
+                  <span className="small-muted nalia-tabular">{filteredAccounts.length} / {accounts.length}</span>
+                </div>
+
+                <div className="smart-search-input" style={{ marginBottom: 10 }}>
+                  <Search size={17} aria-hidden="true" />
+                  <input
+                    aria-label="Rechercher un compte"
+                    placeholder="Nom, téléphone, e-mail ou code salon"
+                    value={accountQuery}
+                    onChange={e => setAccountQuery(e.target.value)}
+                  />
+                </div>
+                <div className="public-gallery-filters" style={{ marginBottom: 8 }}>
+                  {(
+                    [
+                      ["all", "Tous types"],
+                      ["salon", "Salons"],
+                      ["user", "Utilisateurs"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={accountTypeFilter === val ? "gallery-filter-active" : ""}
+                      onClick={() => setAccountTypeFilter(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="public-gallery-filters" style={{ marginBottom: 14 }}>
+                  {(
+                    [
+                      ["all", "Tous statuts"],
+                      ["active", "Actifs"],
+                      ["pending_approval", "En attente"],
+                      ["rejected", "Bloqués / refusés"],
+                      ["pin_reset", "PIN à changer"],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={accountStatusFilter === val ? "gallery-filter-active" : ""}
+                      onClick={() => setAccountStatusFilter(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
 
                 {accountsLoading ? (
                   <p className="notif-empty">Chargement des comptes…</p>
-                ) : accounts.length === 0 ? (
-                  <p className="notif-empty">Aucun compte enregistré pour le moment.</p>
+                ) : filteredAccounts.length === 0 ? (
+                  <p className="notif-empty">
+                    {accounts.length === 0
+                      ? "Aucun compte enregistré pour le moment."
+                      : "Aucun compte ne correspond à votre recherche."}
+                  </p>
                 ) : (
                   <div className="reminder-list">
-                    {accounts.map(acc => (
+                    {filteredAccounts.map(acc => (
                       <div className="reminder-row admin-account-row" key={acc.openId}>
                         <div style={{ minWidth: 0 }}>
                           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -1912,7 +2627,7 @@ function AdminConsole({
                               {acc.accountType === "salon" ? "Salon" : "Utilisateur"}
                             </span>
                             <span className={`admin-account-badge ${acc.status === "pending_approval" ? "badge-pending" : acc.status === "rejected" ? "badge-rejected" : "badge-active"}`}>
-                              {acc.status === "pending_approval" ? "En attente" : acc.status === "rejected" ? "Refusé" : "Actif"}
+                              {acc.status === "pending_approval" ? "En attente" : acc.status === "rejected" ? "Bloqué / refusé" : "Actif"}
                             </span>
                             {acc.mustChangePin && (
                               <span className="admin-account-badge badge-pending">
@@ -1930,7 +2645,7 @@ function AdminConsole({
                                 type="button"
                                 className="approve-btn"
                                 disabled={accBusy}
-                                onClick={() => handleSetAccountStatus(acc.openId, "active")}
+                                onClick={() => handleSetAccountStatus(acc.openId, "active", acc.status)}
                               >
                                 <Check size={14} aria-hidden="true" /> Valider le compte
                               </button>
@@ -1938,7 +2653,7 @@ function AdminConsole({
                                 type="button"
                                 className="reject-btn"
                                 disabled={accBusy}
-                                onClick={() => handleSetAccountStatus(acc.openId, "rejected")}
+                                onClick={() => handleSetAccountStatus(acc.openId, "rejected", acc.status)}
                               >
                                 <X size={14} aria-hidden="true" /> Refuser
                               </button>
@@ -1996,6 +2711,28 @@ function AdminConsole({
                         </div>
 
                         <div className="reminder-actions">
+                          {acc.status === "active" && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              disabled={accBusy}
+                              onClick={() => handleSetAccountStatus(acc.openId, "rejected", acc.status)}
+                              title="Bloquer ce compte"
+                            >
+                              <Ban size={13} aria-hidden="true" /> Bloquer
+                            </button>
+                          )}
+                          {acc.status === "rejected" && (
+                            <button
+                              type="button"
+                              className="approve-btn"
+                              disabled={accBusy}
+                              onClick={() => handleSetAccountStatus(acc.openId, "active", acc.status)}
+                              title="Réactiver ce compte"
+                            >
+                              <RotateCcw size={13} aria-hidden="true" /> Réactiver
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="button button-secondary button-small"

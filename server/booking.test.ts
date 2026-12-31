@@ -7,11 +7,14 @@ import {
   hasSalonPermission,
   hashToken,
   isSlotOverlapping,
+  listAllBookingsForAdmin,
   listAllSalonsForAdmin,
   listPublicSalons,
+  listSubscriptionPaymentsForAdmin,
   normalizePhone,
   registerSalonInDb,
   timingSafeHashEquals,
+  updateBookingStatusByAdmin,
 } from "./booking";
 import { checkRateLimit, resetRateLimitsForTest } from "./_core/rateLimit";
 
@@ -272,6 +275,21 @@ describe("salons & bookings lifecycle + notification filtering", () => {
     // Ticket lookup works with exact token and rejects wrong token
     expect(await getPublicBooking(booked.reference, booked.rawToken)).not.toBeNull();
     expect(await getPublicBooking(booked.reference, "wrong-token")).toBeNull();
+
+    // Admin global views see the real booking & validated monthly subscription payment
+    const adminBookings = await listAllBookingsForAdmin();
+    expect(adminBookings.some(b => b.reference === booked.reference && b.status === "confirmed")).toBe(true);
+
+    const adminPayments = await listSubscriptionPaymentsForAdmin();
+    const matchedPayment = adminPayments.find(p => p.salonCode === created.code);
+    expect(matchedPayment?.status).toBe("validated");
+    expect(matchedPayment?.amountXof).toBe(4900);
+
+    // Admin can check in and cancel bookings globally
+    const checked = await updateBookingStatusByAdmin(booked.reference, "checked_in");
+    expect(checked.status).toBe("checked_in");
+    const cancelled = await updateBookingStatusByAdmin(booked.reference, "cancelled");
+    expect(cancelled.status).toBe("cancelled");
   });
 
   it("filtre les notifications internes et admin pour les visiteurs publics", () => {

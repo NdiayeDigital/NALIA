@@ -990,6 +990,134 @@ async function listAllSalonsForAdmin() {
     }))
   }));
 }
+var PLAN_PRICE_XOF = {
+  free: 0,
+  monthly: 4900,
+  annual: 39900
+};
+async function listAllBookingsForAdmin() {
+  const db = await getDb();
+  if (!db) {
+    return [...mockBookings].sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime()).slice(0, 500).map((booking) => {
+      const salon = mockSalons.find((item) => item.id === booking.salonId);
+      const service = mockServices.find((item) => item.id === booking.serviceId);
+      const client = mockClients.find((item) => item.id === booking.clientId);
+      const isoStart = booking.startsAt.toISOString();
+      return {
+        id: booking.id,
+        reference: booking.reference,
+        salonId: booking.salonId,
+        salonCode: salon?.publicCode ?? "\u2014",
+        salonName: salon?.name ?? "Salon supprim\xE9",
+        serviceName: service?.name ?? "Prestation",
+        durationMinutes: Math.max(
+          15,
+          Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 6e4)
+        ),
+        priceXof: booking.priceXof,
+        stylist: booking.stylist || "\xC9quipe du salon",
+        startsAt: isoStart,
+        endsAt: booking.endsAt.toISOString(),
+        date: isoStart.slice(0, 10),
+        time: isoStart.slice(11, 16),
+        clientName: client?.name ?? "Cliente",
+        clientPhone: client?.phone ?? "",
+        status: booking.status,
+        checkedInAt: null,
+        createdAt: isoStart
+      };
+    });
+  }
+  const rows = await db.select({
+    booking: bookings,
+    salon: salons,
+    service: services,
+    client: clients
+  }).from(bookings).innerJoin(salons, eq3(bookings.salonId, salons.id)).innerJoin(services, eq3(bookings.serviceId, services.id)).innerJoin(clients, eq3(bookings.clientId, clients.id)).orderBy(desc2(bookings.startsAt)).limit(500);
+  return rows.map(({ booking, salon, service, client }) => {
+    const isoStart = booking.startsAt.toISOString();
+    return {
+      id: booking.id,
+      reference: booking.reference,
+      salonId: salon.id,
+      salonCode: salon.publicCode,
+      salonName: salon.name,
+      serviceName: service.name,
+      durationMinutes: Math.max(
+        15,
+        Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 6e4)
+      ),
+      priceXof: booking.priceXof,
+      stylist: "\xC9quipe du salon",
+      startsAt: isoStart,
+      endsAt: booking.endsAt.toISOString(),
+      date: isoStart.slice(0, 10),
+      time: isoStart.slice(11, 16),
+      clientName: client.name,
+      clientPhone: client.phone,
+      status: booking.status,
+      checkedInAt: booking.checkedInAt ? booking.checkedInAt.toISOString() : null,
+      createdAt: booking.createdAt.toISOString()
+    };
+  });
+}
+async function listSubscriptionPaymentsForAdmin() {
+  const db = await getDb();
+  if (!db) {
+    return [...mockSalons].filter((salon) => salon.plan !== "free").sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0)).map((salon) => {
+      const created = (salon.createdAt ?? /* @__PURE__ */ new Date()).toISOString();
+      return {
+        id: `sub-${salon.id}`,
+        salonId: salon.id,
+        salonCode: salon.publicCode,
+        salonName: salon.name,
+        salonCity: salon.city,
+        salonPhone: salon.phone ?? "",
+        plan: salon.plan,
+        amountXof: PLAN_PRICE_XOF[salon.plan],
+        salonStatus: salon.status,
+        status: salon.status === "approved" ? "validated" : salon.status === "pending" ? "pending" : "failed",
+        paidAt: created,
+        submittedAt: created
+      };
+    });
+  }
+  const allSalons = await db.select().from(salons).orderBy(desc2(salons.updatedAt));
+  return allSalons.filter((salon) => salon.plan === "monthly" || salon.plan === "annual").map((salon) => {
+    const plan = salon.plan;
+    return {
+      id: `sub-${salon.id}`,
+      salonId: salon.id,
+      salonCode: salon.publicCode,
+      salonName: salon.name,
+      salonCity: salon.city,
+      salonPhone: salon.phone ?? "",
+      plan,
+      amountXof: PLAN_PRICE_XOF[plan],
+      salonStatus: salon.status,
+      status: salon.status === "approved" ? "validated" : salon.status === "pending" ? "pending" : "failed",
+      paidAt: (salon.status === "approved" ? salon.updatedAt : salon.createdAt).toISOString(),
+      submittedAt: salon.createdAt.toISOString()
+    };
+  });
+}
+async function updateBookingStatusByAdmin(reference, status) {
+  const cleanRef = reference.trim().toUpperCase();
+  const db = await getDb();
+  if (!db) {
+    const booking = mockBookings.find((item) => item.reference.toUpperCase() === cleanRef);
+    if (!booking) throw new Error("BOOKING_NOT_FOUND");
+    booking.status = status;
+    return { success: true, reference: booking.reference, status };
+  }
+  const updated = await db.update(bookings).set({
+    status,
+    checkedInAt: status === "checked_in" ? /* @__PURE__ */ new Date() : null,
+    updatedAt: /* @__PURE__ */ new Date()
+  }).where(eq3(bookings.reference, cleanRef)).returning({ reference: bookings.reference, status: bookings.status });
+  if (!updated[0]) throw new Error("BOOKING_NOT_FOUND");
+  return { success: true, reference: updated[0].reference, status: updated[0].status };
+}
 async function registerSalonInDb(input) {
   const cleanName = input.name.trim();
   const cleanCity = input.city.trim();
@@ -3379,6 +3507,22 @@ var appRouter = router({
   }),
   admin: router({
     listSalons: adminProcedure.query(async () => listAllSalonsForAdmin()),
+    listBookings: adminProcedure.query(async () => listAllBookingsForAdmin()),
+    listPayments: adminProcedure.query(async () => listSubscriptionPaymentsForAdmin()),
+    updateBookingStatus: adminProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(32),
+      status: z2.enum(["confirmed", "checked_in", "cancelled"])
+    })).mutation(async ({ input }) => {
+      try {
+        return await updateBookingStatusByAdmin(input.reference, input.status);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "BOOKING_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "R\xE9servation introuvable." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour cette r\xE9servation." });
+      }
+    }),
     pendingSalons: adminProcedure.query(async () => {
       const all = await listAllSalonsForAdmin();
       return all.filter((salon) => salon.status === "pending").map((salon) => ({
