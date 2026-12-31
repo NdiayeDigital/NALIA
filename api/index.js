@@ -1,0 +1,2680 @@
+// server/_core/app.ts
+import crypto5 from "node:crypto";
+import express from "express";
+import { createExpressMiddleware } from "@trpc/server/adapters/express";
+
+// server/routers.ts
+import { and as and3, eq as eq4 } from "drizzle-orm";
+import { z as z2 } from "zod";
+
+// shared/const.ts
+var COOKIE_NAME = "nalia_session";
+var ONE_YEAR_MS = 1e3 * 60 * 60 * 24 * 365;
+var UNAUTHED_ERR_MSG = "Connexion requise";
+var NOT_ADMIN_ERR_MSG = "Acc\xE8s r\xE9serv\xE9 \xE0 l\u2019administrateur";
+
+// drizzle/schema.ts
+import {
+  boolean,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  varchar
+} from "drizzle-orm/pg-core";
+var userRoleEnum = pgEnum("user_role", ["user", "admin"]);
+var salonStatusEnum = pgEnum("salon_status", [
+  "pending",
+  "approved",
+  "rejected",
+  "suspended"
+]);
+var salonPlanEnum = pgEnum("salon_plan", [
+  "free",
+  "monthly",
+  "annual"
+]);
+var salonMemberRoleEnum = pgEnum("salon_member_role", [
+  "principal",
+  "Planning",
+  "Accueil",
+  "Client\xE8le",
+  "Catalogue"
+]);
+var serviceCategoryEnum = pgEnum("service_category", [
+  "coiffure",
+  "maquillage"
+]);
+var bookingStatusEnum = pgEnum("booking_status", [
+  "confirmed",
+  "checked_in",
+  "cancelled"
+]);
+var notificationKindEnum = pgEnum("notification_kind", [
+  "booking_created",
+  "booking_cancelled",
+  "booking_checked_in"
+]);
+var notificationStatusEnum = pgEnum("notification_status", [
+  "pending",
+  "sent",
+  "failed"
+]);
+var users = pgTable("users", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  openId: varchar("openId", { length: 64 }).notNull().unique(),
+  name: text("name"),
+  email: varchar("email", { length: 320 }),
+  phone: varchar("phone", { length: 32 }),
+  pinSalt: varchar("pinSalt", { length: 64 }),
+  pinHash: varchar("pinHash", { length: 128 }),
+  accountType: varchar("accountType", { length: 16 }).default("user").notNull(),
+  loginMethod: varchar("loginMethod", { length: 64 }),
+  teamRole: varchar("teamRole", { length: 64 }),
+  role: userRoleEnum("role").default("user").notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull(),
+  lastSignedIn: timestamp("lastSignedIn", { withTimezone: true }).defaultNow().notNull()
+});
+var salons = pgTable(
+  "salons",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    ownerUserId: integer("ownerUserId").notNull().references(() => users.id),
+    name: varchar("name", { length: 160 }).notNull(),
+    publicCode: varchar("publicCode", { length: 32 }).notNull().unique(),
+    description: text("description"),
+    city: varchar("city", { length: 100 }).notNull(),
+    address: varchar("address", { length: 255 }),
+    phone: varchar("phone", { length: 32 }),
+    status: salonStatusEnum("status").default("pending").notNull(),
+    plan: salonPlanEnum("plan").default("free").notNull(),
+    createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
+  },
+  (table) => ({
+    publicCodeIdx: uniqueIndex("salons_publicCode_idx").on(table.publicCode)
+  })
+);
+var salonMembers = pgTable(
+  "salon_members",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    salonId: integer("salonId").notNull().references(() => salons.id),
+    userId: integer("userId").notNull().references(() => users.id),
+    role: salonMemberRoleEnum("role").default("principal").notNull(),
+    active: boolean("active").default(true).notNull(),
+    createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull()
+  },
+  (table) => ({
+    membershipIdx: uniqueIndex("salon_members_salon_user_idx").on(
+      table.salonId,
+      table.userId
+    )
+  })
+);
+var services = pgTable("services", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
+  name: varchar("name", { length: 160 }).notNull(),
+  description: text("description"),
+  category: serviceCategoryEnum("category").notNull(),
+  durationMinutes: integer("durationMinutes").notNull(),
+  priceXof: integer("priceXof").notNull(),
+  active: boolean("active").default(true).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
+});
+var clients = pgTable(
+  "clients",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    salonId: integer("salonId").notNull().references(() => salons.id),
+    name: varchar("name", { length: 160 }).notNull(),
+    phone: varchar("phone", { length: 32 }).notNull(),
+    email: varchar("email", { length: 320 }),
+    phoneNormalized: varchar("phoneNormalized", { length: 32 }).notNull(),
+    createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
+  },
+  (table) => ({
+    clientTenantPhoneIdx: uniqueIndex("clients_salon_phone_idx").on(
+      table.salonId,
+      table.phoneNormalized
+    )
+  })
+);
+var bookings = pgTable(
+  "bookings",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    reference: varchar("reference", { length: 24 }).notNull().unique(),
+    ticketTokenHash: varchar("ticketTokenHash", { length: 128 }).notNull().unique(),
+    salonId: integer("salonId").notNull().references(() => salons.id),
+    clientId: integer("clientId").notNull().references(() => clients.id),
+    serviceId: integer("serviceId").notNull().references(() => services.id),
+    startsAt: timestamp("startsAt", { withTimezone: true }).notNull(),
+    endsAt: timestamp("endsAt", { withTimezone: true }).notNull(),
+    priceXof: integer("priceXof").notNull(),
+    status: bookingStatusEnum("status").default("confirmed").notNull(),
+    checkedInAt: timestamp("checkedInAt", { withTimezone: true }),
+    createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
+  },
+  (table) => ({
+    bookingSlotIdx: uniqueIndex("bookings_salon_start_idx").on(
+      table.salonId,
+      table.startsAt
+    )
+  })
+);
+var pushSubscriptions = pgTable("push_subscriptions", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  endpoint: varchar("endpoint", { length: 2048 }).notNull().unique(),
+  p256dh: varchar("p256dh", { length: 255 }).notNull(),
+  auth: varchar("auth", { length: 255 }).notNull(),
+  salonId: integer("salonId").references(() => salons.id),
+  clientPhoneNormalized: varchar("clientPhoneNormalized", { length: 32 }),
+  userId: integer("userId").references(() => users.id),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  lastUsedAt: timestamp("lastUsedAt", { withTimezone: true })
+});
+var notificationEvents = pgTable("notification_events", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  bookingId: integer("bookingId").references(() => bookings.id),
+  kind: notificationKindEnum("kind").notNull(),
+  recipient: varchar("recipient", { length: 320 }).notNull(),
+  status: notificationStatusEnum("status").default("pending").notNull(),
+  errorCode: varchar("errorCode", { length: 64 }),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sentAt", { withTimezone: true })
+});
+
+// server/db.ts
+import { and, eq, isNull } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+
+// server/_core/env.ts
+import crypto from "node:crypto";
+var ephemeralAuthSecret = crypto.randomBytes(32).toString("base64url");
+var ENV = {
+  get databaseUrl() {
+    return process.env.DATABASE_URL ?? "";
+  },
+  get authSecret() {
+    return process.env.AUTH_SECRET?.trim() || ephemeralAuthSecret;
+  },
+  get hasConfiguredAuthSecret() {
+    return Boolean(process.env.AUTH_SECRET?.trim());
+  },
+  get ownerEmail() {
+    return (process.env.OWNER_EMAIL ?? "").trim().toLowerCase();
+  },
+  get adminPassword() {
+    return process.env.ADMIN_PASSWORD ?? "";
+  },
+  get appUrl() {
+    return (process.env.APP_URL ?? "").trim();
+  },
+  get supabaseUrl() {
+    return (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
+  },
+  get supabaseAnonKey() {
+    return (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+  },
+  get isSupabaseConfigured() {
+    return Boolean(this.supabaseUrl && this.supabaseAnonKey);
+  },
+  get whatsappAccessToken() {
+    return (process.env.WHATSAPP_ACCESS_TOKEN ?? "").trim();
+  },
+  get whatsappPhoneNumberId() {
+    return (process.env.WHATSAPP_PHONE_NUMBER_ID ?? "").trim();
+  },
+  get whatsappApiVersion() {
+    return (process.env.WHATSAPP_API_VERSION ?? "v21.0").trim() || "v21.0";
+  },
+  get whatsappTemplateName() {
+    return (process.env.WHATSAPP_TEMPLATE_NAME ?? "").trim();
+  },
+  get isWhatsappConfigured() {
+    return Boolean(this.whatsappAccessToken && this.whatsappPhoneNumberId);
+  },
+  get isProduction() {
+    return process.env.NODE_ENV === "production";
+  }
+};
+
+// server/db.ts
+function createDb(uri) {
+  const client = postgres(uri, {
+    prepare: false,
+    max: 5,
+    idle_timeout: 20,
+    connect_timeout: 10
+  });
+  return drizzle(client);
+}
+var _db = null;
+async function getDb() {
+  if (!_db && process.env.DATABASE_URL) {
+    try {
+      _db = createDb(process.env.DATABASE_URL);
+    } catch (error) {
+      console.warn("[Database] Failed to connect:", error);
+      _db = null;
+    }
+  }
+  return _db;
+}
+
+// server/booking.ts
+import crypto2 from "node:crypto";
+import { and as and2, eq as eq2, gt, lt } from "drizzle-orm";
+
+// server/notificationsHub.ts
+import { EventEmitter } from "node:events";
+var notificationEmitter = new EventEmitter();
+notificationEmitter.setMaxListeners(500);
+var allowedMinutes = /* @__PURE__ */ new Set([15, 30, 60, 120, 360, 1440]);
+var policy = {
+  autoEnabled: true,
+  minutesBefore: 30,
+  channel: "both"
+};
+var remindersByRef = /* @__PURE__ */ new Map();
+var broadcastCallback = null;
+function registerNotificationBroadcaster(fn) {
+  broadcastCallback = fn;
+}
+function emitRealtimeNotification(item) {
+  notificationEmitter.emit("notification", item);
+}
+function getReminderPolicy() {
+  return { ...policy };
+}
+function updateReminderPolicy(patch) {
+  const nextMinutes = typeof patch.minutesBefore === "number" && allowedMinutes.has(patch.minutesBefore) ? patch.minutesBefore : policy.minutesBefore;
+  const nextChannel = patch.channel === "push" || patch.channel === "whatsapp" || patch.channel === "both" ? patch.channel : policy.channel;
+  const nextEnabled = typeof patch.autoEnabled === "boolean" ? patch.autoEnabled : policy.autoEnabled;
+  policy = {
+    autoEnabled: nextEnabled,
+    minutesBefore: nextMinutes,
+    channel: nextChannel
+  };
+  return { ...policy };
+}
+function normalizeWhatsAppDigits(raw) {
+  const cleaned = raw.trim().replace(/[^\d+]/g, "").replace(/^00/, "+");
+  const digits = cleaned.replace(/\D/g, "");
+  if (/^\d{9}$/.test(digits)) return `221${digits}`;
+  return digits;
+}
+function isValidWhatsAppDigits(digits) {
+  return /^\d{8,15}$/.test(digits);
+}
+function buildWhatsAppReminderText(input) {
+  const dt = new Date(input.startsAtIso);
+  const dateLabel = Number.isNaN(dt.getTime()) ? input.startsAtIso.slice(0, 10) : dt.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: "Africa/Dakar" });
+  const timeLabel = Number.isNaN(dt.getTime()) ? "" : dt.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Dakar" });
+  const delayLabel = input.minutesBefore < 60 ? `dans ${input.minutesBefore} min` : input.minutesBefore === 60 ? "dans 1 heure" : `dans ${Math.round(input.minutesBefore / 60)} h`;
+  return [
+    `Bonjour ${input.clientName},`,
+    `Petit rappel de ${input.salonName} : votre rendez-vous \xAB ${input.serviceName} \xBB est pr\xE9vu ${delayLabel} (${dateLabel}${timeLabel ? ` \xE0 ${timeLabel}` : ""}).`,
+    `R\xE9f\xE9rence ticket : ${input.reference}.`,
+    `\xC0 tr\xE8s bient\xF4t !`
+  ].join("\n");
+}
+function buildWhatsAppDeepLink(input) {
+  const digits = normalizeWhatsAppDigits(input.clientPhone);
+  if (!isValidWhatsAppDigits(digits)) return null;
+  const text2 = encodeURIComponent(buildWhatsAppReminderText(input));
+  return `https://wa.me/${digits}?text=${text2}`;
+}
+async function sendWhatsAppCloudMessage(input) {
+  if (!ENV.isWhatsappConfigured) {
+    return { status: "pending_manual", configured: false };
+  }
+  const to = normalizeWhatsAppDigits(input.toPhone);
+  if (!isValidWhatsAppDigits(to)) {
+    return { status: "failed", configured: true, error: "INVALID_PHONE" };
+  }
+  const endpoint = `https://graph.facebook.com/${encodeURIComponent(ENV.whatsappApiVersion)}/${encodeURIComponent(ENV.whatsappPhoneNumberId)}/messages`;
+  const payload = ENV.whatsappTemplateName ? {
+    messaging_product: "whatsapp",
+    to,
+    type: "template",
+    template: {
+      name: ENV.whatsappTemplateName,
+      language: { code: "fr" },
+      ...input.templateParams?.length ? {
+        components: [
+          {
+            type: "body",
+            parameters: input.templateParams.map((text2) => ({ type: "text", text: text2 }))
+          }
+        ]
+      } : {}
+    }
+  } : {
+    messaging_product: "whatsapp",
+    to,
+    type: "text",
+    text: { preview_url: false, body: input.body.slice(0, 4096) }
+  };
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ENV.whatsappAccessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8e3)
+    });
+    if (!response.ok) {
+      const errBody = await response.text().catch(() => "");
+      console.warn(`[NALIA WhatsApp] Envoi \xE9chou\xE9 (${response.status}):`, errBody.slice(0, 200));
+      return { status: "failed", configured: true, error: `HTTP_${response.status}` };
+    }
+    return { status: "sent_whatsapp", configured: true };
+  } catch (error) {
+    console.warn("[NALIA WhatsApp] Erreur r\xE9seau:", error instanceof Error ? error.message : "UNKNOWN");
+    return { status: "failed", configured: true, error: "NETWORK_ERROR" };
+  }
+}
+function scheduleBookingReminder(input) {
+  const ref = input.reference.trim().toUpperCase();
+  const startsDate = input.startsAt instanceof Date ? input.startsAt : new Date(input.startsAt);
+  const startsMs = Number.isNaN(startsDate.getTime()) ? Date.now() : startsDate.getTime();
+  const minutesBefore = typeof input.minutesBefore === "number" && allowedMinutes.has(input.minutesBefore) ? input.minutesBefore : policy.minutesBefore;
+  const channel = input.channel === "push" || input.channel === "whatsapp" || input.channel === "both" ? input.channel : policy.channel;
+  const whatsappOptIn = input.whatsappOptIn !== false;
+  const scheduledForIso = new Date(startsMs - minutesBefore * 6e4).toISOString();
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const existing = remindersByRef.get(ref);
+  if (existing && existing.status !== "scheduled" && existing.status !== "cancelled") {
+    return existing;
+  }
+  const record = {
+    reference: ref,
+    salonCode: input.salonCode.trim().toUpperCase(),
+    salonName: input.salonName.trim(),
+    serviceName: input.serviceName.trim(),
+    clientName: input.clientName.trim(),
+    clientPhone: input.clientPhone.trim(),
+    startsAt: new Date(startsMs).toISOString(),
+    minutesBefore,
+    channel,
+    whatsappOptIn,
+    status: "scheduled",
+    scheduledFor: scheduledForIso,
+    updatedAt: nowIso
+  };
+  remindersByRef.set(ref, record);
+  return record;
+}
+function cancelBookingReminder(reference) {
+  const ref = reference.trim().toUpperCase();
+  const existing = remindersByRef.get(ref);
+  if (!existing) return;
+  existing.status = "cancelled";
+  existing.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+}
+function listScheduledReminders() {
+  return Array.from(remindersByRef.values()).sort((a, b) => a.startsAt.localeCompare(b.startsAt)).map((item) => ({
+    ...item,
+    whatsappUrl: buildWhatsAppDeepLink({
+      clientPhone: item.clientPhone,
+      clientName: item.clientName,
+      salonName: item.salonName,
+      serviceName: item.serviceName,
+      startsAtIso: item.startsAt,
+      reference: item.reference,
+      minutesBefore: item.minutesBefore
+    })
+  }));
+}
+async function dispatchReminder(record) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const textBody = buildWhatsAppReminderText({
+    clientName: record.clientName,
+    salonName: record.salonName,
+    serviceName: record.serviceName,
+    startsAtIso: record.startsAt,
+    reference: record.reference,
+    minutesBefore: record.minutesBefore
+  });
+  const shortDelay = record.minutesBefore < 60 ? `${record.minutesBefore} min` : `${Math.round(record.minutesBefore / 60)} h`;
+  let pushOk = false;
+  let waStatus = "skipped";
+  if ((record.channel === "push" || record.channel === "both") && broadcastCallback) {
+    broadcastCallback({
+      title: `Rappel RDV (${shortDelay}) \xB7 ${record.salonName}`,
+      body: `${record.clientName}, votre rendez-vous \xAB ${record.serviceName} \xBB commence dans ${shortDelay} (r\xE9f. ${record.reference}).`,
+      audience: "clients",
+      salonCode: record.salonCode,
+      kind: "booking_reminder",
+      targetUrl: `/ticket/${encodeURIComponent(record.reference)}`
+    });
+    record.pushSentAt = nowIso;
+    pushOk = true;
+  }
+  if ((record.channel === "whatsapp" || record.channel === "both") && record.whatsappOptIn) {
+    const dt = new Date(record.startsAt);
+    const timeLabel = Number.isNaN(dt.getTime()) ? "" : dt.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Dakar" });
+    const res = await sendWhatsAppCloudMessage({
+      toPhone: record.clientPhone,
+      body: textBody,
+      templateParams: [record.clientName, record.salonName, record.serviceName, timeLabel, record.reference]
+    });
+    waStatus = res.status;
+    if (res.status === "sent_whatsapp") {
+      record.whatsappSentAt = nowIso;
+      record.whatsappError = void 0;
+    } else if (res.status === "failed") {
+      record.whatsappError = res.error;
+    }
+  }
+  if (pushOk && waStatus === "sent_whatsapp") {
+    record.status = "sent_both";
+  } else if (waStatus === "sent_whatsapp") {
+    record.status = "sent_whatsapp";
+  } else if (waStatus === "pending_manual") {
+    record.status = pushOk ? "pending_manual" : "pending_manual";
+  } else if (waStatus === "failed") {
+    record.status = pushOk ? "sent_push" : "failed";
+  } else if (pushOk) {
+    record.status = "sent_push";
+  }
+  record.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+  return record;
+}
+async function dispatchReminderByReference(reference) {
+  const ref = reference.trim().toUpperCase();
+  const record = remindersByRef.get(ref);
+  if (!record || record.status === "cancelled") return null;
+  return dispatchReminder(record);
+}
+function getNotificationCapabilities() {
+  return {
+    realtimeStream: true,
+    whatsappAutoConfigured: ENV.isWhatsappConfigured,
+    defaultMinutesBefore: policy.minutesBefore,
+    policy: getReminderPolicy()
+  };
+}
+
+// server/booking.ts
+function normalizePhone(value) {
+  return value.replace(/[^\d+]/g, "").replace(/^00/, "+");
+}
+function makeReference() {
+  return `NL-${crypto2.randomBytes(5).toString("hex").toUpperCase()}`;
+}
+function makeToken() {
+  return crypto2.randomBytes(32).toString("base64url");
+}
+function hashToken(value) {
+  return crypto2.createHash("sha256").update(value).digest("hex");
+}
+function timingSafeHashEquals(a, b) {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto2.timingSafeEqual(bufA, bufB);
+}
+function isSlotOverlapping(startA, endA, startB, endB) {
+  return startA.getTime() < endB.getTime() && endA.getTime() > startB.getTime();
+}
+var mockSalons = [];
+var mockServices = [];
+var mockClients = [];
+var mockBookings = [];
+var mockNotifications = [];
+var nextMockClientId = 1;
+var nextMockBookingId = 1;
+function listMockNotifications() {
+  return [...mockNotifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+function pushInAppNotification(input) {
+  const item = {
+    ...input,
+    id: `notif-${crypto2.randomBytes(4).toString("hex")}`,
+    createdAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  mockNotifications.unshift(item);
+  if (mockNotifications.length > 100) mockNotifications.length = 100;
+  emitRealtimeNotification(item);
+  return item;
+}
+registerNotificationBroadcaster(pushInAppNotification);
+async function listPublicSalons() {
+  const db = await getDb();
+  if (!db) {
+    return mockSalons.filter((item) => item.status === "approved").map((salon) => ({
+      id: salon.id,
+      name: salon.name,
+      code: salon.publicCode,
+      description: salon.description ?? "",
+      city: salon.city,
+      address: salon.address ?? "",
+      phone: salon.phone ?? "",
+      plan: salon.plan,
+      stylists: salon.stylists,
+      services: mockServices.filter((service) => service.salonId === salon.id && service.active).map((service) => ({
+        id: service.id,
+        name: service.name,
+        description: service.description ?? "",
+        category: service.category,
+        duration: service.durationMinutes,
+        price: service.priceXof
+      }))
+    }));
+  }
+  const approvedSalons = await db.select().from(salons).where(eq2(salons.status, "approved"));
+  const allServices = await db.select().from(services).where(eq2(services.active, true));
+  return approvedSalons.map((salon) => ({
+    id: salon.id,
+    name: salon.name,
+    code: salon.publicCode,
+    description: salon.description ?? "",
+    city: salon.city,
+    address: salon.address ?? "",
+    phone: salon.phone ?? "",
+    plan: salon.plan,
+    stylists: [],
+    services: allServices.filter((service) => service.salonId === salon.id).map((service) => ({
+      id: service.id,
+      name: service.name,
+      description: service.description ?? "",
+      category: service.category,
+      duration: service.durationMinutes,
+      price: service.priceXof
+    }))
+  }));
+}
+async function getPublicSalon(publicCode2) {
+  const normalizedCode = publicCode2.trim().toUpperCase();
+  const db = await getDb();
+  if (!db) {
+    const salon2 = mockSalons.find((item) => item.publicCode === normalizedCode && item.status === "approved");
+    if (!salon2) return null;
+    const salonServices = mockServices.filter((item) => item.salonId === salon2.id && item.active);
+    return { salon: salon2, services: salonServices };
+  }
+  const salonRows = await db.select().from(salons).where(and2(eq2(salons.publicCode, normalizedCode), eq2(salons.status, "approved"))).limit(1);
+  const salon = salonRows[0];
+  if (!salon) return null;
+  const serviceRows = await db.select().from(services).where(and2(eq2(services.salonId, salon.id), eq2(services.active, true)));
+  return { salon, services: serviceRows };
+}
+async function getReservedStarts(salonId, from, to) {
+  const db = await getDb();
+  if (!db) {
+    return mockBookings.filter(
+      (item) => item.salonId === salonId && item.status === "confirmed" && item.startsAt.getTime() > from.getTime() && item.startsAt.getTime() < to.getTime()
+    ).map((item) => item.startsAt.toISOString());
+  }
+  const rows = await db.select({ startsAt: bookings.startsAt }).from(bookings).where(and2(
+    eq2(bookings.salonId, salonId),
+    eq2(bookings.status, "confirmed"),
+    gt(bookings.startsAt, from),
+    lt(bookings.startsAt, to)
+  ));
+  return rows.map((row) => row.startsAt.toISOString());
+}
+async function getReservedIntervals(salonId, from, to, stylist) {
+  const db = await getDb();
+  if (!db) {
+    return mockBookings.filter(
+      (item) => item.salonId === salonId && item.status === "confirmed" && item.startsAt.getTime() < to.getTime() && item.endsAt.getTime() > from.getTime() && (!stylist || stylist === "any" || item.stylist === stylist)
+    ).map((item) => ({
+      startsAt: item.startsAt.toISOString(),
+      endsAt: item.endsAt.toISOString(),
+      stylist: item.stylist
+    }));
+  }
+  const rows = await db.select({ startsAt: bookings.startsAt, endsAt: bookings.endsAt }).from(bookings).where(and2(
+    eq2(bookings.salonId, salonId),
+    eq2(bookings.status, "confirmed"),
+    lt(bookings.startsAt, to),
+    gt(bookings.endsAt, from)
+  ));
+  return rows.map((row) => ({
+    startsAt: row.startsAt.toISOString(),
+    endsAt: row.endsAt.toISOString(),
+    stylist: void 0
+  }));
+}
+async function createPublicBooking(input) {
+  const normalizedPhone = normalizePhone(input.clientPhone);
+  if (normalizedPhone.length < 8) throw new Error("PHONE_INVALID");
+  if (input.clientName.trim().length < 2) throw new Error("NAME_INVALID");
+  if (input.startsAt.getTime() < Date.now() - 6e4) throw new Error("DATE_IN_PAST");
+  const db = await getDb();
+  if (!db) {
+    const salon = mockSalons.find((item) => item.publicCode === input.publicCode.trim().toUpperCase() && item.status === "approved");
+    if (!salon) throw new Error("SALON_NOT_FOUND");
+    const service = mockServices.find((item) => item.id === input.serviceId && item.salonId === salon.id && item.active);
+    if (!service) throw new Error("SERVICE_NOT_FOUND");
+    const effectiveDuration = input.durationMinutes && input.durationMinutes >= 15 && input.durationMinutes <= 600 ? input.durationMinutes : service.durationMinutes;
+    const assignedStylist = input.stylist && input.stylist !== "any" ? input.stylist : salon.stylists[0] ?? "\xC9quipe du salon";
+    const endsAt = new Date(input.startsAt.getTime() + effectiveDuration * 6e4);
+    const collision = mockBookings.some(
+      (item) => item.salonId === salon.id && item.status === "confirmed" && item.stylist === assignedStylist && isSlotOverlapping(input.startsAt, endsAt, item.startsAt, item.endsAt)
+    );
+    if (collision) throw new Error("SLOT_UNAVAILABLE");
+    let client = mockClients.find((item) => item.salonId === salon.id && item.phoneNormalized === normalizedPhone);
+    if (client) {
+      client.name = input.clientName.trim();
+      client.phone = input.clientPhone.trim();
+      client.email = input.clientEmail?.trim() || null;
+    } else {
+      client = {
+        id: nextMockClientId++,
+        salonId: salon.id,
+        name: input.clientName.trim(),
+        phone: input.clientPhone.trim(),
+        email: input.clientEmail?.trim() || null,
+        phoneNormalized: normalizedPhone
+      };
+      mockClients.push(client);
+    }
+    const rawToken = makeToken();
+    const reference = makeReference();
+    const bookingId = nextMockBookingId++;
+    mockBookings.push({
+      id: bookingId,
+      reference,
+      ticketTokenHash: hashToken(rawToken),
+      salonId: salon.id,
+      clientId: client.id,
+      serviceId: service.id,
+      stylist: assignedStylist,
+      startsAt: input.startsAt,
+      endsAt,
+      priceXof: service.priceXof,
+      status: "confirmed"
+    });
+    const date = input.startsAt.toISOString().slice(0, 10);
+    const time = input.startsAt.toISOString().slice(11, 16);
+    pushInAppNotification({
+      title: "Nouvelle r\xE9servation",
+      body: `${input.clientName.trim()} \xB7 ${service.name} (${assignedStylist}) le ${date} \xE0 ${time}`,
+      audience: "salon",
+      salonCode: salon.publicCode,
+      kind: "booking_reminder",
+      targetUrl: "/gestion"
+    });
+    scheduleBookingReminder({
+      reference,
+      salonCode: salon.publicCode,
+      salonName: salon.name,
+      serviceName: service.name,
+      clientName: input.clientName.trim(),
+      clientPhone: input.clientPhone.trim(),
+      startsAt: input.startsAt,
+      minutesBefore: input.reminderMinutesBefore,
+      whatsappOptIn: input.whatsappOptIn
+    });
+    return {
+      bookingId,
+      reference,
+      rawToken,
+      salon,
+      service: { ...service, durationMinutes: effectiveDuration },
+      stylist: assignedStylist,
+      clientName: input.clientName.trim(),
+      clientPhone: input.clientPhone.trim(),
+      startsAt: input.startsAt,
+      endsAt,
+      priceXof: service.priceXof,
+      normalizedPhone
+    };
+  }
+  const result = await db.transaction(async (tx) => {
+    const salonRows = await tx.select().from(salons).where(and2(eq2(salons.publicCode, input.publicCode.trim().toUpperCase()), eq2(salons.status, "approved"))).limit(1);
+    const salon = salonRows[0];
+    if (!salon) throw new Error("SALON_NOT_FOUND");
+    const serviceRows = await tx.select().from(services).where(and2(eq2(services.id, input.serviceId), eq2(services.salonId, salon.id), eq2(services.active, true))).limit(1);
+    const service = serviceRows[0];
+    if (!service) throw new Error("SERVICE_NOT_FOUND");
+    const effectiveDuration = input.durationMinutes && input.durationMinutes >= 15 && input.durationMinutes <= 600 ? input.durationMinutes : service.durationMinutes;
+    const endsAt = new Date(input.startsAt.getTime() + effectiveDuration * 6e4);
+    const collisions = await tx.select({ id: bookings.id }).from(bookings).where(and2(
+      eq2(bookings.salonId, salon.id),
+      eq2(bookings.status, "confirmed"),
+      lt(bookings.startsAt, endsAt),
+      gt(bookings.endsAt, input.startsAt)
+    )).limit(1);
+    if (collisions.length) throw new Error("SLOT_UNAVAILABLE");
+    const existingClient = await tx.select().from(clients).where(and2(eq2(clients.salonId, salon.id), eq2(clients.phoneNormalized, normalizedPhone))).limit(1);
+    let clientId = existingClient[0]?.id;
+    if (clientId) {
+      await tx.update(clients).set({ name: input.clientName.trim(), email: input.clientEmail?.trim() || null, phone: input.clientPhone.trim(), updatedAt: /* @__PURE__ */ new Date() }).where(eq2(clients.id, clientId));
+    } else {
+      const inserted = await tx.insert(clients).values({ salonId: salon.id, name: input.clientName.trim(), phone: input.clientPhone.trim(), email: input.clientEmail?.trim() || null, phoneNormalized: normalizedPhone }).returning({ id: clients.id });
+      clientId = inserted[0].id;
+    }
+    const rawToken = makeToken();
+    const reference = makeReference();
+    const insertedBooking = await tx.insert(bookings).values({
+      reference,
+      ticketTokenHash: hashToken(rawToken),
+      salonId: salon.id,
+      clientId,
+      serviceId: service.id,
+      startsAt: input.startsAt,
+      endsAt,
+      priceXof: service.priceXof,
+      status: "confirmed"
+    }).returning({ id: bookings.id });
+    const bookingId = insertedBooking[0].id;
+    return { bookingId, reference, rawToken, salon, service: { ...service, durationMinutes: effectiveDuration }, stylist: input.stylist || "\xC9quipe du salon", clientName: input.clientName.trim(), clientPhone: input.clientPhone.trim(), startsAt: input.startsAt, endsAt, priceXof: service.priceXof, normalizedPhone };
+  });
+  scheduleBookingReminder({
+    reference: result.reference,
+    salonCode: result.salon.publicCode,
+    salonName: result.salon.name,
+    serviceName: result.service.name,
+    clientName: result.clientName,
+    clientPhone: result.clientPhone,
+    startsAt: result.startsAt,
+    minutesBefore: input.reminderMinutesBefore,
+    whatsappOptIn: input.whatsappOptIn
+  });
+  return result;
+}
+async function getPublicBooking(reference, rawToken) {
+  const tokenHash = hashToken(rawToken);
+  const db = await getDb();
+  if (!db) {
+    const booking = mockBookings.find((item) => item.reference === reference && timingSafeHashEquals(item.ticketTokenHash, tokenHash));
+    if (!booking) return null;
+    const salon = mockSalons.find((item) => item.id === booking.salonId);
+    const service = mockServices.find((item) => item.id === booking.serviceId);
+    const client = mockClients.find((item) => item.id === booking.clientId);
+    if (!salon || !service || !client) return null;
+    return { booking, salon, service, client };
+  }
+  const rows = await db.select({ booking: bookings, salon: salons, service: services, client: clients }).from(bookings).innerJoin(salons, eq2(bookings.salonId, salons.id)).innerJoin(services, eq2(bookings.serviceId, services.id)).innerJoin(clients, eq2(bookings.clientId, clients.id)).where(and2(eq2(bookings.reference, reference), eq2(bookings.ticketTokenHash, tokenHash))).limit(1);
+  return rows[0] ?? null;
+}
+
+// server/adminAuth.ts
+import crypto4 from "node:crypto";
+import { jwtVerify as jwtVerify2, SignJWT as SignJWT2 } from "jose";
+
+// server/_core/rateLimit.ts
+var buckets = /* @__PURE__ */ new Map();
+function checkRateLimit(key, maxRequests, windowMs, now = Date.now()) {
+  if (buckets.size > 5e3) {
+    for (const [k, v] of buckets) {
+      if (v.resetAt <= now) buckets.delete(k);
+    }
+  }
+  const existing = buckets.get(key);
+  if (!existing || existing.resetAt <= now) {
+    buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  if (existing.count >= maxRequests) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(
+        1,
+        Math.ceil((existing.resetAt - now) / 1e3)
+      )
+    };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+// server/otpAuth.ts
+import crypto3 from "node:crypto";
+import { eq as eq3 } from "drizzle-orm";
+import { jwtVerify, SignJWT } from "jose";
+var OTP_TTL_MS = 10 * 60 * 1e3;
+var MAX_OTP_ATTEMPTS = 5;
+var PIN_LOCK_MAX_ATTEMPTS = 5;
+var PIN_LOCK_MS = 15 * 60 * 1e3;
+var SESSION_TTL = "7d";
+var PIN_SETUP_TTL = "10m";
+var otpStore = /* @__PURE__ */ new Map();
+var accountsByOpenId = /* @__PURE__ */ new Map();
+var pinFailures = /* @__PURE__ */ new Map();
+var nextAccountId = 1;
+function getSecretKey() {
+  return new TextEncoder().encode(ENV.authSecret);
+}
+function hashOtp(code, salt) {
+  return crypto3.createHmac("sha256", salt).update(code).digest("hex");
+}
+function safeEqualHex(a, b) {
+  const bufA = Buffer.from(a, "hex");
+  const bufB = Buffer.from(b, "hex");
+  if (bufA.length !== bufB.length) return false;
+  return crypto3.timingSafeEqual(bufA, bufB);
+}
+function hashSecretPin(pin, existingSalt) {
+  const salt = existingSalt ?? crypto3.randomBytes(16).toString("hex");
+  const derived = crypto3.scryptSync(`nalia-secret-pin-v1:${pin}`, salt, 64);
+  return { salt, hash: derived.toString("hex") };
+}
+function verifySecretPin(pin, salt, expectedHash) {
+  if (!salt || !expectedHash) return false;
+  const { hash } = hashSecretPin(pin, salt);
+  return safeEqualHex(hash, expectedHash);
+}
+function isValidSecretPin(pin) {
+  return /^\d{6}$/.test(pin);
+}
+function normalizeEmail(value) {
+  return value.trim().toLowerCase();
+}
+function normalizePhoneE164(value) {
+  const cleaned = value.trim().replace(/[^\d+]/g, "").replace(/^00/, "+");
+  if (cleaned.startsWith("+")) return cleaned;
+  if (/^\d{9}$/.test(cleaned)) return `+221${cleaned}`;
+  return `+${cleaned}`;
+}
+function normalizeIdentifier(channel, raw) {
+  return channel === "email" ? normalizeEmail(raw) : normalizePhoneE164(raw);
+}
+function isValidIdentifier(channel, normalized) {
+  if (channel === "email") {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized) && normalized.length <= 254;
+  }
+  return /^\+\d{8,15}$/.test(normalized);
+}
+function getSupabaseHttpsOrigin() {
+  if (!ENV.isSupabaseConfigured) return null;
+  try {
+    const parsed = new URL(ENV.supabaseUrl);
+    if (parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+async function requestOtpCode(input) {
+  const normalized = normalizeIdentifier(input.channel, input.identifier);
+  if (!isValidIdentifier(input.channel, normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const ipLimit = checkRateLimit(`otp-req-ip:${input.ip}`, 20, 15 * 60 * 1e3);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+  const idLimit = checkRateLimit(`otp-req-id:${normalized}`, 5, 15 * 60 * 1e3);
+  if (!idLimit.allowed) throw new Error(`RATE_LIMITED:${idLimit.retryAfterSeconds}`);
+  const maskedIdentifier = input.channel === "email" ? normalized.replace(/(^.).+(@.*$)/, "$1***$2") : normalized.replace(/^(\+\d{3})\d+(\d{2})$/, "$1 \u2022\u2022\u2022\u2022 $2");
+  const supabaseOrigin = getSupabaseHttpsOrigin();
+  if (supabaseOrigin) {
+    const body = input.channel === "email" ? { email: normalized, create_user: true } : { phone: normalized, create_user: true };
+    const response = await fetch(`${supabaseOrigin}/auth/v1/otp`, {
+      method: "POST",
+      headers: {
+        apikey: ENV.supabaseAnonKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(6e3)
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 429 ? "RATE_LIMITED:60" : "SUPABASE_OTP_FAILED");
+    }
+    return {
+      ok: true,
+      channel: input.channel,
+      maskedIdentifier,
+      expiresInSeconds: Math.round(OTP_TTL_MS / 1e3),
+      supabaseMode: true
+    };
+  }
+  const now = Date.now();
+  for (const [k, v] of otpStore) {
+    if (v.expiresAt <= now) otpStore.delete(k);
+  }
+  const salt = crypto3.randomBytes(16).toString("hex");
+  const code = String(crypto3.randomInt(1e5, 1e6));
+  const key = `${input.channel}:${normalized}`;
+  otpStore.set(key, {
+    channel: input.channel,
+    identifier: normalized,
+    salt,
+    codeHash: hashOtp(code, salt),
+    expiresAt: now + OTP_TTL_MS,
+    attempts: 0
+  });
+  const canReturnPreviewCode = !ENV.isProduction && !ENV.isSupabaseConfigured;
+  if (canReturnPreviewCode) {
+    console.info(`[NALIA OTP dev] ${input.channel} ${maskedIdentifier} -> ${code}`);
+  }
+  return {
+    ok: true,
+    channel: input.channel,
+    maskedIdentifier,
+    expiresInSeconds: Math.round(OTP_TTL_MS / 1e3),
+    supabaseMode: false,
+    ...canReturnPreviewCode ? { previewCode: code } : {}
+  };
+}
+function upsertAccount(params) {
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const existing = accountsByOpenId.get(params.openId);
+  if (existing) {
+    existing.lastSignedIn = nowIso;
+    if (params.name?.trim()) existing.name = params.name.trim().slice(0, 120);
+    if (params.email) existing.email = params.email;
+    if (params.phone) existing.phone = params.phone;
+    existing.role = "user";
+    return existing;
+  }
+  const defaultName = params.name?.trim().slice(0, 120) || (params.email ? params.email.split("@")[0] : params.phone || "Utilisateur");
+  const account = {
+    id: nextAccountId++,
+    openId: params.openId,
+    name: defaultName,
+    email: params.email,
+    phone: params.phone,
+    pinSalt: null,
+    pinHash: null,
+    accountType: "user",
+    status: "active",
+    salonCode: null,
+    // Standard OTP accounts NEVER hold admin privileges; admin requires /#admin 2FA.
+    role: "user",
+    loginMethod: params.channel,
+    createdAt: nowIso,
+    lastSignedIn: nowIso
+  };
+  accountsByOpenId.set(params.openId, account);
+  return account;
+}
+function toAdminAccountView(account) {
+  return {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    phone: account.phone,
+    email: account.email,
+    accountType: account.accountType,
+    status: account.status,
+    salonCode: account.salonCode,
+    createdAt: account.createdAt,
+    lastSignedIn: account.lastSignedIn,
+    hasPin: Boolean(account.pinHash)
+  };
+}
+function generateSalonPublicCode() {
+  const digits = crypto3.randomInt(1e3, 1e4);
+  return `NL-${digits}`;
+}
+async function syncAccountToDb(account, salonDetails) {
+  const db = await getDb();
+  if (!db) return;
+  try {
+    const existingRows = await db.select({ id: users.id }).from(users).where(eq3(users.openId, account.openId)).limit(1);
+    let dbUserId = existingRows[0]?.id;
+    if (dbUserId) {
+      await db.update(users).set({
+        name: account.name,
+        phone: account.phone,
+        pinSalt: account.pinSalt,
+        pinHash: account.pinHash,
+        accountType: account.accountType,
+        loginMethod: account.loginMethod,
+        lastSignedIn: /* @__PURE__ */ new Date()
+      }).where(eq3(users.id, dbUserId));
+    } else {
+      const inserted = await db.insert(users).values({
+        openId: account.openId,
+        name: account.name,
+        email: account.email,
+        phone: account.phone,
+        pinSalt: account.pinSalt,
+        pinHash: account.pinHash,
+        accountType: account.accountType,
+        loginMethod: account.loginMethod,
+        role: "user",
+        lastSignedIn: /* @__PURE__ */ new Date()
+      }).returning({ id: users.id });
+      dbUserId = inserted[0]?.id;
+    }
+    if (dbUserId) {
+      account.id = dbUserId;
+    }
+    if (account.accountType === "salon" && dbUserId && salonDetails) {
+      const existingSalon = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq3(salons.ownerUserId, dbUserId)).limit(1);
+      if (existingSalon[0]) {
+        account.salonCode = existingSalon[0].publicCode;
+      } else {
+        const publicCode2 = account.salonCode || generateSalonPublicCode();
+        await db.insert(salons).values({
+          ownerUserId: dbUserId,
+          name: salonDetails.salonName,
+          publicCode: publicCode2,
+          city: salonDetails.city,
+          phone: account.phone,
+          status: "approved",
+          plan: salonDetails.plan
+        });
+        account.salonCode = publicCode2;
+      }
+    }
+  } catch (error) {
+    console.warn("[Auth] DB sync skipped (run migration 0002 if using Postgres):", error instanceof Error ? error.message : "UNKNOWN");
+  }
+}
+function listAccountsForAdmin() {
+  return Array.from(accountsByOpenId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(toAdminAccountView);
+}
+async function createAccountByAdmin(input) {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const cleanName = input.name.trim().slice(0, 120);
+  if (cleanName.length < 2) {
+    throw new Error("INVALID_NAME");
+  }
+  const openId = `phone:${normalized}`;
+  if (accountsByOpenId.has(openId)) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const { salt, hash } = hashSecretPin(cleanPin);
+  const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
+  const account = {
+    id: nextAccountId++,
+    openId,
+    name: cleanName,
+    email: null,
+    phone: normalized,
+    pinSalt: salt,
+    pinHash: hash,
+    accountType: input.accountType,
+    status: "active",
+    salonCode,
+    role: "user",
+    loginMethod: "phone",
+    createdAt: nowIso,
+    lastSignedIn: nowIso
+  };
+  accountsByOpenId.set(openId, account);
+  const salonDetails = input.accountType === "salon" ? {
+    salonName: (input.salonName?.trim() || cleanName).slice(0, 160),
+    city: (input.city?.trim() || "Dakar").slice(0, 100),
+    plan: input.plan ?? "monthly"
+  } : void 0;
+  await syncAccountToDb(account, salonDetails);
+  return toAdminAccountView(account);
+}
+async function registerPendingAccount(input) {
+  const ipLimit = checkRateLimit(`signup-pending-ip:${input.ip}`, 10, 15 * 60 * 1e3);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const cleanName = input.name.trim().slice(0, 120);
+  if (cleanName.length < 2) {
+    throw new Error("INVALID_NAME");
+  }
+  const openId = `phone:${normalized}`;
+  if (accountsByOpenId.has(openId)) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const { salt, hash } = hashSecretPin(cleanPin);
+  const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
+  const account = {
+    id: nextAccountId++,
+    openId,
+    name: cleanName,
+    email: null,
+    phone: normalized,
+    pinSalt: salt,
+    pinHash: hash,
+    accountType: input.accountType,
+    status: "pending_approval",
+    salonCode,
+    role: "user",
+    loginMethod: "phone",
+    createdAt: nowIso,
+    lastSignedIn: nowIso
+  };
+  accountsByOpenId.set(openId, account);
+  const salonDetails = input.accountType === "salon" ? {
+    salonName: (input.salonName?.trim() || cleanName).slice(0, 160),
+    city: (input.city?.trim() || "Dakar").slice(0, 100),
+    plan: input.plan ?? "free"
+  } : void 0;
+  await syncAccountToDb(account, salonDetails);
+  return { ok: true, status: "pending_approval" };
+}
+async function setAccountStatusByAdmin(input) {
+  const account = accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  account.status = input.status;
+  if (input.status === "active") {
+    pinFailures.delete(input.openId);
+  }
+  await syncAccountToDb(account);
+  return toAdminAccountView(account);
+}
+async function resetAccountPinByAdmin(input) {
+  const account = accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const { salt, hash } = hashSecretPin(cleanPin);
+  account.pinSalt = salt;
+  account.pinHash = hash;
+  pinFailures.delete(input.openId);
+  await syncAccountToDb(account);
+  return toAdminAccountView(account);
+}
+async function deleteAccountByAdmin(input) {
+  const account = accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  accountsByOpenId.delete(input.openId);
+  pinFailures.delete(input.openId);
+}
+function seedDevTestAccounts() {
+  if (ENV.isProduction || process.env.SEED_TEST_ACCOUNTS === "false") return;
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const defaults = [
+    {
+      phone: "+221770000001",
+      name: "Awa Diop (Test Cliente)",
+      accountType: "user",
+      salonCode: null,
+      pin: process.env.TEST_USER_PIN?.trim() || "123456"
+    },
+    {
+      phone: "+221770000002",
+      name: "Maison NALIA (Test Salon)",
+      accountType: "salon",
+      salonCode: "NL-4821",
+      pin: process.env.TEST_SALON_PIN?.trim() || "654321"
+    }
+  ];
+  for (const item of defaults) {
+    const openId = `phone:${item.phone}`;
+    if (accountsByOpenId.has(openId)) continue;
+    if (!isValidSecretPin(item.pin)) continue;
+    const { salt, hash } = hashSecretPin(item.pin);
+    accountsByOpenId.set(openId, {
+      id: nextAccountId++,
+      openId,
+      name: item.name,
+      email: null,
+      phone: item.phone,
+      pinSalt: salt,
+      pinHash: hash,
+      accountType: item.accountType,
+      status: "active",
+      salonCode: item.salonCode,
+      role: "user",
+      loginMethod: "phone",
+      createdAt: nowIso,
+      lastSignedIn: nowIso
+    });
+  }
+}
+seedDevTestAccounts();
+async function signSessionToken(user) {
+  return new SignJWT({
+    sub: user.openId,
+    uid: user.id,
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    role: user.role,
+    method: user.loginMethod,
+    verifiedAt: user.verifiedAt
+  }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(SESSION_TTL).sign(getSecretKey());
+}
+async function verifyOtpCode(input) {
+  const normalized = normalizeIdentifier(input.channel, input.identifier);
+  if (!isValidIdentifier(input.channel, normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanCode = input.code.replace(/\D/g, "");
+  if (cleanCode.length !== 6) {
+    throw new Error("INVALID_CODE");
+  }
+  const ipLimit = checkRateLimit(`otp-ver-ip:${input.ip}`, 30, 15 * 60 * 1e3);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+  const supabaseOrigin = getSupabaseHttpsOrigin();
+  if (supabaseOrigin) {
+    const body = input.channel === "email" ? { type: "email", email: normalized, token: cleanCode } : { type: "sms", phone: normalized, token: cleanCode };
+    const response = await fetch(`${supabaseOrigin}/auth/v1/verify`, {
+      method: "POST",
+      headers: {
+        apikey: ENV.supabaseAnonKey,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(6e3)
+    });
+    if (!response.ok) {
+      throw new Error(response.status === 429 ? "RATE_LIMITED:60" : "OTP_MISMATCH");
+    }
+    const rawPayload = await response.text().catch(() => "");
+    let payload = {};
+    if (rawPayload.trim()) {
+      try {
+        payload = JSON.parse(rawPayload);
+      } catch {
+        throw new Error("OTP_MISMATCH");
+      }
+    }
+    const supabaseUser = payload.user;
+    if (!supabaseUser?.id) {
+      throw new Error("OTP_MISMATCH");
+    }
+    const openId2 = `supabase:${supabaseUser.id}`;
+    const account2 = upsertAccount({
+      openId: openId2,
+      channel: "supabase",
+      email: supabaseUser.email ? normalizeEmail(supabaseUser.email) : input.channel === "email" ? normalized : null,
+      phone: supabaseUser.phone ? normalizePhoneE164(supabaseUser.phone) : input.channel === "phone" ? normalized : null,
+      name: input.name || supabaseUser.user_metadata?.full_name || supabaseUser.user_metadata?.name
+    });
+    const user2 = {
+      id: account2.id,
+      openId: account2.openId,
+      name: account2.name,
+      email: account2.email,
+      phone: account2.phone,
+      // Standard OTP accounts NEVER receive admin role without /#admin 2FA.
+      role: "user",
+      loginMethod: input.channel,
+      verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const token2 = await signSessionToken(user2);
+    return { token: token2, user: user2 };
+  }
+  const key = `${input.channel}:${normalized}`;
+  const entry = otpStore.get(key);
+  if (!entry || entry.expiresAt <= Date.now()) {
+    otpStore.delete(key);
+    throw new Error("OTP_EXPIRED");
+  }
+  if (entry.attempts >= MAX_OTP_ATTEMPTS) {
+    otpStore.delete(key);
+    throw new Error("OTP_LOCKED");
+  }
+  entry.attempts += 1;
+  const candidateHash = hashOtp(cleanCode, entry.salt);
+  if (!safeEqualHex(candidateHash, entry.codeHash)) {
+    if (entry.attempts >= MAX_OTP_ATTEMPTS) otpStore.delete(key);
+    throw new Error("OTP_MISMATCH");
+  }
+  otpStore.delete(key);
+  const openId = `${input.channel}:${normalized}`;
+  const account = upsertAccount({
+    openId,
+    channel: input.channel,
+    email: input.channel === "email" ? normalized : null,
+    phone: input.channel === "phone" ? normalized : null,
+    name: input.name
+  });
+  const user = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: account.email,
+    phone: account.phone,
+    role: account.role,
+    loginMethod: account.loginMethod,
+    verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const token = await signSessionToken(user);
+  return { token, user };
+}
+async function requestPhonePinOtp(input) {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const existing = accountsByOpenId.get(`phone:${normalized}`);
+  if (input.purpose === "signup" && existing?.pinHash) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+  if (input.purpose === "reset" && !existing) {
+    throw new Error("ACCOUNT_NOT_FOUND");
+  }
+  return requestOtpCode({
+    channel: "phone",
+    identifier: normalized,
+    ip: input.ip
+  });
+}
+async function verifyPhonePinOtp(input) {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  await verifyOtpCode({
+    channel: "phone",
+    identifier: normalized,
+    code: input.code,
+    ip: input.ip
+  });
+  const setupToken = await new SignJWT({
+    sub: normalized,
+    purpose: input.purpose,
+    kind: "nalia_pin_setup"
+  }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(PIN_SETUP_TTL).sign(getSecretKey());
+  return { setupToken, phone: normalized };
+}
+async function completePhonePinSetup(input) {
+  const ipLimit = checkRateLimit(`pin-setup-ip:${input.ip}`, 20, 15 * 60 * 1e3);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  let phone = "";
+  let purpose = "";
+  try {
+    const { payload } = await jwtVerify(input.setupToken, getSecretKey(), {
+      algorithms: ["HS256"]
+    });
+    if (payload.kind !== "nalia_pin_setup") throw new Error("INVALID_SETUP_TOKEN");
+    phone = typeof payload.sub === "string" ? payload.sub : "";
+    purpose = typeof payload.purpose === "string" ? payload.purpose : "";
+  } catch {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+  if (!isValidIdentifier("phone", phone) || purpose !== "signup" && purpose !== "reset") {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+  const openId = `phone:${phone}`;
+  const existing = accountsByOpenId.get(openId);
+  if (purpose === "signup" && existing?.pinHash) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+  const account = upsertAccount({
+    openId,
+    channel: "phone",
+    email: null,
+    phone,
+    name: input.name
+  });
+  const { salt, hash } = hashSecretPin(cleanPin);
+  account.pinSalt = salt;
+  account.pinHash = hash;
+  pinFailures.delete(openId);
+  await syncAccountToDb(account);
+  const user = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: account.email,
+    phone: account.phone,
+    role: "user",
+    accountType: account.accountType,
+    loginMethod: "phone",
+    verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const token = await signSessionToken(user);
+  return { token, user };
+}
+async function loginWithPhonePin(input) {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const ipLimit = checkRateLimit(`pin-login-ip:${input.ip}`, 30, 15 * 60 * 1e3);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+  const openId = `phone:${normalized}`;
+  const failure = pinFailures.get(openId);
+  if (failure && failure.lockedUntil > Date.now()) {
+    const secs = Math.max(1, Math.ceil((failure.lockedUntil - Date.now()) / 1e3));
+    throw new Error(`RATE_LIMITED:${secs}`);
+  }
+  const account = accountsByOpenId.get(openId);
+  if (!account || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
+    const nextCount = (failure && failure.lockedUntil <= Date.now() ? 0 : failure?.count ?? 0) + 1;
+    if (nextCount >= PIN_LOCK_MAX_ATTEMPTS) {
+      pinFailures.set(openId, { count: 0, lockedUntil: Date.now() + PIN_LOCK_MS });
+      throw new Error("PIN_LOCKED");
+    }
+    pinFailures.set(openId, { count: nextCount, lockedUntil: 0 });
+    throw new Error("INVALID_CREDENTIALS");
+  }
+  if (account.status === "pending_approval") {
+    throw new Error("ACCOUNT_PENDING");
+  }
+  if (account.status === "rejected") {
+    throw new Error("INVALID_CREDENTIALS");
+  }
+  pinFailures.delete(openId);
+  account.lastSignedIn = (/* @__PURE__ */ new Date()).toISOString();
+  const user = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: account.email,
+    phone: account.phone,
+    role: "user",
+    accountType: account.accountType,
+    loginMethod: "phone",
+    verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const token = await signSessionToken(user);
+  return { token, user };
+}
+async function verifyBearerToken(rawHeader) {
+  if (!rawHeader || !rawHeader.startsWith("Bearer ")) return null;
+  const token = rawHeader.slice(7).trim();
+  if (!token || token.length > 4096) return null;
+  try {
+    const { payload } = await jwtVerify(token, getSecretKey(), {
+      algorithms: ["HS256"]
+    });
+    const openId = typeof payload.sub === "string" ? payload.sub : "";
+    if (!openId) return null;
+    const email = typeof payload.email === "string" ? payload.email : null;
+    const phone = typeof payload.phone === "string" ? payload.phone : null;
+    const stored = accountsByOpenId.get(openId);
+    const role = "user";
+    return {
+      id: typeof payload.uid === "number" ? payload.uid : stored?.id ?? 1,
+      openId,
+      name: typeof payload.name === "string" ? payload.name : stored?.name ?? "Utilisateur",
+      email,
+      phone,
+      role,
+      loginMethod: payload.method === "email" || payload.method === "phone" ? payload.method : "supabase",
+      verifiedAt: typeof payload.verifiedAt === "string" ? payload.verifiedAt : (/* @__PURE__ */ new Date()).toISOString()
+    };
+  } catch {
+    if (!ENV.isSupabaseConfigured) return null;
+    try {
+      const parsedSupabase = new URL(ENV.supabaseUrl);
+      if (parsedSupabase.protocol !== "https:") return null;
+      const response = await fetch(`${parsedSupabase.origin}/auth/v1/user`, {
+        headers: {
+          apikey: ENV.supabaseAnonKey,
+          Authorization: `Bearer ${token}`
+        },
+        signal: AbortSignal.timeout(5e3)
+      });
+      if (!response.ok) return null;
+      const rawUserText = await response.text().catch(() => "");
+      if (!rawUserText.trim()) return null;
+      let supabaseUser;
+      try {
+        supabaseUser = JSON.parse(rawUserText);
+      } catch {
+        return null;
+      }
+      if (!supabaseUser.id) return null;
+      const openId = `supabase:${supabaseUser.id}`;
+      const account = upsertAccount({
+        openId,
+        channel: "supabase",
+        email: supabaseUser.email ? normalizeEmail(supabaseUser.email) : null,
+        phone: supabaseUser.phone ? normalizePhoneE164(supabaseUser.phone) : null,
+        name: supabaseUser.user_metadata?.full_name || supabaseUser.user_metadata?.name
+      });
+      return {
+        id: account.id,
+        openId: account.openId,
+        name: account.name,
+        email: account.email,
+        phone: account.phone,
+        // Never grant admin privileges from a non-MFA Supabase session token.
+        role: "user",
+        loginMethod: "supabase",
+        verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    } catch {
+      return null;
+    }
+  }
+}
+
+// server/adminAuth.ts
+var CHALLENGE_TTL_MS = 5 * 60 * 1e3;
+var ADMIN_SESSION_TTL = "30m";
+var MAX_OTP_ATTEMPTS2 = 5;
+var claimedPasswordHash = null;
+var claimedOwnerEmail = null;
+var adminChallenges = /* @__PURE__ */ new Map();
+function getSecretKey2() {
+  return new TextEncoder().encode(ENV.authSecret);
+}
+function hashPasswordScrypt(password, salt) {
+  const actualSalt = salt || crypto4.randomBytes(16).toString("hex");
+  const derived = crypto4.scryptSync(password, actualSalt, 64).toString("hex");
+  return { salt: actualSalt, derived };
+}
+function verifyPasswordHash(candidate, stored) {
+  const computed = crypto4.scryptSync(candidate, stored.salt, 64);
+  const expected = Buffer.from(stored.derived, "hex");
+  if (computed.length !== expected.length) return false;
+  return crypto4.timingSafeEqual(computed, expected);
+}
+function verifyPlainPasswordTimingSafe(candidate, expected) {
+  const hashA = crypto4.createHash("sha256").update(candidate).digest();
+  const hashB = crypto4.createHash("sha256").update(expected).digest();
+  return crypto4.timingSafeEqual(hashA, hashB);
+}
+function hashOtp2(code, salt) {
+  return crypto4.createHmac("sha256", salt).update(code).digest("hex");
+}
+function safeEqualHex2(a, b) {
+  const bufA = Buffer.from(a, "hex");
+  const bufB = Buffer.from(b, "hex");
+  if (bufA.length !== bufB.length) return false;
+  return crypto4.timingSafeEqual(bufA, bufB);
+}
+function getAdminAuthStatus() {
+  const envPasswordConfigured = Boolean(ENV.adminPassword.trim());
+  const setupRequired = !envPasswordConfigured && !claimedPasswordHash;
+  return {
+    envPasswordConfigured,
+    ownerEmailConfigured: Boolean(ENV.ownerEmail),
+    supabaseConfigured: ENV.isSupabaseConfigured,
+    setupRequired
+  };
+}
+function setupInitialAdminPassword(input) {
+  const rate = checkRateLimit(`admin-setup:${input.ip}`, 5, 15 * 60 * 1e3);
+  if (!rate.allowed) throw new Error(`RATE_LIMITED:${rate.retryAfterSeconds}`);
+  if (ENV.adminPassword.trim()) {
+    throw new Error("ADMIN_LOCKED_BY_ENV");
+  }
+  if (claimedPasswordHash) {
+    throw new Error("ADMIN_ALREADY_CONFIGURED");
+  }
+  const cleanEmail = normalizeEmail(input.email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    throw new Error("INVALID_EMAIL");
+  }
+  if (ENV.ownerEmail && cleanEmail !== ENV.ownerEmail) {
+    throw new Error("INVALID_CREDENTIALS");
+  }
+  if (input.password.length < 10) {
+    throw new Error("PASSWORD_TOO_SHORT");
+  }
+  claimedPasswordHash = hashPasswordScrypt(input.password);
+  claimedOwnerEmail = ENV.ownerEmail || cleanEmail;
+  return { ok: true };
+}
+function verifyAdminPasswordAndSendOtp(input) {
+  const ipRate = checkRateLimit(`admin-pwd-ip:${input.ip}`, 8, 15 * 60 * 1e3);
+  if (!ipRate.allowed) throw new Error(`RATE_LIMITED:${ipRate.retryAfterSeconds}`);
+  const cleanEmail = normalizeEmail(input.email);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    throw new Error("INVALID_CREDENTIALS");
+  }
+  const emailRate = checkRateLimit(`admin-pwd-email:${cleanEmail}`, 6, 15 * 60 * 1e3);
+  if (!emailRate.allowed) throw new Error(`RATE_LIMITED:${emailRate.retryAfterSeconds}`);
+  const envPassword = ENV.adminPassword.trim();
+  const allowedEmail = ENV.ownerEmail || claimedOwnerEmail || "";
+  if (!envPassword && !claimedPasswordHash) {
+    throw new Error("SETUP_REQUIRED");
+  }
+  const emailValid = !allowedEmail || verifyPlainPasswordTimingSafe(cleanEmail, allowedEmail);
+  const passwordValid = envPassword ? verifyPlainPasswordTimingSafe(input.password, envPassword) : claimedPasswordHash ? verifyPasswordHash(input.password, claimedPasswordHash) : false;
+  if (!emailValid || !passwordValid) {
+    throw new Error("INVALID_CREDENTIALS");
+  }
+  const now = Date.now();
+  for (const [id, entry] of adminChallenges) {
+    if (entry.expiresAt <= now) adminChallenges.delete(id);
+  }
+  const challengeId = crypto4.randomBytes(24).toString("base64url");
+  const otpSalt = crypto4.randomBytes(16).toString("hex");
+  const code = String(crypto4.randomInt(1e5, 1e6));
+  adminChallenges.set(challengeId, {
+    email: cleanEmail,
+    otpSalt,
+    otpHash: hashOtp2(code, otpSalt),
+    expiresAt: now + CHALLENGE_TTL_MS,
+    attempts: 0
+  });
+  const maskedEmail = cleanEmail.replace(/(^.).+(@.*$)/, "$1***$2");
+  const canReturnPreview = !ENV.isProduction && !ENV.isSupabaseConfigured;
+  if (canReturnPreview) {
+    console.info(`[NALIA ADMIN OTP dev] ${maskedEmail} -> ${code}`);
+  }
+  return {
+    challengeId,
+    maskedEmail,
+    expiresInSeconds: Math.round(CHALLENGE_TTL_MS / 1e3),
+    supabaseMode: ENV.isSupabaseConfigured,
+    ...canReturnPreview ? { previewCode: code } : {}
+  };
+}
+async function verifyAdminMfaOtp(input) {
+  const rate = checkRateLimit(`admin-otp-ip:${input.ip}`, 15, 15 * 60 * 1e3);
+  if (!rate.allowed) throw new Error(`RATE_LIMITED:${rate.retryAfterSeconds}`);
+  const challenge = adminChallenges.get(input.challengeId);
+  if (!challenge || challenge.expiresAt <= Date.now()) {
+    adminChallenges.delete(input.challengeId);
+    throw new Error("OTP_EXPIRED");
+  }
+  if (challenge.attempts >= MAX_OTP_ATTEMPTS2) {
+    adminChallenges.delete(input.challengeId);
+    throw new Error("OTP_LOCKED");
+  }
+  const cleanCode = input.code.replace(/\D/g, "");
+  if (cleanCode.length !== 6) throw new Error("INVALID_CODE");
+  challenge.attempts += 1;
+  const candidateHash = hashOtp2(cleanCode, challenge.otpSalt);
+  if (!safeEqualHex2(candidateHash, challenge.otpHash)) {
+    if (challenge.attempts >= MAX_OTP_ATTEMPTS2) adminChallenges.delete(input.challengeId);
+    throw new Error("OTP_MISMATCH");
+  }
+  adminChallenges.delete(input.challengeId);
+  const user = {
+    id: 0,
+    openId: `admin:${challenge.email}`,
+    name: "Administrateur NALIA",
+    email: challenge.email,
+    phone: null,
+    role: "admin",
+    loginMethod: "email",
+    verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const token = await new SignJWT2({
+    sub: user.openId,
+    uid: 0,
+    name: user.name,
+    email: user.email,
+    phone: null,
+    role: "admin",
+    mfa: true,
+    method: "email",
+    verifiedAt: user.verifiedAt
+  }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(ADMIN_SESSION_TTL).sign(getSecretKey2());
+  return { token, user };
+}
+async function verifyAdminMfaToken(rawHeader) {
+  if (!rawHeader || !rawHeader.startsWith("Bearer ")) return null;
+  const token = rawHeader.slice(7).trim();
+  if (!token || token.length > 4096) return null;
+  try {
+    const { payload } = await jwtVerify2(token, getSecretKey2(), {
+      algorithms: ["HS256"]
+    });
+    if (payload.role !== "admin" || payload.mfa !== true) return null;
+    const openId = typeof payload.sub === "string" ? payload.sub : "";
+    const email = typeof payload.email === "string" ? payload.email : null;
+    if (!openId || !email) return null;
+    return {
+      id: 0,
+      openId,
+      name: "Administrateur NALIA",
+      email,
+      phone: null,
+      role: "admin",
+      loginMethod: "email",
+      verifiedAt: typeof payload.verifiedAt === "string" ? payload.verifiedAt : (/* @__PURE__ */ new Date()).toISOString()
+    };
+  } catch {
+    return null;
+  }
+}
+
+// server/_core/cookies.ts
+function getSessionCookieOptions(_req) {
+  return { httpOnly: true, path: "/", sameSite: "none", secure: true };
+}
+
+// server/_core/systemRouter.ts
+import { z } from "zod";
+
+// server/_core/trpc.ts
+import { initTRPC, TRPCError } from "@trpc/server";
+import superjson from "superjson";
+var t = initTRPC.context().create({
+  transformer: superjson
+});
+var router = t.router;
+var publicProcedure = t.procedure;
+var requireUser = t.middleware(async (opts) => {
+  const { ctx, next } = opts;
+  if (!ctx.user) {
+    throw new TRPCError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
+  }
+  return next({
+    ctx: {
+      ...ctx,
+      user: ctx.user
+    }
+  });
+});
+var protectedProcedure = t.procedure.use(requireUser);
+var adminProcedure = t.procedure.use(
+  t.middleware(async (opts) => {
+    const { ctx, next } = opts;
+    if (!ctx.user || ctx.user.role !== "admin" || !ctx.isAdminMfa) {
+      throw new TRPCError({ code: "FORBIDDEN", message: NOT_ADMIN_ERR_MSG });
+    }
+    return next({
+      ctx: {
+        ...ctx,
+        user: ctx.user
+      }
+    });
+  })
+);
+
+// server/_core/systemRouter.ts
+var systemRouter = router({
+  health: publicProcedure.input(
+    z.object({
+      timestamp: z.number().min(0, "timestamp cannot be negative")
+    }).optional()
+  ).query(() => ({
+    ok: true
+  }))
+});
+
+// server/routers.ts
+import { TRPCError as TRPCError2 } from "@trpc/server";
+var publicCode = z2.string().trim().min(3).max(32).transform((value) => value.toUpperCase());
+var bookingDate = z2.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+var bookingTime = z2.string().regex(/^\d{2}:\d{2}$/);
+function parseStartsAt(date, time) {
+  const parsed = /* @__PURE__ */ new Date(`${date}T${time}:00.000Z`);
+  if (Number.isNaN(parsed.getTime())) throw new TRPCError2({ code: "BAD_REQUEST", message: "Date et heure invalides." });
+  return parsed;
+}
+function getClientIp(req) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) return fwd.split(",")[0].trim();
+  return req.socket?.remoteAddress || "unknown";
+}
+function toPublicBooking(value) {
+  if (!value) return null;
+  const durationMinutes = Math.max(
+    15,
+    Math.round((value.booking.endsAt.getTime() - value.booking.startsAt.getTime()) / 6e4)
+  );
+  return {
+    reference: value.booking.reference,
+    salonCode: value.salon.publicCode,
+    salonName: value.salon.name,
+    salonAddress: value.salon.address ?? value.salon.city,
+    serviceName: value.service.name,
+    duration: durationMinutes || value.service.durationMinutes,
+    price: value.booking.priceXof,
+    startsAt: value.booking.startsAt,
+    endsAt: value.booking.endsAt,
+    clientName: value.client.name,
+    clientPhone: value.client.phone,
+    stylist: "stylist" in value.booking ? value.booking.stylist : "\xC9quipe du salon",
+    status: value.booking.status
+  };
+}
+var appRouter = router({
+  system: systemRouter,
+  auth: router({
+    config: publicProcedure.query(() => ({
+      supabaseConfigured: ENV.isSupabaseConfigured
+    })),
+    me: publicProcedure.query((opts) => opts.ctx.user),
+    requestOtp: publicProcedure.input(z2.object({
+      channel: z2.enum(["email", "phone"]),
+      identifier: z2.string().trim().min(5).max(254)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await requestOtpCode({
+          channel: input.channel,
+          identifier: input.identifier,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_IDENTIFIER") {
+          throw new TRPCError2({
+            code: "BAD_REQUEST",
+            message: input.channel === "email" ? "Adresse e-mail invalide." : "Num\xE9ro de t\xE9l\xE9phone invalide."
+          });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          const secs = msg.split(":")[1] || "60";
+          throw new TRPCError2({
+            code: "TOO_MANY_REQUESTS",
+            message: `Trop de demandes. R\xE9essayez dans ${secs} secondes.`
+          });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019envoyer le code OTP." });
+      }
+    }),
+    verifyOtp: publicProcedure.input(z2.object({
+      channel: z2.enum(["email", "phone"]),
+      identifier: z2.string().trim().min(5).max(254),
+      code: z2.string().trim().min(6).max(8),
+      name: z2.string().trim().min(2).max(120).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await verifyOtpCode({
+          channel: input.channel,
+          identifier: input.identifier,
+          code: input.code,
+          name: input.name,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        const messages = {
+          INVALID_IDENTIFIER: "Identifiant invalide.",
+          INVALID_CODE: "Le code OTP doit contenir 6 chiffres.",
+          OTP_EXPIRED: "Ce code a expir\xE9. Demandez un nouveau code.",
+          OTP_LOCKED: "Trop de tentatives. Demandez un nouveau code.",
+          OTP_MISMATCH: "Code OTP incorrect."
+        };
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques instants." });
+        }
+        if (messages[msg]) throw new TRPCError2({ code: "UNAUTHORIZED", message: messages[msg] });
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "V\xE9rification impossible." });
+      }
+    }),
+    requestSignupOtp: publicProcedure.input(z2.object({
+      phone: z2.string().trim().min(8).max(24),
+      purpose: z2.enum(["signup", "reset"]).default("signup")
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await requestPhonePinOtp({
+          phone: input.phone,
+          purpose: input.purpose,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_IDENTIFIER") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Num\xE9ro de t\xE9l\xE9phone invalide." });
+        }
+        if (msg === "ACCOUNT_EXISTS") {
+          throw new TRPCError2({
+            code: "CONFLICT",
+            message: "Impossible de cr\xE9er un compte avec ce num\xE9ro. Essayez de vous connecter."
+          });
+        }
+        if (msg === "ACCOUNT_NOT_FOUND") {
+          throw new TRPCError2({
+            code: "BAD_REQUEST",
+            message: "Impossible de traiter cette demande. V\xE9rifiez le num\xE9ro saisi."
+          });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          const secs = msg.split(":")[1] || "60";
+          throw new TRPCError2({
+            code: "TOO_MANY_REQUESTS",
+            message: `Trop de demandes. R\xE9essayez dans ${secs} secondes.`
+          });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019envoyer le code OTP." });
+      }
+    }),
+    verifyPhoneOtp: publicProcedure.input(z2.object({
+      phone: z2.string().trim().min(8).max(24),
+      code: z2.string().trim().min(6).max(8),
+      purpose: z2.enum(["signup", "reset"]).default("signup")
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await verifyPhonePinOtp({
+          phone: input.phone,
+          code: input.code,
+          purpose: input.purpose,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        const messages = {
+          INVALID_IDENTIFIER: "Num\xE9ro de t\xE9l\xE9phone invalide.",
+          INVALID_CODE: "Le code OTP doit contenir 6 chiffres.",
+          OTP_EXPIRED: "Ce code a expir\xE9. Demandez un nouveau code.",
+          OTP_LOCKED: "Trop de tentatives. Demandez un nouveau code.",
+          OTP_MISMATCH: "Code OTP incorrect."
+        };
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques instants." });
+        }
+        if (messages[msg]) throw new TRPCError2({ code: "UNAUTHORIZED", message: messages[msg] });
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "V\xE9rification impossible." });
+      }
+    }),
+    setSecretPin: publicProcedure.input(z2.object({
+      setupToken: z2.string().min(20).max(2048),
+      pin: z2.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres."),
+      name: z2.string().trim().min(2).max(120).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await completePhonePinSetup({
+          setupToken: input.setupToken,
+          pin: input.pin,
+          name: input.name,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Le code secret doit contenir exactement 6 chiffres." });
+        }
+        if (msg === "INVALID_SETUP_TOKEN") {
+          throw new TRPCError2({ code: "UNAUTHORIZED", message: "La v\xE9rification a expir\xE9. Recommencez avec un nouveau code OTP." });
+        }
+        if (msg === "ACCOUNT_EXISTS") {
+          throw new TRPCError2({ code: "CONFLICT", message: "Impossible de cr\xE9er ce compte. Essayez de vous connecter." });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques instants." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019enregistrer le code secret." });
+      }
+    }),
+    loginWithPin: publicProcedure.input(z2.object({
+      phone: z2.string().trim().min(8).max(24),
+      pin: z2.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres.")
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await loginWithPhonePin({
+          phone: input.phone,
+          pin: input.pin,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_IDENTIFIER") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Num\xE9ro de t\xE9l\xE9phone invalide." });
+        }
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Saisissez votre code secret \xE0 6 chiffres." });
+        }
+        if (msg === "PIN_LOCKED" || msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({
+            code: "TOO_MANY_REQUESTS",
+            message: "Trop d\u2019essais erron\xE9s. Patientez 15 minutes ou utilisez \xAB Code secret oubli\xE9 \xBB."
+          });
+        }
+        if (msg === "ACCOUNT_PENDING") {
+          throw new TRPCError2({
+            code: "FORBIDDEN",
+            message: "Votre compte est en attente de validation par l\u2019administrateur."
+          });
+        }
+        if (msg === "INVALID_CREDENTIALS") {
+          throw new TRPCError2({
+            code: "UNAUTHORIZED",
+            message: "Num\xE9ro ou code secret incorrect."
+          });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Connexion impossible." });
+      }
+    }),
+    registerPending: publicProcedure.input(z2.object({
+      phone: z2.string().trim().min(8).max(24),
+      pin: z2.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres."),
+      name: z2.string().trim().min(2).max(120),
+      accountType: z2.enum(["user", "salon"]).default("user"),
+      salonName: z2.string().trim().max(160).optional(),
+      city: z2.string().trim().max(100).optional(),
+      plan: z2.enum(["free", "monthly", "annual"]).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await registerPendingAccount({
+          ...input,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_IDENTIFIER") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Num\xE9ro de t\xE9l\xE9phone invalide." });
+        }
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Le code secret doit contenir exactement 6 chiffres." });
+        }
+        if (msg === "INVALID_NAME") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Indiquez votre pr\xE9nom et nom." });
+        }
+        if (msg === "ACCOUNT_EXISTS") {
+          throw new TRPCError2({ code: "CONFLICT", message: "Impossible de cr\xE9er un compte avec ce num\xE9ro. Essayez de vous connecter." });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de demandes. Patientez quelques minutes." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Inscription impossible pour le moment." });
+      }
+    }),
+    claimAdmin: protectedProcedure.mutation(() => {
+      throw new TRPCError2({
+        code: "FORBIDDEN",
+        message: "L\u2019acc\xE8s administrateur exige la double authentification (mot de passe + OTP e-mail) via /#admin."
+      });
+    }),
+    logout: publicProcedure.mutation(({ ctx }) => {
+      const cookieOptions = getSessionCookieOptions(ctx.req);
+      ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
+      return { success: true };
+    })
+  }),
+  publicSalon: router({
+    list: publicProcedure.query(() => listPublicSalons()),
+    byCode: publicProcedure.input(z2.object({ code: publicCode })).query(async ({ input }) => {
+      const value = await getPublicSalon(input.code);
+      if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
+      return {
+        id: value.salon.id,
+        name: value.salon.name,
+        code: value.salon.publicCode,
+        description: value.salon.description ?? "",
+        city: value.salon.city,
+        address: value.salon.address ?? "",
+        phone: value.salon.phone ?? "",
+        plan: value.salon.plan,
+        stylists: "stylists" in value.salon ? value.salon.stylists : [],
+        services: value.services.map((service) => ({
+          id: service.id,
+          name: service.name,
+          description: service.description ?? "",
+          category: service.category,
+          duration: service.durationMinutes,
+          price: service.priceXof
+        }))
+      };
+    }),
+    reservedStarts: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime() })).query(({ input }) => getPublicSalon(input.code).then(async (value) => {
+      if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
+      return getReservedStarts(value.salon.id, new Date(input.from), new Date(input.to));
+    })),
+    reservedIntervals: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime(), stylist: z2.string().optional() })).query(({ input }) => getPublicSalon(input.code).then(async (value) => {
+      if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
+      return getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
+    }))
+  }),
+  booking: router({
+    create: publicProcedure.input(z2.object({
+      salonCode: publicCode,
+      serviceId: z2.number().int().positive(),
+      date: bookingDate,
+      time: bookingTime,
+      clientName: z2.string().trim().min(2).max(160),
+      clientPhone: z2.string().trim().min(8).max(32),
+      clientEmail: z2.string().email().max(320).optional().or(z2.literal("")),
+      stylist: z2.string().trim().max(120).optional(),
+      durationMinutes: z2.number().int().min(15).max(600).optional(),
+      whatsappOptIn: z2.boolean().optional(),
+      reminderMinutesBefore: z2.number().int().min(15).max(1440).optional()
+    })).mutation(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`booking:${getClientIp(ctx.req)}`, 15, 10 * 60 * 1e3);
+      if (!rate.allowed) {
+        throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de r\xE9servations en peu de temps. Patientez quelques minutes avant de r\xE9essayer." });
+      }
+      try {
+        const result = await createPublicBooking({
+          publicCode: input.salonCode,
+          serviceId: input.serviceId,
+          clientName: input.clientName,
+          clientPhone: input.clientPhone,
+          clientEmail: input.clientEmail || ctx.user?.email || void 0,
+          stylist: input.stylist,
+          durationMinutes: input.durationMinutes,
+          whatsappOptIn: input.whatsappOptIn,
+          reminderMinutesBefore: input.reminderMinutesBefore,
+          startsAt: parseStartsAt(input.date, input.time)
+        });
+        return { reference: result.reference, ticketToken: result.rawToken, salonCode: result.salon.publicCode, stylist: result.stylist };
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "UNKNOWN";
+        const messages = {
+          SALON_NOT_FOUND: "Ce salon n\u2019est plus disponible. Choisissez un autre salon.",
+          SERVICE_NOT_FOUND: "Cette prestation n\u2019est plus disponible. Choisissez-en une autre.",
+          SLOT_UNAVAILABLE: "Ce cr\xE9neau vient d\u2019\xEAtre pris. Choisissez-en un autre.",
+          PHONE_INVALID: "V\xE9rifiez votre num\xE9ro de t\xE9l\xE9phone (au moins 8 chiffres).",
+          NAME_INVALID: "Indiquez votre pr\xE9nom ou votre nom pour pr\xE9parer votre ticket.",
+          DATE_IN_PAST: "Ce cr\xE9neau est d\xE9j\xE0 pass\xE9. Choisissez une heure \xE0 venir."
+        };
+        if (messages[code]) throw new TRPCError2({ code: "CONFLICT", message: messages[code] });
+        throw error;
+      }
+    }),
+    byTicket: publicProcedure.input(z2.object({ reference: z2.string().trim().min(4).max(24), token: z2.string().min(20).max(128) })).query(async ({ input }) => {
+      const booking = toPublicBooking(await getPublicBooking(input.reference.toUpperCase(), input.token));
+      if (!booking) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable ou lien expir\xE9." });
+      return booking;
+    })
+  }),
+  notifications: router({
+    list: publicProcedure.query(() => listMockNotifications()),
+    capabilities: publicProcedure.query(() => getNotificationCapabilities()),
+    listReminders: protectedProcedure.input(z2.object({ salonCode: z2.string().trim().max(32).optional() }).optional()).query(({ input, ctx }) => {
+      const all = listScheduledReminders();
+      if (ctx.user.role === "admin") {
+        return input?.salonCode ? all.filter((r) => r.salonCode.toUpperCase() === input.salonCode.toUpperCase()) : all;
+      }
+      if (input?.salonCode) {
+        return all.filter((r) => r.salonCode.toUpperCase() === input.salonCode.toUpperCase());
+      }
+      return all.map(({ clientPhone: _hidden, whatsappUrl: _hiddenUrl, ...safe }) => ({ ...safe, clientPhone: "", whatsappUrl: null }));
+    }),
+    scheduleReminder: publicProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(32),
+      salonCode: z2.string().trim().min(2).max(32),
+      salonName: z2.string().trim().min(2).max(160),
+      serviceName: z2.string().trim().min(2).max(160),
+      clientName: z2.string().trim().min(2).max(160),
+      clientPhone: z2.string().trim().min(8).max(32),
+      startsAt: z2.string().min(10).max(64),
+      minutesBefore: z2.number().int().min(15).max(1440).optional(),
+      channel: z2.enum(["push", "whatsapp", "both"]).optional(),
+      whatsappOptIn: z2.boolean().optional()
+    })).mutation(({ input, ctx }) => {
+      const rate = checkRateLimit(`reminder-sched:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1e3);
+      if (!rate.allowed) {
+        throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de requ\xEAtes de rappel. Patientez quelques minutes." });
+      }
+      return scheduleBookingReminder(input);
+    }),
+    cancelReminder: publicProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(32)
+    })).mutation(({ input }) => {
+      cancelBookingReminder(input.reference);
+      return { ok: true };
+    }),
+    updatePolicy: adminProcedure.input(z2.object({
+      autoEnabled: z2.boolean().optional(),
+      minutesBefore: z2.number().int().min(15).max(1440).optional(),
+      channel: z2.enum(["push", "whatsapp", "both"]).optional()
+    })).mutation(({ input }) => updateReminderPolicy(input)),
+    sendReminderNow: adminProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(32)
+    })).mutation(async ({ input }) => {
+      const updated = await dispatchReminderByReference(input.reference);
+      if (!updated) throw new TRPCError2({ code: "NOT_FOUND", message: "Rappel introuvable ou annul\xE9." });
+      return updated;
+    }),
+    send: adminProcedure.input(z2.object({
+      title: z2.string().trim().min(2).max(120),
+      body: z2.string().trim().min(2).max(600),
+      audience: z2.enum(["all", "salons", "clients", "salon"]),
+      salonCode: z2.string().trim().max(32).optional(),
+      kind: z2.enum(["announcement", "booking_reminder", "system"]).default("announcement"),
+      targetUrl: z2.string().max(240).refine((val) => !val || val.startsWith("/"), "URL interne requise").optional()
+    })).mutation(({ input }) => pushInAppNotification(input))
+  }),
+  salonDashboard: router({
+    summary: protectedProcedure.query(async ({ ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
+      const ownerRows = await db.select().from(salons).where(eq4(salons.ownerUserId, Number(ctx.user.id))).limit(1);
+      const salon = ownerRows[0];
+      if (!salon) throw new TRPCError2({ code: "NOT_FOUND", message: "Aucun salon associ\xE9 \xE0 ce compte." });
+      const serviceRows = await db.select().from(services).where(eq4(services.salonId, salon.id));
+      const bookingRows = await db.select({ booking: bookings, client: clients, service: services }).from(bookings).innerJoin(clients, eq4(bookings.clientId, clients.id)).innerJoin(services, eq4(bookings.serviceId, services.id)).where(eq4(bookings.salonId, salon.id));
+      const memberRows = await db.select({ member: salonMembers, user: users }).from(salonMembers).innerJoin(users, eq4(salonMembers.userId, users.id)).where(and3(eq4(salonMembers.salonId, salon.id), eq4(salonMembers.active, true)));
+      return {
+        salon: {
+          id: String(salon.id),
+          name: salon.name,
+          code: salon.publicCode,
+          city: salon.city,
+          address: salon.address ?? "",
+          phone: salon.phone ?? "",
+          status: salon.status,
+          submittedAt: salon.createdAt.toISOString().slice(0, 10),
+          description: salon.description ?? "",
+          plan: salon.plan,
+          portfolioCategories: [],
+          portfolioPhotos: [],
+          services: serviceRows.map((service) => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category }))
+        },
+        services: serviceRows,
+        bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "\xC9quipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
+        managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] }))
+      };
+    }),
+    updateService: protectedProcedure.input(z2.object({ id: z2.number().int().positive(), name: z2.string().trim().min(2).max(160), description: z2.string().max(2e3), priceXof: z2.number().int().nonnegative(), durationMinutes: z2.number().int().min(5).max(720), active: z2.boolean() })).mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
+      const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq4(salons.ownerUserId, Number(ctx.user.id))).limit(10);
+      const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq4(services.id, input.id)).limit(1);
+      if (!serviceRows[0] || !salonsOwned.some((item) => item.id === serviceRows[0].salonId)) throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
+      await db.update(services).set({ name: input.name, description: input.description, priceXof: input.priceXof, durationMinutes: input.durationMinutes, active: input.active, updatedAt: /* @__PURE__ */ new Date() }).where(eq4(services.id, input.id));
+      return { success: true };
+    }),
+    checkIn: protectedProcedure.input(z2.object({ reference: z2.string().trim().min(4).max(24), token: z2.string().min(20).max(128).optional() })).mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
+      const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq4(salons.ownerUserId, Number(ctx.user.id)));
+      const ownedIds = new Set(ownedSalons.map((item) => item.id));
+      const rows = await db.select({ booking: bookings, client: clients }).from(bookings).innerJoin(clients, eq4(bookings.clientId, clients.id)).where(eq4(bookings.reference, input.reference.toUpperCase())).limit(1);
+      const row = rows[0];
+      if (!row || !ownedIds.has(row.booking.salonId)) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable pour ce salon." });
+      if (row.booking.status !== "confirmed") throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket a d\xE9j\xE0 \xE9t\xE9 point\xE9 ou annul\xE9." });
+      if (row.booking.startsAt.toISOString().slice(0, 10) !== (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket ne peut \xEAtre point\xE9 qu\u2019\xE0 la date du rendez-vous." });
+      await db.update(bookings).set({ status: "checked_in", checkedInAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq4(bookings.id, row.booking.id));
+      return { success: true };
+    })
+  }),
+  adminAuth: router({
+    status: publicProcedure.query(() => getAdminAuthStatus()),
+    setupPassword: publicProcedure.input(z2.object({
+      email: z2.string().trim().email().max(254),
+      password: z2.string().min(10).max(160)
+    })).mutation(({ input, ctx }) => {
+      try {
+        return setupInitialAdminPassword({
+          email: input.email,
+          password: input.password,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        const messages = {
+          ADMIN_LOCKED_BY_ENV: "Le mot de passe admin est verrouill\xE9 par la variable serveur ADMIN_PASSWORD.",
+          ADMIN_ALREADY_CONFIGURED: "Le mot de passe administrateur est d\xE9j\xE0 configur\xE9.",
+          INVALID_EMAIL: "Adresse e-mail invalide.",
+          INVALID_CREDENTIALS: "Cette adresse n\u2019est pas autoris\xE9e.",
+          PASSWORD_TOO_SHORT: "Le mot de passe doit contenir au moins 10 caract\xE8res."
+        };
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. R\xE9essayez plus tard." });
+        }
+        if (messages[msg]) throw new TRPCError2({ code: "FORBIDDEN", message: messages[msg] });
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Configuration impossible." });
+      }
+    }),
+    verifyPassword: publicProcedure.input(z2.object({
+      email: z2.string().trim().email().max(254),
+      password: z2.string().min(1).max(160)
+    })).mutation(({ input, ctx }) => {
+      try {
+        return verifyAdminPasswordAndSendOtp({
+          email: input.email,
+          password: input.password,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "SETUP_REQUIRED") {
+          throw new TRPCError2({ code: "PRECONDITION_FAILED", message: "Configurez d\u2019abord le mot de passe administrateur." });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
+        }
+        throw new TRPCError2({ code: "UNAUTHORIZED", message: "Identifiants administrateur invalides." });
+      }
+    }),
+    verifyOtp: publicProcedure.input(z2.object({
+      challengeId: z2.string().min(16).max(128),
+      code: z2.string().trim().min(6).max(8)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        return await verifyAdminMfaOtp({
+          challengeId: input.challengeId,
+          code: input.code,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        const messages = {
+          OTP_EXPIRED: "Ce code a expir\xE9. Recommencez la connexion.",
+          OTP_LOCKED: "Trop de tentatives erron\xE9es. Recommencez la connexion.",
+          INVALID_CODE: "Saisissez le code \xE0 6 chiffres.",
+          OTP_MISMATCH: "Code OTP administrateur incorrect."
+        };
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez." });
+        }
+        if (messages[msg]) throw new TRPCError2({ code: "UNAUTHORIZED", message: messages[msg] });
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "V\xE9rification impossible." });
+      }
+    })
+  }),
+  admin: router({
+    pendingSalons: adminProcedure.query(async () => {
+      const db = await getDb();
+      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
+      const rows = await db.select().from(salons).where(eq4(salons.status, "pending"));
+      return rows.map((salon) => ({ id: String(salon.id), dbId: salon.id, name: salon.name, code: salon.publicCode, city: salon.city, address: salon.address ?? "", phone: salon.phone ?? "", submittedAt: salon.createdAt.toISOString().slice(0, 10), status: salon.status }));
+    }),
+    decideSalon: adminProcedure.input(z2.object({ id: z2.number().int().positive(), status: z2.enum(["approved", "rejected", "suspended"]) })).mutation(async ({ input }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
+      await db.update(salons).set({ status: input.status, updatedAt: /* @__PURE__ */ new Date() }).where(eq4(salons.id, input.id));
+      return { success: true };
+    }),
+    listAccounts: adminProcedure.query(() => listAccountsForAdmin()),
+    createAccount: adminProcedure.input(z2.object({
+      phone: z2.string().trim().min(8).max(24),
+      pin: z2.string().regex(/^\d{6}$/, "Le code PIN doit contenir exactement 6 chiffres."),
+      name: z2.string().trim().min(2).max(120),
+      accountType: z2.enum(["user", "salon"]),
+      salonName: z2.string().trim().max(160).optional(),
+      city: z2.string().trim().max(100).optional(),
+      plan: z2.enum(["free", "monthly", "annual"]).optional()
+    })).mutation(async ({ input }) => {
+      try {
+        return await createAccountByAdmin(input);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "INVALID_IDENTIFIER") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Num\xE9ro de t\xE9l\xE9phone invalide." });
+        }
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Le code PIN doit contenir exactement 6 chiffres." });
+        }
+        if (msg === "INVALID_NAME") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Indiquez un nom valide (au moins 2 caract\xE8res)." });
+        }
+        if (msg === "ACCOUNT_EXISTS") {
+          throw new TRPCError2({ code: "CONFLICT", message: "Un compte existe d\xE9j\xE0 avec ce num\xE9ro." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de cr\xE9er le compte." });
+      }
+    }),
+    resetAccountPin: adminProcedure.input(z2.object({
+      openId: z2.string().min(4).max(128),
+      pin: z2.string().regex(/^\d{6}$/, "Le code PIN doit contenir exactement 6 chiffres.")
+    })).mutation(async ({ input }) => {
+      try {
+        return await resetAccountPinByAdmin(input);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "ACCOUNT_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Compte introuvable." });
+        }
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Le code PIN doit contenir exactement 6 chiffres." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour le code PIN." });
+      }
+    }),
+    setAccountStatus: adminProcedure.input(z2.object({
+      openId: z2.string().min(4).max(128),
+      status: z2.enum(["active", "pending_approval", "rejected"])
+    })).mutation(async ({ input }) => {
+      try {
+        return await setAccountStatusByAdmin(input);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "ACCOUNT_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Compte introuvable." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour le statut." });
+      }
+    }),
+    deleteAccount: adminProcedure.input(z2.object({
+      openId: z2.string().min(4).max(128)
+    })).mutation(async ({ input }) => {
+      try {
+        await deleteAccountByAdmin(input);
+        return { success: true };
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "ACCOUNT_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Compte introuvable." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de supprimer le compte." });
+      }
+    })
+  })
+});
+
+// server/_core/context.ts
+async function createContext(opts) {
+  const authHeader = opts.req.headers.authorization;
+  const now = /* @__PURE__ */ new Date();
+  const adminUser = await verifyAdminMfaToken(authHeader);
+  if (adminUser) {
+    return {
+      req: opts.req,
+      res: opts.res,
+      isAdminMfa: true,
+      user: {
+        id: adminUser.id,
+        openId: adminUser.openId,
+        name: adminUser.name,
+        email: adminUser.email,
+        phone: adminUser.phone,
+        pinSalt: null,
+        pinHash: null,
+        accountType: "user",
+        loginMethod: adminUser.loginMethod,
+        teamRole: null,
+        role: "admin",
+        createdAt: now,
+        updatedAt: now,
+        lastSignedIn: now
+      }
+    };
+  }
+  const verified = await verifyBearerToken(authHeader);
+  const user = verified ? {
+    id: verified.id,
+    openId: verified.openId,
+    name: verified.name,
+    email: verified.email,
+    phone: verified.phone,
+    pinSalt: null,
+    pinHash: null,
+    accountType: verified.accountType ?? "user",
+    loginMethod: verified.loginMethod,
+    teamRole: null,
+    role: "user",
+    createdAt: now,
+    updatedAt: now,
+    lastSignedIn: now
+  } : null;
+  return {
+    req: opts.req,
+    res: opts.res,
+    isAdminMfa: false,
+    user
+  };
+}
+
+// server/_core/app.ts
+function createApiApp() {
+  const app2 = express();
+  app2.disable("x-powered-by");
+  app2.set("trust proxy", 1);
+  app2.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-site");
+    res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+    res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
+    if (ENV.isProduction || req.headers["x-forwarded-proto"] === "https") {
+      res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    if (req.path === "/sw.js" || req.path.startsWith("/api/")) {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    }
+    next();
+  });
+  app2.use("/api/trpc", (req, res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+      const sendTrpcForbidden = (message) => {
+        const isBatch = String(req.originalUrl || "").includes("batch=1");
+        const errPayload = {
+          error: {
+            json: {
+              message,
+              code: -32003,
+              data: { code: "FORBIDDEN", httpStatus: 403 }
+            }
+          }
+        };
+        return res.status(403).json(isBatch ? [errPayload] : errPayload);
+      };
+      const secFetchSite = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+      const origin = req.headers.origin;
+      if (origin && typeof origin === "string" && secFetchSite !== "same-origin") {
+        try {
+          const originHost = new URL(origin).host.toLowerCase();
+          const fwdHost = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"].split(",")[0].trim().toLowerCase() : "";
+          const reqHost = (req.headers.host || "").toLowerCase();
+          let appHost = "";
+          if (ENV.appUrl) {
+            try {
+              appHost = new URL(ENV.appUrl).host.toLowerCase();
+            } catch {
+              appHost = "";
+            }
+          }
+          const isSamePreviewProxy = (reqHost.startsWith("127.0.0.1:") || reqHost.startsWith("localhost:")) && (originHost === reqHost || originHost.endsWith(".run.app"));
+          const allowed = fwdHost && originHost === fwdHost || reqHost && originHost === reqHost || appHost && originHost === appHost || isSamePreviewProxy;
+          if (!allowed) {
+            return sendTrpcForbidden("Requ\xEAte cross-origin refus\xE9e.");
+          }
+        } catch {
+          return sendTrpcForbidden("Origine invalide.");
+        }
+      }
+    }
+    next();
+  });
+  app2.post(
+    "/api/webhooks/saspay",
+    express.raw({ type: "application/json", limit: "256kb" }),
+    (req, res) => {
+      const secret = process.env.SASPAY_WEBHOOK_SECRET?.trim();
+      if (!secret) {
+        return res.status(503).json({ error: "Webhook non configur\xE9." });
+      }
+      const sigHeader = typeof req.headers["x-saspay-signature"] === "string" && req.headers["x-saspay-signature"] || typeof req.headers["x-webhook-signature"] === "string" && req.headers["x-webhook-signature"] || "";
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!sigHeader || rawBody.length === 0) {
+        return res.status(401).json({ error: "Signature manquante." });
+      }
+      const expectedHex = crypto5.createHmac("sha256", secret).update(rawBody).digest("hex");
+      const providedHex = sigHeader.replace(/^sha256=/i, "").trim().toLowerCase();
+      const bufA = Buffer.from(expectedHex, "hex");
+      const bufB = Buffer.from(providedHex, "hex");
+      if (bufA.length !== bufB.length || !crypto5.timingSafeEqual(bufA, bufB)) {
+        return res.status(401).json({ error: "Signature invalide." });
+      }
+      try {
+        const event = JSON.parse(rawBody.toString("utf8"));
+        console.info("[SasPay webhook]", event.event || "unknown", event.status || "n/a");
+        return res.status(200).json({ received: true });
+      } catch {
+        return res.status(400).json({ error: "Charge utile invalide." });
+      }
+    }
+  );
+  app2.use(express.json({ limit: "2mb" }));
+  app2.use(express.urlencoded({ limit: "2mb", extended: true }));
+  app2.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+  app2.get("/api/notifications/stream", (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+    res.write("retry: 3000\n: connected\n\n");
+    const onNotification = (item) => {
+      try {
+        res.write(`event: notification
+data: ${JSON.stringify(item)}
+
+`);
+      } catch {
+      }
+    };
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(heartbeat);
+      }
+    }, 25e3);
+    const serverlessCloseTimer = process.env.VERCEL ? setTimeout(() => {
+      clearInterval(heartbeat);
+      notificationEmitter.off("notification", onNotification);
+      try {
+        res.end();
+      } catch {
+      }
+    }, 2e4) : null;
+    notificationEmitter.on("notification", onNotification);
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      if (serverlessCloseTimer) clearTimeout(serverlessCloseTimer);
+      notificationEmitter.off("notification", onNotification);
+    });
+  });
+  app2.use(
+    "/api/trpc",
+    createExpressMiddleware({
+      router: appRouter,
+      createContext
+    })
+  );
+  app2.use("/api", (err, req, res, _next) => {
+    const status = typeof err?.status === "number" ? err.status : 500;
+    const message = err instanceof Error ? err.message : "Erreur serveur interne.";
+    if (req.originalUrl.includes("/api/trpc")) {
+      const isBatch = req.originalUrl.includes("batch=1");
+      const payload = {
+        error: {
+          json: {
+            message,
+            code: -32603,
+            data: { code: "INTERNAL_SERVER_ERROR", httpStatus: status }
+          }
+        }
+      };
+      return res.status(status).json(isBatch ? [payload] : payload);
+    }
+    return res.status(status).json({ error: message });
+  });
+  return app2;
+}
+
+// server/_core/vercel.ts
+var config = {
+  api: {
+    bodyParser: false
+  }
+};
+var app = createApiApp();
+function handler(req, res) {
+  const parsed = new URL(req.url || "/", "http://localhost");
+  const rewrittenPath = parsed.searchParams.get("__path");
+  if (rewrittenPath) {
+    parsed.searchParams.delete("__path");
+    const cleanSubPath = rewrittenPath.replace(/^\/+/, "");
+    if (!cleanSubPath.includes("..") && !cleanSubPath.includes("\\")) {
+      const qs = parsed.searchParams.toString();
+      req.url = `/api/${cleanSubPath}${qs ? `?${qs}` : ""}`;
+    }
+  }
+  return app(req, res);
+}
+export {
+  config,
+  handler as default
+};

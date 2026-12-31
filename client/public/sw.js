@@ -1,4 +1,4 @@
-const CACHE = "nalia-v5";
+const CACHE = "nalia-v7";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -26,20 +26,35 @@ function isNavigationRequest(request) {
   return request.mode === "navigate" || (request.headers.get("accept") || "").includes("text/html");
 }
 
-async function networkFirst(request, fallbackUrl) {
+function isSafeRelativeUrl(url) {
+  return typeof url === "string" && url.startsWith("/") && !url.startsWith("//") && !url.includes("\\");
+}
+
+async function networkFirst(request, fallbackUrl, isApi = false) {
   const cache = await caches.open(CACHE);
   try {
     const response = await fetch(request);
-    if (response && response.ok && request.method === "GET") {
+    if (!isApi && response && response.ok && request.method === "GET") {
       cache.put(request, response.clone());
     }
     return response;
   } catch {
-    const cached = await cache.match(request);
-    if (cached) return cached;
-    if (fallbackUrl) {
-      const fallback = await cache.match(fallbackUrl);
-      if (fallback) return fallback;
+    if (!isApi) {
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      if (fallbackUrl) {
+        const fallback = await cache.match(fallbackUrl);
+        if (fallback) return fallback;
+      }
+    }
+    if (isApi) {
+      return new Response(
+        JSON.stringify({ error: "Hors connexion. Vérifiez votre réseau et réessayez." }),
+        {
+          status: 503,
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+        },
+      );
     }
     return new Response("Hors connexion. Vérifiez votre réseau et réessayez.", {
       status: 503,
@@ -66,14 +81,38 @@ async function staleWhileRevalidate(request) {
   return new Response("", { status: 504 });
 }
 
+function displayNaliaNotification(payload) {
+  const title = (payload && typeof payload.title === "string" && payload.title.trim()) || "NALIA";
+  const body = (payload && typeof payload.body === "string" && payload.body.trim()) || "Nouvelle notification NALIA.";
+  const url = payload && isSafeRelativeUrl(payload.url) ? payload.url : "/";
+  const tag = (payload && typeof payload.tag === "string" && payload.tag) || `nalia-${Date.now()}`;
+
+  return self.registration.showNotification(title, {
+    body,
+    icon: "/brand/nalia-app-icon.png",
+    badge: "/brand/nalia-app-icon.png",
+    vibrate: [200, 100, 200],
+    tag,
+    renotify: true,
+    data: { url },
+  });
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith("/api/")) {
-    event.respondWith(networkFirst(request));
+  // Never intercept or cache API calls, SSE streams, or Vite dev source modules
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/src/") ||
+    url.pathname.startsWith("/@vite/") ||
+    url.pathname.startsWith("/@fs/") ||
+    url.pathname.startsWith("/@id/") ||
+    url.pathname.startsWith("/node_modules/")
+  ) {
     return;
   }
 
@@ -86,7 +125,8 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/brand/") ||
     url.pathname.startsWith("/gallery/") ||
-    /\.(?:png|jpg|jpeg|webp|svg|css|js|woff2?)$/i.test(url.pathname) ||
+    url.pathname.startsWith("/editorial/") ||
+    /\.(?:png|jpg|jpeg|webp|svg|woff2?)$/i.test(url.pathname) ||
     url.pathname === "/manifest.webmanifest"
   ) {
     event.respondWith(staleWhileRevalidate(request));
@@ -96,9 +136,31 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(networkFirst(request));
 });
 
+self.addEventListener("push", (event) => {
+  let payload = {};
+  if (event.data) {
+    try {
+      payload = event.data.json();
+    } catch {
+      payload = { title: "NALIA", body: event.data.text() };
+    }
+  }
+  event.waitUntil(displayNaliaNotification(payload));
+});
+
+self.addEventListener("message", (event) => {
+  const msg = event.data;
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "SHOW_NOTIFICATION" && msg.payload) {
+    event.waitUntil(displayNaliaNotification(msg.payload));
+  }
+});
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
+  const rawUrl = (event.notification.data && event.notification.data.url) || "/";
+  const safePath = isSafeRelativeUrl(rawUrl) ? rawUrl : "/";
+  const target = new URL(safePath, self.location.origin).href;
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientsArr) => {
       for (const client of clientsArr) {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bell, Check, X } from "lucide-react";
 import { useDemo } from "@/lib/demoStore";
-import { enableNotifications } from "@/lib/push";
+import { enableNotifications, getNotificationPermissionState, type NotificationPermissionState } from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
 
 type Props = {
@@ -24,6 +24,7 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
   const { data, markAllNotificationsRead } = useDemo();
   const [open, setOpen] = useState(false);
   const [permMessage, setPermMessage] = useState("");
+  const [permState, setPermState] = useState<NotificationPermissionState>(() => getNotificationPermissionState());
   const [serverNotifs, setServerNotifs] = useState<ServerNotif[]>([]);
   const [readIds, setReadIds] = useState<Set<string>>(() => {
     try {
@@ -46,10 +47,21 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
           // Offline or static-only mode: keep local notifications
         });
     };
+    const onLiveNotification = (event: Event) => {
+      const incoming = (event as CustomEvent<ServerNotif>).detail;
+      if (!incoming || !incoming.id) return;
+      setServerNotifs(prev => {
+        if (prev.some(item => item.id === incoming.id)) return prev;
+        return [incoming, ...prev].slice(0, 80);
+      });
+    };
+
     load();
-    const timer = window.setInterval(load, 45_000);
+    window.addEventListener("nalia:notification", onLiveNotification);
+    const timer = window.setInterval(load, 25_000);
     return () => {
       active = false;
+      window.removeEventListener("nalia:notification", onLiveNotification);
       window.clearInterval(timer);
     };
   }, []);
@@ -60,7 +72,7 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
     for (const s of serverNotifs) {
       const key = `${s.id}|${s.title}|${s.body}`;
       if (seen.has(key)) continue;
-      if (merged.some(local => local.title === s.title && local.body === s.body)) continue;
+      if (merged.some(local => local.id === s.id || (local.title === s.title && local.body === s.body))) continue;
       seen.add(key);
       merged.push({ ...s, read: readIds.has(s.id) });
     }
@@ -94,13 +106,23 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
 
   const activateAlerts = async () => {
     const result = await enableNotifications();
+    setPermState(result.permission);
     setPermMessage(
       result.reason === "denied"
-        ? "Notifications intégrées actives (alertes navigateur bloquées)."
-        : "Notifications et rappels activés sur cet appareil.",
+        ? "Alertes système bloquées par le navigateur — bannières intégrées actives."
+        : result.reason === "unsupported"
+          ? "Bannières temps réel actives sur cet appareil."
+          : "Alertes système et rappels activés comme sur WhatsApp.",
     );
-    window.setTimeout(() => setPermMessage(""), 3200);
+    window.setTimeout(() => setPermMessage(""), 3800);
   };
+
+  const permStatusLabel =
+    permState === "granted"
+      ? "Alertes appareil actives"
+      : permState === "denied"
+        ? "Alertes navigateur bloquées (bannières actives)"
+        : "Activer les alertes type WhatsApp";
 
   return (
     <div className="notif-wrapper">
@@ -110,6 +132,7 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
         aria-label="Notifications"
         onClick={() => {
           setOpen(prev => !prev);
+          setPermState(getNotificationPermissionState());
           if (!open && unreadCount > 0) markVisibleRead();
         }}
       >
@@ -125,7 +148,7 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
           </div>
 
           <button type="button" className="notif-enable-btn" onClick={activateAlerts}>
-            <Check size={13} /> Activer les rappels sur cet appareil
+            <Check size={13} /> {permStatusLabel}
           </button>
           {permMessage && <p className="notif-perm-msg">{permMessage}</p>}
 

@@ -40,6 +40,21 @@ export const ENV = {
   get isSupabaseConfigured() {
     return Boolean(this.supabaseUrl && this.supabaseAnonKey);
   },
+  get whatsappAccessToken() {
+    return (process.env.WHATSAPP_ACCESS_TOKEN ?? "").trim();
+  },
+  get whatsappPhoneNumberId() {
+    return (process.env.WHATSAPP_PHONE_NUMBER_ID ?? "").trim();
+  },
+  get whatsappApiVersion() {
+    return (process.env.WHATSAPP_API_VERSION ?? "v21.0").trim() || "v21.0";
+  },
+  get whatsappTemplateName() {
+    return (process.env.WHATSAPP_TEMPLATE_NAME ?? "").trim();
+  },
+  get isWhatsappConfigured() {
+    return Boolean(this.whatsappAccessToken && this.whatsappPhoneNumberId);
+  },
   get isProduction() {
     return process.env.NODE_ENV === "production";
   },

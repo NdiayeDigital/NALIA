@@ -2,6 +2,11 @@ import crypto from "node:crypto";
 import { and, eq, gt, lt } from "drizzle-orm";
 import { bookings, clients, salons, services } from "../drizzle/schema";
 import { getDb } from "./db";
+import {
+  emitRealtimeNotification,
+  registerNotificationBroadcaster,
+  scheduleBookingReminder,
+} from "./notificationsHub";
 
 export function normalizePhone(value: string) {
   return value.replace(/[^\d+]/g, "").replace(/^00/, "+");
@@ -123,8 +128,11 @@ export function pushInAppNotification(input: Omit<InAppNotification, "id" | "cre
   };
   mockNotifications.unshift(item);
   if (mockNotifications.length > 100) mockNotifications.length = 100;
+  emitRealtimeNotification(item);
   return item;
 }
+
+registerNotificationBroadcaster(pushInAppNotification);
 
 export async function listPublicSalons() {
   const db = await getDb();
@@ -260,6 +268,8 @@ export async function createPublicBooking(input: {
   clientEmail?: string;
   stylist?: string;
   durationMinutes?: number;
+  whatsappOptIn?: boolean;
+  reminderMinutesBefore?: number;
 }) {
   const normalizedPhone = normalizePhone(input.clientPhone);
   if (normalizedPhone.length < 8) throw new Error("PHONE_INVALID");
@@ -333,6 +343,18 @@ export async function createPublicBooking(input: {
       targetUrl: "/gestion",
     });
 
+    scheduleBookingReminder({
+      reference,
+      salonCode: salon.publicCode,
+      salonName: salon.name,
+      serviceName: service.name,
+      clientName: input.clientName.trim(),
+      clientPhone: input.clientPhone.trim(),
+      startsAt: input.startsAt,
+      minutesBefore: input.reminderMinutesBefore,
+      whatsappOptIn: input.whatsappOptIn,
+    });
+
     return {
       bookingId,
       reference,
@@ -392,6 +414,18 @@ export async function createPublicBooking(input: {
     }).returning({ id: bookings.id });
     const bookingId = insertedBooking[0]!.id;
     return { bookingId, reference, rawToken, salon, service: { ...service, durationMinutes: effectiveDuration }, stylist: input.stylist || "Équipe du salon", clientName: input.clientName.trim(), clientPhone: input.clientPhone.trim(), startsAt: input.startsAt, endsAt, priceXof: service.priceXof, normalizedPhone };
+  });
+
+  scheduleBookingReminder({
+    reference: result.reference,
+    salonCode: result.salon.publicCode,
+    salonName: result.salon.name,
+    serviceName: result.service.name,
+    clientName: result.clientName,
+    clientPhone: result.clientPhone,
+    startsAt: result.startsAt,
+    minutesBefore: input.reminderMinutesBefore,
+    whatsappOptIn: input.whatsappOptIn,
   });
 
   return result;

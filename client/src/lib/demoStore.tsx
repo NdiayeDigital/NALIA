@@ -110,6 +110,9 @@ export type Booking = {
   clientOpenId?: string;
   status: "confirmed" | "checked_in" | "completed" | "cancelled";
   reminderEnabled?: boolean;
+  whatsappOptIn?: boolean;
+  reminderMinutesBefore?: number;
+  reminderStatus?: "scheduled" | "sent_push" | "sent_whatsapp" | "sent_both" | "pending_manual" | "failed" | "cancelled";
   remindedAt?: string;
 };
 
@@ -137,6 +140,7 @@ export type PaymentRecord = {
 export type ReminderSettings = {
   autoEnabled: boolean;
   hoursBefore: number;
+  minutesBefore?: number;
   channel: "push" | "whatsapp" | "both";
 };
 
@@ -182,7 +186,8 @@ export type DemoData = AppData;
 
 const defaultReminderSettings: ReminderSettings = {
   autoEnabled: true,
-  hoursBefore: 2,
+  hoursBefore: 0.5,
+  minutesBefore: 30,
   channel: "both",
 };
 
@@ -288,9 +293,15 @@ export function normalizeAppData(value: unknown): AppData {
 
   const blockedRanges = Array.isArray(candidate.blockedRanges) ? candidate.blockedRanges : [];
   const payments = Array.isArray(candidate.payments) ? candidate.payments : [];
+  const rawHoursBefore = typeof candidate.reminderSettings?.hoursBefore === "number" ? candidate.reminderSettings.hoursBefore : 0.5;
+  const rawMinutesBefore =
+    typeof candidate.reminderSettings?.minutesBefore === "number"
+      ? candidate.reminderSettings.minutesBefore
+      : Math.max(15, Math.round(rawHoursBefore * 60));
   const reminderSettings: ReminderSettings = {
     autoEnabled: typeof candidate.reminderSettings?.autoEnabled === "boolean" ? candidate.reminderSettings.autoEnabled : true,
-    hoursBefore: typeof candidate.reminderSettings?.hoursBefore === "number" ? candidate.reminderSettings.hoursBefore : 2,
+    hoursBefore: rawMinutesBefore / 60,
+    minutesBefore: rawMinutesBefore,
     channel: candidate.reminderSettings?.channel === "push" || candidate.reminderSettings?.channel === "whatsapp" ? candidate.reminderSettings.channel : "both",
   };
 
@@ -327,7 +338,7 @@ type Store = {
   storageError: string | null;
   setData: (updater: AppData | ((prev: AppData) => AppData)) => void;
   reset: () => void;
-  addNotification: (item: Omit<PlatformNotification, "id" | "createdAt" | "read">) => PlatformNotification;
+  addNotification: (item: Omit<PlatformNotification, "id" | "createdAt" | "read"> & { id?: string; createdAt?: string }) => PlatformNotification;
   markAllNotificationsRead: () => void;
 };
 
@@ -380,16 +391,20 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       setDataState(emptyData);
     },
     addNotification: item => {
+      const targetId = item.id || `notif-${makeId().toLowerCase()}-${Date.now().toString(36)}`;
       const created: PlatformNotification = {
         ...item,
-        id: `notif-${makeId().toLowerCase()}-${Date.now().toString(36)}`,
-        createdAt: new Date().toISOString(),
+        id: targetId,
+        createdAt: item.createdAt || new Date().toISOString(),
         read: false,
       };
-      setDataState(prev => ({
-        ...prev,
-        notifications: [created, ...prev.notifications].slice(0, 100),
-      }));
+      setDataState(prev => {
+        if (prev.notifications.some(n => n.id === targetId)) return prev;
+        return {
+          ...prev,
+          notifications: [created, ...prev.notifications].slice(0, 100),
+        };
+      });
       return created;
     },
     markAllNotificationsRead: () => {

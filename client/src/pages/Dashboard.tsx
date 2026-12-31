@@ -65,6 +65,7 @@ import {
   type Service,
   type ServiceCategory,
 } from "@/lib/demoStore";
+import { trpcClient } from "@/lib/trpcClient";
 
 type Tab = "overview" | "planning" | "services" | "clients" | "team" | "checkin";
 
@@ -213,6 +214,9 @@ function DashboardInner() {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
+  const [serverReminderMap, setServerReminderMap] = useState<
+    Record<string, { status: string; minutesBefore: number }>
+  >({});
 
   // Ensure active tab is strictly allowed whenever active role changes
   useEffect(() => {
@@ -220,6 +224,43 @@ function DashboardInner() {
       setTab(allowedTabIds[0] ?? "overview");
     }
   }, [allowedTabIds, tab]);
+
+  useEffect(() => {
+    if (!salon?.code) return;
+    let active = true;
+    trpcClient.notifications.listReminders
+      .query({ salonCode: salon.code })
+      .then(items => {
+        if (!active || !Array.isArray(items)) return;
+        const map: Record<string, { status: string; minutesBefore: number }> = {};
+        for (const r of items) {
+          map[r.reference.toUpperCase()] = { status: r.status, minutesBefore: r.minutesBefore };
+        }
+        setServerReminderMap(map);
+      })
+      .catch(() => {
+        // Offline or unauthenticated session: keep local booking status
+      });
+    return () => {
+      active = false;
+    };
+  }, [salon?.code, tab]);
+
+  const getReminderChipMeta = (b: Booking): { label: string; cls: string } | null => {
+    const serverEntry = serverReminderMap[b.id.toUpperCase()];
+    const status = serverEntry?.status || b.reminderStatus;
+    const mins = serverEntry?.minutesBefore ?? b.reminderMinutesBefore ?? 30;
+    const delayShort = mins < 60 ? `${mins} min` : `${Math.round(mins / 60)} h`;
+    if (status === "sent_both") return { label: "Push & WhatsApp envoyé", cls: "is-sent" };
+    if (status === "sent_whatsapp") return { label: "WhatsApp envoyé", cls: "is-sent" };
+    if (status === "sent_push") return { label: "Alerte push envoyée", cls: "is-sent" };
+    if (status === "pending_manual") return { label: "Bouton WhatsApp prêt", cls: "is-scheduled" };
+    if (status === "failed") return { label: "Échec envoi auto", cls: "is-failed" };
+    if (status === "scheduled" || (b.reminderEnabled && b.status === "confirmed")) {
+      return { label: `Rappel auto ${delayShort}`, cls: "is-scheduled" };
+    }
+    return null;
+  };
 
   const showToast = (text: string) => {
     setToastMsg(text);
@@ -486,6 +527,7 @@ function DashboardInner() {
           })
         : chosenStylist;
 
+    const defaultMinutesBefore = data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
     const newBooking: Booking = {
       id: `NL-${makeId()}`,
       ticketToken: `${makeId()}-${makeId()}`.toLowerCase(),
@@ -502,8 +544,27 @@ function DashboardInner() {
       clientPhone: manualClientPhone.trim(),
       status: "confirmed",
       reminderEnabled: true,
+      whatsappOptIn: true,
+      reminderMinutesBefore: defaultMinutesBefore,
+      reminderStatus: "scheduled",
     };
     setData(prev => ({ ...prev, bookings: [newBooking, ...prev.bookings] }));
+    if (newBooking.clientPhone.replace(/\D/g, "").length >= 8) {
+      void trpcClient.notifications.scheduleReminder
+        .mutate({
+          reference: newBooking.id,
+          salonCode: salon.code,
+          salonName: salon.name,
+          serviceName: service.name,
+          clientName: newBooking.clientName,
+          clientPhone: newBooking.clientPhone,
+          startsAt: `${planningDate}T${manualTime}:00.000Z`,
+          minutesBefore: defaultMinutesBefore,
+          channel: data.reminderSettings.channel,
+          whatsappOptIn: true,
+        })
+        .catch(() => undefined);
+    }
     setAddBookingOpen(false);
     setManualClientName("");
     setManualClientPhone("");
@@ -1284,6 +1345,14 @@ function DashboardInner() {
                             {isPrincipal ? ` · ${formatMoney(b.price)}` : ""}
                           </p>
                           {isPrincipal && <p className="small-muted nalia-tabular">{b.clientPhone}</p>}
+                          {b.status === "confirmed" && (() => {
+                            const chip = getReminderChipMeta(b);
+                            return chip ? (
+                              <span className={`nalia-reminder-chip ${chip.cls}`} style={{ marginBottom: 8 }}>
+                                {chip.label}
+                              </span>
+                            ) : null;
+                          })()}
                           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                             {b.status === "confirmed" && (
                               <button type="button" className="button button-primary button-small nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>

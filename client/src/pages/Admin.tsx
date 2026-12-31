@@ -475,6 +475,20 @@ function AdminConsole({
   const [notifSalonCode, setNotifSalonCode] = useState(data.salons[0]?.code ?? "");
   const [sentNotice, setSentNotice] = useState("");
   const [sendError, setSendError] = useState("");
+  const [scheduledReminders, setScheduledReminders] = useState<
+    Array<{
+      reference: string;
+      salonCode: string;
+      salonName: string;
+      serviceName: string;
+      clientName: string;
+      clientPhone: string;
+      startsAt: string;
+      minutesBefore: number;
+      status: string;
+      whatsappUrl: string | null;
+    }>
+  >([]);
 
   // Super Admin account creation state
   const [accounts, setAccounts] = useState<AdminAccountRow[]>([]);
@@ -506,11 +520,22 @@ function AdminConsole({
     }
   }, []);
 
+  const loadNotifMeta = useCallback(async () => {
+    try {
+      const list = await trpcClient.notifications.listReminders.query();
+      setScheduledReminders(list);
+    } catch {
+      // Keep local data if offline
+    }
+  }, []);
+
   useEffect(() => {
     if (adminTab === "accounts") {
       loadAccounts();
+    } else if (adminTab === "notifications") {
+      void loadNotifMeta();
     }
-  }, [adminTab, loadAccounts]);
+  }, [adminTab, loadAccounts, loadNotifMeta]);
 
   const handleCreateAccount = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -802,32 +827,84 @@ function AdminConsole({
     }
   };
 
-  const sendBookingReminder = (bookingId: string) => {
+  const sendBookingReminder = async (bookingId: string) => {
     const booking = data.bookings.find(b => b.id === bookingId);
     if (!booking) return;
     const nowIso = new Date().toISOString();
-    setData(prev => ({
-      ...prev,
-      bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, remindedAt: nowIso } : b)),
-    }));
     const msg = `Rappel : ${booking.clientName}, rendez-vous ${booking.serviceName} le ${formatDate(booking.date)} à ${booking.time} chez ${booking.salonName}.`;
-    addNotification({
-      title: `Rappel RDV · ${booking.salonName}`,
-      body: msg,
-      audience: "all",
-      kind: "booking_reminder",
-      targetUrl: `/ticket/${booking.id}`,
-    });
-    showBrowserNotification(`Rappel RDV · ${booking.salonName}`, msg);
-    flashNotice(`Rappel envoyé pour ${booking.clientName}`);
+    try {
+      await trpcClient.notifications.send.mutate({
+        title: `Rappel RDV · ${booking.salonName}`,
+        body: msg,
+        audience: "clients",
+        salonCode: booking.salonCode,
+        kind: "booking_reminder",
+        targetUrl: `/ticket/${encodeURIComponent(booking.id)}`,
+      });
+      setData(prev => ({
+        ...prev,
+        bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, remindedAt: nowIso, reminderStatus: "sent_push" } : b)),
+      }));
+      showBrowserNotification(`Rappel RDV · ${booking.salonName}`, msg, `/ticket/${encodeURIComponent(booking.id)}`);
+      flashNotice(`Rappel diffusé en temps réel pour ${booking.clientName}.`);
+    } catch (error) {
+      setSendError(extractTrpcMessage(error, "Impossible d’envoyer le rappel."));
+    }
+  };
+
+  const sendScheduledReminderNow = async (reference: string) => {
+    setSendError("");
+    try {
+      const updated = await trpcClient.notifications.sendReminderNow.mutate({ reference });
+      setScheduledReminders(prev =>
+        prev.map(item => (item.reference === reference ? { ...item, status: updated.status } : item)),
+      );
+      flashNotice(
+        updated.status === "sent_whatsapp" || updated.status === "sent_both"
+          ? `Rappel automatique envoyé (WhatsApp) pour ${reference}.`
+          : updated.status === "pending_manual"
+            ? `Alerte temps réel envoyée — utilisez le bouton WhatsApp 1 clic pour ${reference}.`
+            : `Rappel traité pour ${reference}.`,
+      );
+    } catch (error) {
+      setSendError(extractTrpcMessage(error, "Impossible de déclencher ce rappel."));
+    }
   };
 
   const updateReminderSettings = (patch: Partial<typeof data.reminderSettings>) => {
+    const currentMinutes =
+      data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
+    const nextMinutes =
+      typeof patch.minutesBefore === "number"
+        ? patch.minutesBefore
+        : typeof patch.hoursBefore === "number"
+          ? Math.max(15, Math.round(patch.hoursBefore * 60))
+          : currentMinutes;
+    const nextAutoEnabled = patch.autoEnabled ?? data.reminderSettings.autoEnabled;
+    const nextChannel = patch.channel ?? data.reminderSettings.channel;
+
     setData(prev => ({
       ...prev,
-      reminderSettings: { ...prev.reminderSettings, ...patch },
+      reminderSettings: {
+        autoEnabled: nextAutoEnabled,
+        minutesBefore: nextMinutes,
+        hoursBefore: nextMinutes / 60,
+        channel: nextChannel,
+      },
     }));
-    flashNotice("Réglages des rappels automatiques enregistrés.");
+
+    void trpcClient.notifications.updatePolicy
+      .mutate({
+        autoEnabled: nextAutoEnabled,
+        minutesBefore: nextMinutes,
+        channel: nextChannel,
+      })
+      .then(() => {
+        flashNotice("Réglages des rappels automatiques enregistrés.");
+      })
+      .catch(error => {
+        setSendError(extractTrpcMessage(error, "Impossible d’enregistrer la politique serveur."));
+      });
   };
 
   const getWhatsAppUrl = (booking: {
@@ -883,7 +960,7 @@ function AdminConsole({
           </span>
         </div>
 
-        <nav className="nalia-section-tabs" aria-label="Navigation administration">
+        <nav className="nalia-section-tabs nalia-section-tabs-4" aria-label="Navigation administration">
           <button
             type="button"
             className={adminTab === "dashboard" ? "nalia-tab-active" : ""}
@@ -1271,13 +1348,21 @@ function AdminConsole({
                   <div className="form-row">
                     <label>Délai d’envoi
                       <select
-                        value={data.reminderSettings.hoursBefore}
-                        onChange={e => updateReminderSettings({ hoursBefore: Number(e.target.value) })}
+                        value={
+                          data.reminderSettings.minutesBefore ??
+                          Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60))
+                        }
+                        onChange={e => {
+                          const mins = Number(e.target.value);
+                          updateReminderSettings({ minutesBefore: mins, hoursBefore: mins / 60 });
+                        }}
                       >
-                        <option value={1}>1 heure avant</option>
-                        <option value={2}>2 heures avant</option>
-                        <option value={6}>6 heures avant</option>
-                        <option value={24}>24 heures avant</option>
+                        <option value={15}>15 minutes avant</option>
+                        <option value={30}>30 minutes avant (recommandé)</option>
+                        <option value={60}>1 heure avant</option>
+                        <option value={120}>2 heures avant</option>
+                        <option value={360}>6 heures avant</option>
+                        <option value={1440}>24 heures avant</option>
                       </select>
                     </label>
                     <label>Canal
@@ -1286,12 +1371,81 @@ function AdminConsole({
                         onChange={e => updateReminderSettings({ channel: e.target.value as "push" | "whatsapp" | "both" })}
                       >
                         <option value="both">Push &amp; WhatsApp</option>
-                        <option value="push">Push uniquement</option>
+                        <option value="push">Push temps réel uniquement</option>
                         <option value="whatsapp">WhatsApp uniquement</option>
                       </select>
                     </label>
                   </div>
+
+                  <div className="nalia-reminder-mode-banner is-auto" role="status">
+                    <ShieldCheck size={15} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>
+                      Rappels temps réel automatiques sur l’application et l’appareil selon le délai choisi. Pour WhatsApp, aucune API n’est nécessaire : le salon envoie le message prérempli en 1 clic avec le bouton <b>WhatsApp</b>.
+                    </span>
+                  </div>
                 </div>
+
+                {scheduledReminders.length > 0 && (
+                  <>
+                    <h3 style={{ margin: "20px 0 10px", fontSize: 16, color: "var(--plum)" }}>File des rappels programmés (serveur)</h3>
+                    <div className="reminder-list">
+                      {scheduledReminders.slice(0, 8).map(item => {
+                        const chipClass =
+                          item.status === "sent_both" || item.status === "sent_whatsapp" || item.status === "sent_push"
+                            ? "is-sent"
+                            : item.status === "pending_manual"
+                              ? "is-manual"
+                              : item.status === "failed"
+                                ? "is-failed"
+                                : "is-scheduled";
+                        const chipLabel =
+                          item.status === "sent_both"
+                            ? "Push & WhatsApp envoyé"
+                            : item.status === "sent_whatsapp"
+                              ? "WhatsApp envoyé"
+                              : item.status === "sent_push"
+                                ? "Push envoyé"
+                                : item.status === "pending_manual"
+                                  ? "Bouton WhatsApp prêt"
+                                  : item.status === "failed"
+                                    ? "Échec envoi"
+                                    : item.status === "cancelled"
+                                      ? "Annulé"
+                                      : `Programmé (${item.minutesBefore} min avant)`;
+                        return (
+                          <div className="reminder-row" key={item.reference}>
+                            <div>
+                              <b>{item.clientName} · {item.salonName}</b>
+                              <small>{item.serviceName} · réf. {item.reference}</small>
+                              <span className={`nalia-reminder-chip ${chipClass}`}>{chipLabel}</span>
+                            </div>
+                            <div className="reminder-actions">
+                              {item.status !== "cancelled" && (
+                                <button
+                                  type="button"
+                                  className="button button-secondary button-small"
+                                  onClick={() => void sendScheduledReminderNow(item.reference)}
+                                >
+                                  <Bell size={13} aria-hidden="true" /> Envoyer
+                                </button>
+                              )}
+                              {item.whatsappUrl && (
+                                <a
+                                  className="button button-whatsapp button-small"
+                                  href={item.whatsappUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  WhatsApp
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
 
                 <h3 style={{ margin: "20px 0 10px", fontSize: 16, color: "var(--plum)" }}>RDV à rappeler</h3>
                 <div className="reminder-list">
@@ -1308,7 +1462,7 @@ function AdminConsole({
                             {b.remindedAt && <small className="nalia-status-text" style={{ marginTop: 4 }}>Rappel envoyé</small>}
                           </div>
                           <div className="reminder-actions">
-                            <button type="button" className="button button-secondary button-small" onClick={() => sendBookingReminder(b.id)}>
+                            <button type="button" className="button button-secondary button-small" onClick={() => void sendBookingReminder(b.id)}>
                               <Bell size={13} aria-hidden="true" /> Rappel
                             </button>
                             {waUrl && (

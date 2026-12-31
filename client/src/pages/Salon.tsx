@@ -37,6 +37,7 @@ import {
   formatDateFr,
   getUpcomingDakarDays,
 } from "@/lib/locale";
+import { trpcClient } from "@/lib/trpcClient";
 
 const GUEST_FAVS_KEY = "nalia-guest-favorites";
 const GUEST_CONTACT_KEY = "nalia-guest-contact";
@@ -313,6 +314,7 @@ export function SalonPublic() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [galleryCategory, setGalleryCategory] = useState("Toutes");
+  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
 
   const [favCodes, setFavCodes] = useState<string[]>(() =>
     user ? savedProfile?.favoriteSalonCodes ?? [] : readGuestFavorites(),
@@ -515,6 +517,7 @@ export function SalonPublic() {
     const token = `${makeId().toLowerCase()}${makeId().toLowerCase()}${makeId().toLowerCase()}`;
     const serviceLabel = selectedHairstyle ? `${service.name} · ${selectedHairstyle.title}` : service.name;
 
+    const defaultMinutesBefore = data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
     const newBooking = {
       id: reference,
       ticketToken: token,
@@ -531,6 +534,10 @@ export function SalonPublic() {
       clientPhone: phone.trim(),
       clientOpenId: user?.openId,
       status: "confirmed" as const,
+      reminderEnabled: whatsappOptIn,
+      whatsappOptIn,
+      reminderMinutesBefore: defaultMinutesBefore,
+      reminderStatus: whatsappOptIn ? ("scheduled" as const) : ("cancelled" as const),
     };
 
     setData(prev => ({ ...prev, bookings: [newBooking, ...prev.bookings] }));
@@ -546,6 +553,25 @@ export function SalonPublic() {
 
     const startsAtIso = `${date}T${time}:00.000Z`;
     const endsAtIso = new Date(new Date(startsAtIso).getTime() + effectiveDuration * 60_000).toISOString();
+
+    if (whatsappOptIn) {
+      void trpcClient.notifications.scheduleReminder
+        .mutate({
+          reference,
+          salonCode: salon.code,
+          salonName: salon.name,
+          serviceName: serviceLabel,
+          clientName: trimmedName,
+          clientPhone: phone.trim(),
+          startsAt: startsAtIso,
+          minutesBefore: defaultMinutesBefore,
+          channel: data.reminderSettings.channel,
+          whatsappOptIn: true,
+        })
+        .catch(() => {
+          // Offline / demo fallback: local booking already stores opt-in state
+        });
+    }
     try {
       localStorage.setItem(
         LAST_TICKET_KEY,
@@ -946,6 +972,18 @@ export function SalonPublic() {
                     if (error) setError("");
                   }}
                 />
+              </label>
+              <label className="nalia-reminder-optin">
+                <input
+                  type="checkbox"
+                  checked={whatsappOptIn}
+                  onChange={event => setWhatsappOptIn(event.target.checked)}
+                />
+                <span>
+                  Recevoir un rappel automatique{" "}
+                  <b>{(data.reminderSettings.minutesBefore ?? 30) < 60 ? `${data.reminderSettings.minutesBefore ?? 30} min` : `${Math.round((data.reminderSettings.minutesBefore ?? 30) / 60)} h`} avant</b>{" "}
+                  (notification NALIA &amp; WhatsApp)
+                </span>
               </label>
               {error && (
                 <p className="form-message nalia-error-box" role="alert">

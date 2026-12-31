@@ -24,6 +24,7 @@ import { getCandidateSlotsForDay, isSlotBlocked } from "@/lib/availability";
 import { formatDuration, formatMoney, LAST_TICKET_KEY, useDemo } from "@/lib/demoStore";
 import { formatDateFr, formatTimeFr, getDakarTodayIso, getUpcomingDakarDays } from "@/lib/locale";
 import { enableNotifications } from "@/lib/push";
+import { trpcClient } from "@/lib/trpcClient";
 
 type StoredTicket = {
   reference: string;
@@ -262,6 +263,13 @@ export default function TicketPage() {
     }
   };
 
+  const reminderMinutes =
+    bookingFromStore?.reminderMinutesBefore ??
+    data.reminderSettings.minutesBefore ??
+    Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
+  const reminderDelayLabel =
+    reminderMinutes < 60 ? `${reminderMinutes} min avant` : `${Math.round(reminderMinutes / 60)} h avant`;
+
   const enableReminder = async () => {
     const result = await enableNotifications();
     const active = result.reason !== "denied";
@@ -275,16 +283,45 @@ export default function TicketPage() {
       setData(prev => ({
         ...prev,
         bookings: prev.bookings.map(b =>
-          b.id === bookingFromStore.id ? { ...b, reminderEnabled: active } : b,
+          b.id === bookingFromStore.id
+            ? {
+                ...b,
+                reminderEnabled: active,
+                whatsappOptIn: active,
+                reminderMinutesBefore: reminderMinutes,
+                reminderStatus: active ? "scheduled" : "cancelled",
+              }
+            : b,
         ),
       }));
     }
+    if (active && display.clientPhone.replace(/\D/g, "").length >= 8) {
+      const startsAtIso = `${display.dateLabel}T${display.timeLabel}:00.000Z`;
+      void trpcClient.notifications.scheduleReminder
+        .mutate({
+          reference: display.reference,
+          salonCode: display.salonCode,
+          salonName: display.salonName,
+          serviceName: display.serviceName,
+          clientName: display.clientName,
+          clientPhone: display.clientPhone,
+          startsAt: startsAtIso,
+          minutesBefore: reminderMinutes,
+          channel: data.reminderSettings.channel,
+          whatsappOptIn: true,
+        })
+        .catch(() => {
+          // Offline fallback
+        });
+    } else if (!active) {
+      void trpcClient.notifications.cancelReminder.mutate({ reference: display.reference }).catch(() => undefined);
+    }
     setNotice(
       result.reason === "denied"
-        ? "Activez les notifications dans les réglages du téléphone pour recevoir vos rappels."
-        : "Rappel activé sur cet appareil.",
+        ? "Alertes navigateur bloquées — les bannières NALIA et le rappel WhatsApp salon restent disponibles."
+        : `Rappel activé (${reminderDelayLabel}) sur cet appareil.`,
     );
-    window.setTimeout(() => setNotice(""), 3000);
+    window.setTimeout(() => setNotice(""), 3400);
   };
 
   const salonManagersForMove = data.managers.filter(
@@ -434,9 +471,9 @@ export default function TicketPage() {
       `LOCATION:${display.salonAddress || display.salonName}`,
       `DESCRIPTION:Ticket ${display.reference} · Gérante : ${display.stylist} · ${formatMoney(display.price)}`,
       "BEGIN:VALARM",
-      "TRIGGER:-PT2H",
+      `TRIGGER:-PT${reminderMinutes}M`,
       "ACTION:DISPLAY",
-      `DESCRIPTION:Rappel dans 2 heures — ${display.salonName}`,
+      `DESCRIPTION:Rappel (${reminderDelayLabel}) — ${display.salonName}`,
       "END:VALARM",
       "END:VEVENT",
       "END:VCALENDAR",
@@ -450,7 +487,7 @@ export default function TicketPage() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    setNotice("Rappel ajouté au calendrier (2 h avant).");
+    setNotice(`Rappel ajouté au calendrier (${reminderDelayLabel}).`);
     window.setTimeout(() => setNotice(""), 2600);
   };
 
@@ -577,7 +614,12 @@ export default function TicketPage() {
         <div className="nalia-reminder-status" role="status">
           <Bell size={16} aria-hidden="true" />
           <span>
-            État du rappel : <b>{(bookingFromStore?.reminderEnabled ?? reminderEnabled) ? "Activé (2 h avant)" : "Inactif"}</b>
+            Rappel automatique :{" "}
+            <b>
+              {(bookingFromStore?.reminderEnabled ?? bookingFromStore?.whatsappOptIn ?? reminderEnabled)
+                ? `Activé (${reminderDelayLabel} · notification & WhatsApp)`
+                : "Inactif"}
+            </b>
           </span>
         </div>
 

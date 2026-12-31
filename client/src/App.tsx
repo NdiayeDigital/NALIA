@@ -4,6 +4,7 @@ import NotFound from "@/pages/NotFound";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Route, Switch, useLocation } from "wouter";
 import ErrorBoundary from "./components/ErrorBoundary";
+import RealtimeNotifications from "./components/RealtimeNotifications";
 import { AuthProvider } from "./contexts/AuthContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { DemoProvider, useDemo } from "./lib/demoStore";
@@ -186,6 +187,7 @@ export default function App() {
           <Toaster />
           <AuthProvider>
             <DemoProvider>
+              <RealtimeNotifications />
               <HashAdminGate />
             </DemoProvider>
           </AuthProvider>

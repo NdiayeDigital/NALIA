@@ -156,10 +156,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const err = (await res.json().catch(() => ({}))) as { msg?: string; error_description?: string };
         throw new Error(err.error_description || err.msg || "Code OTP invalide ou expiré.");
       }
-      const data = (await res.json()) as {
+      const rawData = await res.text().catch(() => "");
+      if (!rawData.trim()) {
+        throw new Error("Réponse vide de Supabase Auth. Veuillez réessayer.");
+      }
+      let data: {
         access_token: string;
         user: { id: string; email?: string | null; phone?: string | null; user_metadata?: { name?: string } };
       };
+      try {
+        data = JSON.parse(rawData) as typeof data;
+      } catch {
+        throw new Error("Réponse invalide de Supabase Auth. Veuillez réessayer.");
+      }
       setAuthToken(data.access_token);
       // Verify server-side role/claims via tRPC
       const serverUser = await trpcClient.auth.me.query().catch(() => null);

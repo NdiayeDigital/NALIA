@@ -14,6 +14,14 @@ import {
   pushInAppNotification,
 } from "./booking";
 import {
+  cancelBookingReminder,
+  dispatchReminderByReference,
+  getNotificationCapabilities,
+  listScheduledReminders,
+  scheduleBookingReminder,
+  updateReminderPolicy,
+} from "./notificationsHub";
+import {
   getAdminAuthStatus,
   setupInitialAdminPassword,
   verifyAdminMfaOtp,
@@ -382,6 +390,8 @@ export const appRouter = router({
       clientEmail: z.string().email().max(320).optional().or(z.literal("")),
       stylist: z.string().trim().max(120).optional(),
       durationMinutes: z.number().int().min(15).max(600).optional(),
+      whatsappOptIn: z.boolean().optional(),
+      reminderMinutesBefore: z.number().int().min(15).max(1440).optional(),
     })).mutation(async ({ input, ctx }) => {
       const rate = checkRateLimit(`booking:${getClientIp(ctx.req)}`, 15, 10 * 60 * 1000);
       if (!rate.allowed) {
@@ -396,6 +406,8 @@ export const appRouter = router({
           clientEmail: input.clientEmail || ctx.user?.email || undefined,
           stylist: input.stylist,
           durationMinutes: input.durationMinutes,
+          whatsappOptIn: input.whatsappOptIn,
+          reminderMinutesBefore: input.reminderMinutesBefore,
           startsAt: parseStartsAt(input.date, input.time),
         });
         return { reference: result.reference, ticketToken: result.rawToken, salonCode: result.salon.publicCode, stylist: result.stylist };
@@ -421,6 +433,53 @@ export const appRouter = router({
   }),
   notifications: router({
     list: publicProcedure.query(() => listMockNotifications()),
+    capabilities: publicProcedure.query(() => getNotificationCapabilities()),
+    listReminders: protectedProcedure.input(z.object({ salonCode: z.string().trim().max(32).optional() }).optional()).query(({ input, ctx }) => {
+      const all = listScheduledReminders();
+      if (ctx.user.role === "admin") {
+        return input?.salonCode ? all.filter(r => r.salonCode.toUpperCase() === input.salonCode!.toUpperCase()) : all;
+      }
+      if (input?.salonCode) {
+        return all.filter(r => r.salonCode.toUpperCase() === input.salonCode!.toUpperCase());
+      }
+      return all.map(({ clientPhone: _hidden, whatsappUrl: _hiddenUrl, ...safe }) => ({ ...safe, clientPhone: "", whatsappUrl: null }));
+    }),
+    scheduleReminder: publicProcedure.input(z.object({
+      reference: z.string().trim().min(4).max(32),
+      salonCode: z.string().trim().min(2).max(32),
+      salonName: z.string().trim().min(2).max(160),
+      serviceName: z.string().trim().min(2).max(160),
+      clientName: z.string().trim().min(2).max(160),
+      clientPhone: z.string().trim().min(8).max(32),
+      startsAt: z.string().min(10).max(64),
+      minutesBefore: z.number().int().min(15).max(1440).optional(),
+      channel: z.enum(["push", "whatsapp", "both"]).optional(),
+      whatsappOptIn: z.boolean().optional(),
+    })).mutation(({ input, ctx }) => {
+      const rate = checkRateLimit(`reminder-sched:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1000);
+      if (!rate.allowed) {
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de requêtes de rappel. Patientez quelques minutes." });
+      }
+      return scheduleBookingReminder(input);
+    }),
+    cancelReminder: publicProcedure.input(z.object({
+      reference: z.string().trim().min(4).max(32),
+    })).mutation(({ input }) => {
+      cancelBookingReminder(input.reference);
+      return { ok: true } as const;
+    }),
+    updatePolicy: adminProcedure.input(z.object({
+      autoEnabled: z.boolean().optional(),
+      minutesBefore: z.number().int().min(15).max(1440).optional(),
+      channel: z.enum(["push", "whatsapp", "both"]).optional(),
+    })).mutation(({ input }) => updateReminderPolicy(input)),
+    sendReminderNow: adminProcedure.input(z.object({
+      reference: z.string().trim().min(4).max(32),
+    })).mutation(async ({ input }) => {
+      const updated = await dispatchReminderByReference(input.reference);
+      if (!updated) throw new TRPCError({ code: "NOT_FOUND", message: "Rappel introuvable ou annulé." });
+      return updated;
+    }),
     send: adminProcedure.input(z.object({
       title: z.string().trim().min(2).max(120),
       body: z.string().trim().min(2).max(600),

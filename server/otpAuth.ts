@@ -669,14 +669,22 @@ export async function verifyOtpCode(input: {
       throw new Error(response.status === 429 ? "RATE_LIMITED:60" : "OTP_MISMATCH");
     }
 
-    const payload = (await response.json()) as {
+    const rawPayload = await response.text().catch(() => "");
+    let payload: {
       user?: {
         id?: string;
         email?: string | null;
         phone?: string | null;
         user_metadata?: { name?: string; full_name?: string };
       };
-    };
+    } = {};
+    if (rawPayload.trim()) {
+      try {
+        payload = JSON.parse(rawPayload) as typeof payload;
+      } catch {
+        throw new Error("OTP_MISMATCH");
+      }
+    }
 
     const supabaseUser = payload.user;
     if (!supabaseUser?.id) {
@@ -972,12 +980,19 @@ export async function verifyBearerToken(rawHeader: string | undefined): Promise<
         signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) return null;
-      const supabaseUser = (await response.json()) as {
+      const rawUserText = await response.text().catch(() => "");
+      if (!rawUserText.trim()) return null;
+      let supabaseUser: {
         id?: string;
         email?: string | null;
         phone?: string | null;
         user_metadata?: { name?: string; full_name?: string };
       };
+      try {
+        supabaseUser = JSON.parse(rawUserText) as typeof supabaseUser;
+      } catch {
+        return null;
+      }
       if (!supabaseUser.id) return null;
       const openId = `supabase:${supabaseUser.id}`;
       const account = upsertAccount({

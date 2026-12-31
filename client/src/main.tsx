@@ -1,4 +1,6 @@
 import { trpc } from "@/lib/trpc";
+import { getAuthToken } from "@/lib/authToken";
+import { safeTrpcFetch } from "@/lib/trpcClient";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { httpBatchLink } from "@trpc/client";
 import { createRoot } from "react-dom/client";
@@ -8,7 +10,10 @@ import "./index.css";
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    void navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then(reg => reg.update().catch(() => undefined))
+      .catch(() => undefined);
   });
 
   let refreshing = false;
@@ -34,12 +39,11 @@ const trpcClient = trpc.createClient({
     httpBatchLink({
       url: "/api/trpc",
       transformer: superjson,
-      fetch(input, init) {
-        return globalThis.fetch(input, {
-          ...(init ?? {}),
-          credentials: "include",
-        });
+      headers() {
+        const token = getAuthToken();
+        return token ? { Authorization: `Bearer ${token}` } : {};
       },
+      fetch: safeTrpcFetch,
     }),
   ],
 });
