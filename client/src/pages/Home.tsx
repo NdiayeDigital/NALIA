@@ -1,28 +1,413 @@
 import { useState } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Check, Clock3, QrCode, ScanLine, Scissors, Sparkles } from "lucide-react";
-import { DemoNote, Footer, Header } from "@/components/Site";
-import { PLAN_DETAILS, useDemo } from "@/lib/demoStore";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  CalendarDays,
+  Check,
+  Clock3,
+  Images,
+  QrCode,
+  Scissors,
+  ShieldCheck,
+  Store,
+  Ticket,
+  User,
+  Users,
+} from "lucide-react";
+import { Footer, Header } from "@/components/Site";
+import { formatDuration, getLastTicketUrl, PLAN_DETAILS, useDemo } from "@/lib/demoStore";
 
 export default function Home() {
   const [code, setCode] = useState("");
   const [, navigate] = useLocation();
   const { data } = useDemo();
-  const featuredSalons = data.salons.filter(salon => salon.status === "approved" && PLAN_DETAILS[salon.plan].featured).slice(0, 3);
-  const findSalon = (event: React.FormEvent) => { event.preventDefault(); if (code.trim()) navigate(`/salon/${encodeURIComponent(code.trim().toUpperCase())}`); else navigate("/salon"); };
-  return <div className="page-frame"><Header/><main>
-    <section className="hero-section"><div className="hero-copy"><span className="eyebrow"><Sparkles size={14}/> Votre beauté, à l’heure</span><h1>Le bon salon.<br/><em>Le bon moment.</em></h1><p className="hero-lead">Réservez votre prochain rendez-vous en quelques instants. Ou simplifiez le quotidien de votre salon, de la première cliente au ticket QR.</p>
-      <form className="code-search" onSubmit={findSalon}><span className="search-icon"><QrCode size={18}/></span><input value={code} onChange={e => setCode(e.target.value)} placeholder="Entrez le code de votre salon" aria-label="Code du salon"/><button type="submit" aria-label="Rechercher le salon"><ArrowRight size={19}/></button></form><div className="hero-hint"><span className="status-dot"/> Vous avez un code ? Entrez-le pour réserver directement.</div>
-      <div className="hero-actions"><Link className="button button-primary" href="/inscrire">Inscrire mon salon <ArrowUpRight size={16}/></Link><Link className="text-link" href="/salon">Je n’ai pas de code <ArrowRight size={15}/></Link></div>
-    </div><div className="hero-art" aria-label="Aperçu du ticket NALIA"><div className="hero-orbit orbit-one"/><div className="hero-orbit orbit-two"/><div className="hero-sparkle sparkle-a">✳</div><div className="hero-sparkle sparkle-b">✦</div><div className="booking-ticket"><div className="ticket-top"><span className="mini-brand"><img src="/brand/nalia-app-icon.png" alt="" className="mini-brand-icon"/> NALIA</span><span className="ticket-status"><span/> confirmé</span></div><div className="ticket-salon">MAISON NIA <span>Dakar · Sénégal</span></div><div className="ticket-divider"/><div className="ticket-details"><div><small>VOTRE RENDEZ-VOUS</small><strong>Coupe & mise en forme</strong><span>Awa Diop · 45 min</span></div><div className="ticket-date"><b>24</b><span>JUIN</span></div></div><div className="ticket-bottom"><span><Clock3 size={13}/> 10:30 — 11:15</span><span className="fake-qr"><QrCode size={39}/></span></div><div className="ticket-corner corner-one"/><div className="ticket-corner corner-two"/></div><div className="float-note note-qr"><span className="note-icon"><ScanLine size={16}/></span><span><b>Arrivée sans attente</b><small>Votre ticket est prêt</small></span></div><div className="float-note note-booking"><span className="note-check"><Check size={16}/></span><span><b>Réservation confirmée</b><small>en quelques secondes</small></span></div><div className="hero-ornament">N</div></div></section>
-    <section className="trust-strip"><span>POUR UNE JOURNÉE PLUS FLUIDE</span><div><span><Check size={15}/> Réservation simple</span><span><Check size={15}/> Ticket QR sécurisé</span><span><Check size={15}/> Gestion de votre salon</span></div></section>
-    {featuredSalons.length > 0 && <section className="featured-section" aria-labelledby="featured-title"><div className="featured-heading"><div><span className="eyebrow">À découvrir</span><h2 id="featured-title">Les salons mis en avant.</h2></div><Link className="text-link" href="/salon">Trouver un salon <ArrowRight size={14}/></Link></div><div className="featured-grid">{featuredSalons.map(salon => {
-      const photo = salon.portfolioPhotos[0];
-      return <Link className="featured-card" href={`/salon/${salon.code}`} key={salon.id}><div className="featured-photo">{photo ? <img src={photo.imageUrl} alt={`Coiffure proposée par ${salon.name}`} loading="lazy"/> : <span className="featured-placeholder"><Scissors size={24}/></span>}<span className="featured-badge"><Sparkles size={12}/> À la une</span></div><div className="featured-card-copy"><div><b>{salon.name}</b><small>{salon.city} · Code {salon.code}</small></div><ArrowRight size={16}/></div></Link>;
-    })}</div><p className="featured-demo-note">Exemples de salons et d’images en démonstration. La mise en avant commerciale n’est pas activée ni facturée.</p></section>}
-    <section className="paths-section"><div className="section-intro"><span className="eyebrow">Deux façons de commencer</span><h2>Un seul espace.<br/><em>Tout le monde y gagne.</em></h2></div><div className="path-cards"><Link href="/salon" className="path-card path-client"><div className="path-card-top"><span className="round-icon"><QrCode size={21}/></span><span className="path-index">01 / CLIENT</span></div><h3>Je cherche<br/>un salon</h3><p>J’ai le code de mon salon, je choisis ma prestation et mon créneau.</p><span className="path-cta">Trouver mon salon <ArrowRight size={16}/></span><div className="card-decoration deco-client"><QrCode size={116} strokeWidth={0.7}/></div></Link><Link href="/inscrire" className="path-card path-owner"><div className="path-card-top"><span className="round-icon"><Sparkles size={21}/></span><span className="path-index">02 / PROFESSIONNEL</span></div><h3>J’ai un salon<br/><em>à faire grandir.</em></h3><p>Créez votre espace, recevez vos réservations et gérez votre équipe.</p><span className="path-cta">Voir les offres & inscrire mon salon <ArrowRight size={16}/></span><div className="card-decoration deco-owner">N.</div></Link></div></section>
-    <section className="how-section"><div className="how-title"><span className="eyebrow">Simple comme bonjour</span><h2>Du code au rendez-vous.<br/><em>Sans détour.</em></h2><Link href="/salon" className="text-link">Découvrir l’expérience <ArrowUpRight size={15}/></Link></div><div className="how-steps"><div className="how-step"><span className="step-no">01</span><div className="step-line"/><h3>Entrez le code</h3><p>Le code unique partagé par votre salon vous conduit directement à son espace.</p></div><div className="how-step"><span className="step-no">02</span><div className="step-line"/><h3>Choisissez votre moment</h3><p>Parcourez les prestations et réservez le créneau qui vous convient.</p></div><div className="how-step"><span className="step-no">03</span><div className="step-line"/><h3>Présentez votre ticket</h3><p>Votre QR code confirme votre rendez-vous dès votre arrivée au salon.</p></div></div></section>
-    <section className="closing-cta"><div><span className="eyebrow">Prêt pour le prochain rendez-vous ?</span><h2>Le fauteuil vous attend.</h2></div><Link href="/inscrire" className="button button-light">Je suis un salon <ArrowUpRight size={16}/></Link><ArrowDownRight className="closing-arrow" size={35}/></section>
-    <div className="home-demo"><DemoNote/></div>
-  </main><Footer/></div>;
+  const ticketUrl = getLastTicketUrl() ?? "/ticket";
+
+  const approvedSalons = data.salons.filter(salon => salon.status === "approved");
+  const featuredSalons = approvedSalons
+    .filter(salon => PLAN_DETAILS[salon.plan].featured)
+    .slice(0, 3);
+
+  const galleryHighlights = approvedSalons
+    .flatMap(salon =>
+      salon.portfolioPhotos.map(photo => ({
+        ...photo,
+        salonName: salon.name,
+        salonCode: salon.code,
+      })),
+    )
+    .slice(0, 4);
+
+  const teamHighlights = approvedSalons
+    .flatMap(salon =>
+      data.managers
+        .filter(m => m.salonCode === salon.code)
+        .map(m => ({
+          id: m.id,
+          name: m.name,
+          role: m.role,
+          salonName: salon.name,
+          salonCode: salon.code,
+        })),
+    )
+    .slice(0, 4);
+
+  const findSalon = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (code.trim())
+      navigate(`/salon/${encodeURIComponent(code.trim().toUpperCase())}`);
+    else navigate("/salon");
+  };
+
+  return (
+    <div className="page-frame">
+      <Header />
+      <main>
+        {/* Flagship Editorial Split Hero */}
+        <section className="hero-section hero-editorial">
+          <div className="hero-copy">
+            <span className="eyebrow">Votre beauté, à l’heure</span>
+            <h1>
+              Le bon salon.
+              <br />
+              <em>Le bon moment.</em>
+            </h1>
+            <p className="hero-lead">
+              Réservez votre prochain rendez-vous en quelques instants avec ticket QR sécurisé.
+              Ou pilotez votre salon, votre galerie et votre équipe depuis un espace épuré.
+            </p>
+            <form className="code-search" onSubmit={findSalon}>
+              <span className="search-icon">
+                <QrCode size={18} />
+              </span>
+              <input
+                value={code}
+                onChange={e => setCode(e.target.value)}
+                placeholder="Entrez le code de votre salon"
+                aria-label="Code du salon"
+              />
+              <button type="submit" aria-label="Rechercher le salon">
+                <ArrowRight size={19} />
+              </button>
+            </form>
+            <p className="hero-micro-meta">
+              Accès libre pour les clientes · Ticket QR hors-ligne · Connexion OTP sécurisée
+            </p>
+            <div className="hero-actions">
+              <Link className="button button-primary" href="/salon">
+                Trouver un salon <ArrowRight size={16} />
+              </Link>
+              <Link className="text-link" href="/inscrire">
+                Inscrire mon salon <ArrowUpRight size={15} />
+              </Link>
+            </div>
+
+            {/* Clean, client-focused quick-access buttons */}
+            <nav className="home-quick-buttons home-quick-buttons-4" aria-label="Accès rapides">
+              <Link className="home-quick-btn home-quick-btn-accent" href="/galerie">
+                <Images size={16} />
+                <span>Galerie</span>
+              </Link>
+              <Link className="home-quick-btn home-quick-btn-accent" href="/equipe">
+                <Users size={16} />
+                <span>Équipe</span>
+              </Link>
+              <Link className="home-quick-btn" href={ticketUrl}>
+                <Ticket size={16} />
+                <span>Mon ticket</span>
+              </Link>
+              <Link className="home-quick-btn" href="/profil">
+                <User size={16} />
+                <span>Profil</span>
+              </Link>
+            </nav>
+          </div>
+
+          <div className="hero-editorial-media" aria-label="Ambiance salon et aperçu du ticket QR">
+            <div className="hero-photo-frame">
+              <img
+                src="/editorial/hero-salon.jpg"
+                alt="Intérieur lumineux d’un salon de coiffure moderne"
+                referrerPolicy="no-referrer"
+              />
+              <div className="hero-photo-scrim" aria-hidden="true" />
+              <div className="hero-photo-caption">
+                <span>Rendez-vous &amp; gestion de salon</span>
+                <strong>Réservation fluide · Ticket QR</strong>
+              </div>
+            </div>
+            <div className="hero-floating-ticket">
+              <div className="hero-ticket-top">
+                <span className="mini-brand">
+                  <img src="/brand/nalia-app-icon.png" alt="" className="mini-brand-icon" />
+                  NALIA
+                </span>
+                <span className="hero-ticket-state">Confirmé</span>
+              </div>
+              <div className="hero-ticket-row">
+                <div>
+                  <small>Rendez-vous QR</small>
+                  <strong>Prestation &amp; horaire</strong>
+                  <span><Clock3 size={12} /> 10:30 — 11:15</span>
+                </div>
+                <span className="hero-ticket-qr"><QrCode size={32} /></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Quiet Editorial Trust Bar */}
+        <section className="trust-strip trust-strip-editorial" aria-label="Engagements NALIA">
+          <div>
+            <span><Check size={14} /> Réservation immédiate</span>
+            <span><Check size={14} /> Ticket QR hors-ligne</span>
+            <span><Check size={14} /> Galerie avec durée</span>
+            <span><Check size={14} /> Accès équipe par PIN</span>
+          </div>
+        </section>
+
+        {/* Visible Gallery & Team Editorial Showcase */}
+        <section className="home-modules-section" aria-labelledby="home-modules-title">
+          <div className="featured-heading">
+            <div>
+              <span className="eyebrow">Signature NALIA</span>
+              <h2 id="home-modules-title">Galerie &amp; Équipe.</h2>
+            </div>
+            <div className="home-modules-actions">
+              <Link className="button button-primary button-small" href="/galerie">
+                <Images size={15} /> Voir la Galerie
+              </Link>
+              <Link className="button button-secondary button-small" href="/equipe">
+                <Users size={15} /> Voir l’Équipe
+              </Link>
+            </div>
+          </div>
+
+          <div className="home-modules-grid">
+            <article className="home-module-card home-module-editorial" id="galerie-apercu">
+              {galleryHighlights.length > 0 ? (
+                <div className="home-mini-gallery">
+                  {galleryHighlights.map(photo => (
+                    <Link
+                      key={photo.id}
+                      href={`/salon/${photo.salonCode}`}
+                      className="home-mini-photo"
+                    >
+                      <img src={photo.imageUrl} alt={photo.title} loading="lazy" referrerPolicy="no-referrer" />
+                      <span>{formatDuration(photo.durationMinutes)}</span>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <div className="home-editorial-duo">
+                  <figure>
+                    <img
+                      src="/editorial/editorial-braids.jpg"
+                      alt="Inspiration coiffure tresses knotless"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
+                    <figcaption>Coiffure · Durée liée</figcaption>
+                  </figure>
+                  <figure>
+                    <img
+                      src="/editorial/editorial-makeup.jpg"
+                      alt="Inspiration maquillage lumineux naturel"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
+                    <figcaption>Maquillage · Durée libre</figcaption>
+                  </figure>
+                </div>
+              )}
+              <div className="home-module-body">
+                <h3>Galerie coiffure &amp; maquillage</h3>
+                <p>
+                  Présentez vos vraies réalisations. Chaque photo s’associe à une prestation
+                  (tarif &amp; durée) ou à une durée personnalisée.
+                </p>
+                <div className="home-module-cta-row">
+                  <Link href="/galerie" className="button button-primary button-small">
+                    <Images size={14} /> Explorer la galerie
+                  </Link>
+                  <Link href="/salon" className="text-link">
+                    Trouver un salon <ArrowRight size={14} />
+                  </Link>
+                </div>
+              </div>
+            </article>
+
+            <article className="home-module-card home-module-editorial" id="equipe-apercu">
+              {teamHighlights.length > 0 ? (
+                <div className="home-mini-team">
+                  {teamHighlights.map(member => (
+                    <Link
+                      key={member.id}
+                      href={`/salon/${member.salonCode}`}
+                      className="home-mini-member"
+                    >
+                      <span className="home-member-avatar">{member.name.slice(0, 1).toUpperCase()}</span>
+                      <div>
+                        <b>{member.name}</b>
+                        <small>{member.role} · {member.salonName}</small>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <div className="home-editorial-single">
+                  <img
+                    src="/editorial/editorial-team.jpg"
+                    alt="Coiffeuse professionnelle réalisant une prestation en salon"
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="home-editorial-scrim" aria-hidden="true" />
+                  <span className="home-editorial-label">
+                    Principale · Planning · Accueil · Clientèle · Catalogue
+                  </span>
+                </div>
+              )}
+              <div className="home-module-body">
+                <h3>Équipe &amp; espaces par rôle</h3>
+                <p>
+                  Chaque membre accède uniquement aux outils de son rôle via un sélecteur
+                  de profil protégé par code PIN chiffré.
+                </p>
+                <div className="home-module-cta-row">
+                  <Link href="/equipe" className="button button-primary button-small">
+                    <Users size={14} /> Découvrir l’équipe
+                  </Link>
+                  <Link href="/inscrire" className="text-link">
+                    Voir les offres <ArrowRight size={14} />
+                  </Link>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        {/* Live Featured Approved Salons (renders ONLY when real approved salons exist) */}
+        {featuredSalons.length > 0 && (
+          <section className="featured-section" aria-labelledby="featured-title">
+            <div className="featured-heading">
+              <div>
+                <span className="eyebrow">Sélection</span>
+                <h2 id="featured-title">Les salons mis en avant.</h2>
+              </div>
+              <Link className="text-link" href="/salon">
+                Tout voir <ArrowRight size={14} />
+              </Link>
+            </div>
+            <div className="featured-grid">
+              {featuredSalons.map(salon => {
+                const photo = salon.portfolioPhotos[0];
+                return (
+                  <Link className="featured-card" href={`/salon/${salon.code}`} key={salon.id}>
+                    <div className="featured-photo">
+                      {photo ? (
+                        <img
+                          src={photo.imageUrl}
+                          alt={`Coiffure proposée par ${salon.name}`}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <span className="featured-placeholder">
+                          <Scissors size={24} />
+                        </span>
+                      )}
+                    </div>
+                    <div className="featured-card-copy">
+                      <div>
+                        <b>{salon.name}</b>
+                        <small>{salon.city} · Code {salon.code}</small>
+                      </div>
+                      <ArrowRight size={16} />
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Quiet Salon Owner Entry (plans are chosen during salon registration) */}
+        <section className="home-pro-banner" aria-labelledby="home-pro-title">
+          <div className="home-pro-banner-copy">
+            <span className="eyebrow">Espace professionnel</span>
+            <h2 id="home-pro-title">Vous gérez un salon de coiffure ou de maquillage ?</h2>
+            <p>
+              Inscrivez votre salon et choisissez votre forfait au moment de l’inscription pour
+              publier vos prestations, votre galerie et recevoir vos réservations par QR code.
+            </p>
+          </div>
+          <div className="home-pro-banner-actions">
+            <Link href="/inscrire" className="button button-primary">
+              <Store size={16} /> Inscrire mon salon
+            </Link>
+            <Link href="/gestion" className="button button-secondary">
+              Accéder à mon espace
+            </Link>
+          </div>
+        </section>
+
+        {/* How it works — clean 3-step editorial timeline */}
+        <section className="how-section">
+          <div className="how-title">
+            <span className="eyebrow">Simple comme bonjour</span>
+            <h2>
+              Du code au rendez-vous.
+              <br />
+              <em>Sans détour.</em>
+            </h2>
+            <Link href="/salon" className="text-link">
+              Trouver un salon <ArrowUpRight size={15} />
+            </Link>
+          </div>
+          <div className="how-steps">
+            <div className="how-step">
+              <span className="step-no">01</span>
+              <div className="step-line" />
+              <h3>Entrez le code ou scannez</h3>
+              <p>Le code unique ou le QR du salon vous conduit directement à son espace.</p>
+            </div>
+            <div className="how-step">
+              <span className="step-no">02</span>
+              <div className="step-line" />
+              <h3>Choisissez votre moment</h3>
+              <p>Parcourez la galerie, les durées réelles et réservez votre créneau favori.</p>
+            </div>
+            <div className="how-step">
+              <span className="step-no">03</span>
+              <div className="step-line" />
+              <h3>Présentez votre ticket QR</h3>
+              <p>Sauvegardé hors-ligne sur votre téléphone avec rappel calendrier 2 h avant.</p>
+            </div>
+          </div>
+        </section>
+
+        {/* Refined Closing Band */}
+        <section className="closing-cta closing-cta-editorial">
+          <div>
+            <span className="eyebrow">Prêt pour le prochain rendez-vous ?</span>
+            <h2>Votre salon, sublimé chaque jour.</h2>
+            <p className="closing-sub">
+              <ShieldCheck size={14} /> Authentification OTP · <CalendarDays size={14} /> Ticket QR &amp; rappels inclus
+            </p>
+          </div>
+          <div className="closing-actions">
+            <Link href="/inscrire" className="button button-light">
+              Voir les offres salons <ArrowUpRight size={16} />
+            </Link>
+            <Link href="/profil" className="button closing-outline-btn">
+              Mon profil client
+            </Link>
+          </div>
+        </section>
+      </main>
+      <Footer />
+    </div>
+  );
 }

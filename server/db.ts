@@ -1,4 +1,4 @@
-﻿import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { InsertUser, users } from "../drizzle/schema";
@@ -33,12 +33,26 @@ export async function getDb() {
 
 function safeDbErrorCode(error: unknown): string {
   let current: unknown = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    const candidate = current as { code?: unknown; errno?: unknown; cause?: unknown };
-    if (typeof candidate.code === "string" && /^[A-Z0-9_]{1,40}$/.test(candidate.code)) {
+  for (
+    let depth = 0;
+    depth < 4 && current && typeof current === "object";
+    depth++
+  ) {
+    const candidate = current as {
+      code?: unknown;
+      errno?: unknown;
+      cause?: unknown;
+    };
+    if (
+      typeof candidate.code === "string" &&
+      /^[A-Z0-9_]{1,40}$/.test(candidate.code)
+    ) {
       return candidate.code;
     }
-    if (typeof candidate.errno === "number" && Number.isInteger(candidate.errno)) {
+    if (
+      typeof candidate.errno === "number" &&
+      Number.isInteger(candidate.errno)
+    ) {
       return `ERRNO_${candidate.errno}`;
     }
     current = candidate.cause;
@@ -48,8 +62,16 @@ function safeDbErrorCode(error: unknown): string {
 
 function isDuplicateEntryError(error: unknown): boolean {
   let current: unknown = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    const candidate = current as { code?: unknown; errno?: unknown; cause?: unknown };
+  for (
+    let depth = 0;
+    depth < 4 && current && typeof current === "object";
+    depth++
+  ) {
+    const candidate = current as {
+      code?: unknown;
+      errno?: unknown;
+      cause?: unknown;
+    };
     // Postgres unique violation
     if (candidate.code === "23505") return true;
     current = candidate.cause;
@@ -90,7 +112,11 @@ function buildUserWrite(user: InsertUser): {
   if (user.role !== undefined) {
     values.role = user.role;
     updateSet.role = user.role;
-  } else if (user.openId === ENV.ownerOpenId) {
+  } else if (
+    ENV.ownerEmail &&
+    user.email &&
+    user.email.toLowerCase() === ENV.ownerEmail.toLowerCase()
+  ) {
     values.role = "admin";
     updateSet.role = "admin";
   }
@@ -119,7 +145,9 @@ export async function upsertUser(user: InsertUser): Promise<void> {
       set: updateSet,
     });
   } catch (error) {
-    console.error(`[Database] Failed to upsert user (${safeDbErrorCode(error)})`);
+    console.error(
+      `[Database] Failed to upsert user (${safeDbErrorCode(error)})`
+    );
     throw error;
   }
 }
@@ -127,7 +155,7 @@ export async function upsertUser(user: InsertUser): Promise<void> {
 // First-time JWT/Preview sync: insert only when absent so a concurrent OAuth or
 // first sync on another instance is never overwritten.
 export async function createUserIfAbsent(
-  user: InsertUser,
+  user: InsertUser
 ): Promise<{ inserted: boolean }> {
   const { values } = buildUserWrite(user);
   const db = await getDb();
@@ -145,7 +173,9 @@ export async function createUserIfAbsent(
     if (isDuplicateEntryError(error)) {
       return { inserted: false };
     }
-    console.error(`[Database] Failed to create user (${safeDbErrorCode(error)})`);
+    console.error(
+      `[Database] Failed to create user (${safeDbErrorCode(error)})`
+    );
     throw error;
   }
 }
@@ -157,7 +187,11 @@ export async function getUserByOpenId(openId: string) {
     return undefined;
   }
 
-  const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
+  const result = await db
+    .select()
+    .from(users)
+    .where(eq(users.openId, openId))
+    .limit(1);
 
   return result.length > 0 ? result[0] : undefined;
 }
@@ -169,14 +203,22 @@ export async function updateUserTeamRole(
   openId: string,
   expectedRole: string | null,
   teamRole: string | null,
-  lastSignedIn: Date,
+  lastSignedIn: Date
 ): Promise<{ updated: boolean }> {
   const db = await getDb();
   if (!db) throw new Error("Database is not available");
-  const result = await db.update(users).set({ teamRole, lastSignedIn }).where(and(
-    eq(users.openId, openId),
-    expectedRole === null ? isNull(users.teamRole) : eq(users.teamRole, expectedRole),
-  )).returning({ id: users.id });
+  const result = await db
+    .update(users)
+    .set({ teamRole, lastSignedIn })
+    .where(
+      and(
+        eq(users.openId, openId),
+        expectedRole === null
+          ? isNull(users.teamRole)
+          : eq(users.teamRole, expectedRole)
+      )
+    )
+    .returning({ id: users.id });
   return { updated: result.length === 1 };
 }
 

@@ -1,15 +1,46 @@
-// Platform values are read at use time. See the Webdev service/authentication skills.
+import crypto from "node:crypto";
+
+// Generate an ephemeral secret only when AUTH_SECRET is not configured yet.
+// Production deployments should always set AUTH_SECRET in Vercel / server env.
+const ephemeralAuthSecret = crypto.randomBytes(32).toString("base64url");
+
 export const ENV = {
-  get appId() { return process.env.MANUS_PROJECT_ID ?? ""; },
-  get cookieSecret() { return process.env.MANUS_JWT_SECRET ?? ""; },
-  get databaseUrl() { return process.env.DATABASE_URL ?? ""; },
-  get oAuthServerUrl() { return process.env.MANUS_OAUTH_API_URL ?? ""; },
-  // Preserve the legacy hint when supplied; otherwise roles remain application data.
-  get ownerOpenId() { return process.env.OWNER_OPEN_ID ?? ""; },
-  get isProduction() { return process.env.NODE_ENV === "production"; },
-  get forgeApiUrl() { return process.env.MANUS_API_URL ?? ""; },
-  get forgeApiKey() { return process.env.MANUS_API_KEY ?? ""; },
-  get vapidPublicKey() { return process.env.VAPID_PUBLIC_KEY ?? ""; },
-  get vapidPrivateKey() { return process.env.VAPID_PRIVATE_KEY ?? ""; },
-  get vapidSubject() { return process.env.VAPID_SUBJECT ?? "mailto:notifications@nalia.app"; },
+  get databaseUrl() {
+    return process.env.DATABASE_URL ?? "";
+  },
+  get authSecret() {
+    return process.env.AUTH_SECRET?.trim() || ephemeralAuthSecret;
+  },
+  get hasConfiguredAuthSecret() {
+    return Boolean(process.env.AUTH_SECRET?.trim());
+  },
+  get ownerEmail() {
+    return (process.env.OWNER_EMAIL ?? "").trim().toLowerCase();
+  },
+  get adminPassword() {
+    return process.env.ADMIN_PASSWORD ?? "";
+  },
+  get appUrl() {
+    return (process.env.APP_URL ?? "").trim();
+  },
+  get supabaseUrl() {
+    return (
+      process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      ""
+    ).trim();
+  },
+  get supabaseAnonKey() {
+    return (
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ""
+    ).trim();
+  },
+  get isSupabaseConfigured() {
+    return Boolean(this.supabaseUrl && this.supabaseAnonKey);
+  },
+  get isProduction() {
+    return process.env.NODE_ENV === "production";
+  },
 };

@@ -6,7 +6,12 @@ const buckets = new Map<string, Bucket>();
  * Simple sliding-window in-memory rate limiter for single-instance protection.
  * For multi-instance deployments, swap backing store to Redis or Upstash.
  */
-export function checkRateLimit(key: string, maxRequests: number, windowMs: number, now = Date.now()): {
+export function checkRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number,
+  now = Date.now()
+): {
   allowed: boolean;
   retryAfterSeconds: number;
 } {
@@ -24,7 +29,13 @@ export function checkRateLimit(key: string, maxRequests: number, windowMs: numbe
   }
 
   if (existing.count >= maxRequests) {
-    return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(
+        1,
+        Math.ceil((existing.resetAt - now) / 1000)
+      ),
+    };
   }
 
   existing.count += 1;

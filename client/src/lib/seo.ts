@@ -4,10 +4,17 @@ export type PageMetadata = {
   noindex?: boolean;
 };
 
-export const SEO_KEYWORDS = "salon de coiffure, réservation coiffure, rendez-vous coiffure, gestion de salon, coiffure Sénégal";
+export const SEO_KEYWORDS =
+  "salon de coiffure, réservation coiffure, rendez-vous coiffure, gestion de salon, coiffure Sénégal";
 
-function upsertMeta(attribute: "name" | "property", key: string, content: string) {
-  let element = document.head.querySelector<HTMLMetaElement>(`meta[${attribute}="${key}"]`);
+function upsertMeta(
+  attribute: "name" | "property",
+  key: string,
+  content: string
+) {
+  let element = document.head.querySelector<HTMLMetaElement>(
+    `meta[${attribute}="${key}"]`
+  );
   if (!element) {
     element = document.createElement("meta");
     element.setAttribute(attribute, key);
@@ -16,11 +23,19 @@ function upsertMeta(attribute: "name" | "property", key: string, content: string
   element.content = content;
 }
 
-export function setPageMetadata({ title, description, noindex = false }: PageMetadata) {
+export function setPageMetadata({
+  title,
+  description,
+  noindex = false,
+}: PageMetadata) {
   document.title = title;
   upsertMeta("name", "description", description);
   upsertMeta("name", "keywords", SEO_KEYWORDS);
-  upsertMeta("name", "robots", noindex ? "noindex, nofollow, noarchive" : "index, follow");
+  upsertMeta(
+    "name",
+    "robots",
+    noindex ? "noindex, nofollow, noarchive" : "index, follow"
+  );
   upsertMeta("property", "og:type", "website");
   upsertMeta("property", "og:site_name", "NALIA");
   upsertMeta("property", "og:locale", "fr_SN");

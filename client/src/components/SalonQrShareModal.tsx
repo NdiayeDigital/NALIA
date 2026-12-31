@@ -1,0 +1,249 @@
+import { useEffect, useState } from "react";
+import QRCode from "qrcode";
+import { jsPDF } from "jspdf";
+import { Check, Copy, Download, FileText, Share2, X } from "lucide-react";
+import type { Salon } from "@/lib/demoStore";
+
+type Props = {
+  salon: Salon;
+  onClose: () => void;
+};
+
+async function buildPosterCanvas(salon: Salon, url: string): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1080;
+  canvas.height = 1350;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas indisponible");
+
+  // Warm paper background
+  ctx.fillStyle = "#f8f7f3";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Decorative plum top header band
+  ctx.fillStyle = "#3b2438";
+  ctx.fillRect(0, 0, canvas.width, 210);
+
+  ctx.fillStyle = "#f9eee5";
+  ctx.font = "bold 54px Georgia, serif";
+  ctx.textAlign = "center";
+  ctx.fillText("NALIA", 540, 108);
+
+  ctx.fillStyle = "#d98968";
+  ctx.font = "600 22px sans-serif";
+  ctx.fillText("RÉSERVATION & BEAUTÉ", 540, 152);
+
+  // White card container
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#e6dfd8";
+  ctx.lineWidth = 4;
+  roundRect(ctx, 110, 260, 860, 930, 36);
+  ctx.fill();
+  ctx.stroke();
+
+  // Salon name & location
+  ctx.fillStyle = "#352d33";
+  ctx.font = "bold 58px Georgia, serif";
+  ctx.fillText(salon.name.slice(0, 26), 540, 365);
+
+  ctx.fillStyle = "#7a7074";
+  ctx.font = "28px sans-serif";
+  const loc = [salon.address, salon.city].filter(Boolean).join(" · ").slice(0, 48);
+  ctx.fillText(loc || "Rendez-vous sur NALIA", 540, 418);
+
+  // QR code centered
+  const qrCanvas = document.createElement("canvas");
+  await QRCode.toCanvas(qrCanvas, url, {
+    width: 480,
+    margin: 2,
+    color: { dark: "#3b2438", light: "#ffffff" },
+  });
+  ctx.fillStyle = "#ffffff";
+  ctx.strokeStyle = "#eee8e2";
+  ctx.lineWidth = 3;
+  roundRect(ctx, 276, 468, 528, 528, 28);
+  ctx.fill();
+  ctx.stroke();
+  ctx.drawImage(qrCanvas, 300, 492, 480, 480);
+
+  // Code badge
+  ctx.fillStyle = "#9a6b60";
+  ctx.font = "bold 24px sans-serif";
+  ctx.fillText("CODE DU SALON", 540, 1052);
+
+  ctx.fillStyle = "#3b2438";
+  ctx.font = "bold 62px monospace";
+  ctx.fillText(salon.code, 540, 1122);
+
+  // Footer CTA
+  ctx.fillStyle = "#5c5157";
+  ctx.font = "30px sans-serif";
+  ctx.fillText("Scannez pour voir nos coiffures & réserver", 540, 1265);
+
+  ctx.fillStyle = "#998f92";
+  ctx.font = "22px sans-serif";
+  ctx.fillText(url.replace(/^https?:\/\//, ""), 540, 1308);
+
+  return canvas;
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export default function SalonQrShareModal({ salon, onClose }: Props) {
+  const publicUrl = `${typeof window === "undefined" ? "https://nalia.app" : window.location.origin}/salon/${salon.code}`;
+  const [qrDataUrl, setQrDataUrl] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState<"png" | "pdf" | "share" | null>(null);
+
+  useEffect(() => {
+    QRCode.toDataURL(publicUrl, {
+      width: 320,
+      margin: 1,
+      color: { dark: "#3b2438", light: "#ffffff" },
+    })
+      .then(setQrDataUrl)
+      .catch(() => setQrDataUrl(""));
+  }, [publicUrl]);
+
+  const notify = (text: string) => {
+    setFeedback(text);
+    window.setTimeout(() => setFeedback(""), 2400);
+  };
+
+  const downloadPng = async () => {
+    setBusy("png");
+    try {
+      const canvas = await buildPosterCanvas(salon, publicUrl);
+      const dataUrl = canvas.toDataURL("image/png");
+      const link = document.createElement("a");
+      link.download = `NALIA-QR-${salon.code}.png`;
+      link.href = dataUrl;
+      link.click();
+      notify("Image PNG téléchargée");
+    } catch {
+      notify("Erreur lors de la création du PNG");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const sharePng = async () => {
+    setBusy("share");
+    try {
+      const canvas = await buildPosterCanvas(salon, publicUrl);
+      const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
+      if (blob && navigator.canShare) {
+        const file = new File([blob], `NALIA-QR-${salon.code}.png`, { type: "image/png" });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            title: `Réservez chez ${salon.name}`,
+            text: `Scannez le QR code ou utilisez le code ${salon.code} : ${publicUrl}`,
+            files: [file],
+          });
+          notify("Carte partagée");
+          return;
+        }
+      }
+      await navigator.clipboard?.writeText(publicUrl);
+      notify("Lien copié (partage image non supporté ici)");
+    } catch {
+      // User cancelled share dialog
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const downloadPdf = async () => {
+    setBusy("pdf");
+    try {
+      const canvas = await buildPosterCanvas(salon, publicUrl);
+      const imgData = canvas.toDataURL("image/png");
+      const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a5" });
+      pdf.addImage(imgData, "PNG", 0, 0, 148, 185);
+      pdf.setFontSize(9);
+      pdf.setTextColor(120, 110, 115);
+      pdf.text("Imprimez cette affiche et placez-la au comptoir ou sur votre miroir.", 74, 196, { align: "center" });
+      pdf.save(`NALIA-QR-${salon.code}.pdf`);
+      notify("Affiche PDF (A5) téléchargée");
+    } catch {
+      notify("Erreur lors de la création du PDF");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard?.writeText(publicUrl);
+      notify("Lien public copié !");
+    } catch {
+      notify("Impossible de copier le lien");
+    }
+  };
+
+  const shareWhatsApp = () => {
+    const text = encodeURIComponent(`Bonjour ! Découvrez nos coiffures et réservez votre rendez-vous chez ${salon.name} avec le code ${salon.code} :\n${publicUrl}`);
+    window.open(`https://wa.me/?text=${text}`, "_blank", "noopener,noreferrer");
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation" onClick={onClose}>
+      <section className="scan-modal qr-share-modal" role="dialog" aria-modal="true" aria-labelledby="qr-share-title" onClick={e => e.stopPropagation()}>
+        <div className="scan-modal-head">
+          <span className="eyebrow">MON QR CODE À PARTAGER</span>
+          <button type="button" onClick={onClose} aria-label="Fermer"><X size={19} /></button>
+        </div>
+
+        <div className="qr-poster-preview">
+          <div className="qr-poster-top">
+            <img src="/brand/nalia-app-icon.png" alt="NALIA" />
+            <span>NALIA</span>
+          </div>
+          <h3 id="qr-share-title">{salon.name}</h3>
+          <p className="qr-poster-loc">{salon.city}{salon.address ? ` · ${salon.address}` : ""}</p>
+          <div className="qr-poster-frame">
+            {qrDataUrl ? <img src={qrDataUrl} alt={`QR code ${salon.code}`} /> : <div className="qr-loading">QR…</div>}
+          </div>
+          <div className="qr-poster-code">
+            <small>CODE DU SALON</small>
+            <strong>{salon.code}</strong>
+          </div>
+          <p className="qr-poster-cta">Scannez pour voir nos coiffures & réserver</p>
+        </div>
+
+        <div className="qr-export-grid">
+          <button type="button" className="button button-primary" onClick={downloadPng} disabled={busy !== null}>
+            <Download size={15} /> {busy === "png" ? "Création…" : "Image PNG"}
+          </button>
+          <button type="button" className="button button-secondary" onClick={downloadPdf} disabled={busy !== null}>
+            <FileText size={15} /> {busy === "pdf" ? "Création…" : "PDF A5"}
+          </button>
+          <button type="button" className="button button-secondary" onClick={sharePng} disabled={busy !== null}>
+            <Share2 size={15} /> Partager
+          </button>
+          <button type="button" className="button button-secondary" onClick={copyLink}>
+            <Copy size={15} /> Copier lien
+          </button>
+        </div>
+
+        <button type="button" className="button button-whatsapp button-wide" onClick={shareWhatsApp}>
+          Envoyer sur WhatsApp
+        </button>
+
+        {feedback && <p className="qr-feedback" role="status"><Check size={14} /> {feedback}</p>}
+      </section>
+    </div>
+  );
+}

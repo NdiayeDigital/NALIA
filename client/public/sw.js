@@ -1,24 +1,24 @@
-﻿const CACHE = "nalia-v1";
+const CACHE = "nalia-v2";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
   "/icon.svg",
   "/brand/nalia-app-icon.png",
-  "/brand/nalia-wordmark.png"
+  "/brand/nalia-wordmark.png",
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then(() => self.clients.claim()),
   );
 });
 
@@ -60,9 +60,7 @@ async function staleWhileRevalidate(request) {
     })
     .catch(() => undefined);
 
-  if (cached) {
-    return cached;
-  }
+  if (cached) return cached;
   const response = await networkPromise;
   if (response) return response;
   return new Response("", { status: 504 });
@@ -71,23 +69,19 @@ async function staleWhileRevalidate(request) {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;
-
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // API: network-first (do not cache API responses aggressively by default)
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(networkFirst(request));
     return;
   }
 
-  // SPA navigation: network-first, fallback to app shell
   if (isNavigationRequest(request)) {
     event.respondWith(networkFirst(request, "/index.html"));
     return;
   }
 
-  // Static assets/images: stale-while-revalidate
   if (
     url.pathname.startsWith("/assets/") ||
     url.pathname.startsWith("/brand/") ||
@@ -102,32 +96,9 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(networkFirst(request));
 });
 
-self.addEventListener("push", (event) => {
-  let data = {};
-  try {
-    data = event.data ? event.data.json() : {};
-  } catch {
-    data = { body: event.data ? event.data.text() : "" };
-  }
-
-  const title = data.title || "NALIA";
-  const options = {
-    body: data.body || "Vous avez une nouvelle notification.",
-    icon: "/brand/nalia-app-icon.png",
-    badge: "/brand/nalia-app-icon.png",
-    tag: data.tag || "nalia-notification",
-    data: { url: data.url || "/" },
-    vibrate: [80, 40, 80],
-    renotify: false,
-  };
-
-  event.waitUntil(self.registration.showNotification(title, options));
-});
-
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const target = new URL((event.notification.data && event.notification.data.url) || "/", self.location.origin).href;
-
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientsArr) => {
       for (const client of clientsArr) {
@@ -136,6 +107,6 @@ self.addEventListener("notificationclick", (event) => {
         }
       }
       return self.clients.openWindow(target);
-    })
+    }),
   );
 });

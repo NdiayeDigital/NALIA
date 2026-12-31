@@ -25,8 +25,8 @@ describe("booking helpers", () => {
         new Date("2026-12-30T11:15:00.000Z"),
         new Date("2026-12-30T12:00:00.000Z"),
         existingStart,
-        existingEnd,
-      ),
+        existingEnd
+      )
     ).toBe(true);
 
     // Adjacent exact (12:00 - 13:00) : autorisé
@@ -35,8 +35,8 @@ describe("booking helpers", () => {
         new Date("2026-12-30T12:00:00.000Z"),
         new Date("2026-12-30T13:00:00.000Z"),
         existingStart,
-        existingEnd,
-      ),
+        existingEnd
+      )
     ).toBe(false);
   });
 
@@ -61,11 +61,17 @@ describe("checkRateLimit", () => {
   beforeEach(() => resetRateLimitsForTest());
 
   it("bloque au-delà du seuil puis réautorise après la fenêtre", () => {
-    expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 1000).allowed).toBe(true);
-    expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 2000).allowed).toBe(true);
+    expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 1000).allowed).toBe(
+      true
+    );
+    expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 2000).allowed).toBe(
+      true
+    );
     const blocked = checkRateLimit("booking:1.2.3.4", 2, 10_000, 3000);
     expect(blocked.allowed).toBe(false);
     expect(blocked.retryAfterSeconds).toBe(8);
-    expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 11_001).allowed).toBe(true);
+    expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 11_001).allowed).toBe(
+      true
+    );
   });
 });

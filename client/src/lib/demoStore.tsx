@@ -1,140 +1,356 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
 export type ServiceCategory = "coiffure" | "maquillage";
-export type Service = { id: string; name: string; description: string; duration: number; price: number; category: ServiceCategory };
+export type Service = { id: string; name: string; description: string; duration: number; price: number; category: ServiceCategory; photoUrl?: string };
 export const normalizeServiceCategory = (value: unknown): ServiceCategory => value === "maquillage" ? "maquillage" : "coiffure";
+
 export type SalonPlan = "free" | "monthly" | "annual";
 export type SalonPlanDetails = {
   id: SalonPlan;
   name: string;
   price: number;
   period: "/mois" | "/an";
-  clientLimit: number;
+  /** null means unlimited clients */
+  clientLimit: number | null;
   managerLimit: number;
   featured: boolean;
   badge?: string;
 };
+
 export const PLAN_DETAILS: Record<SalonPlan, SalonPlanDetails> = {
-  free: { id: "free", name: "Gratuit", price: 0, period: "/mois", clientLimit: 10, managerLimit: 2, featured: false, badge: "Pour démarrer" },
-  monthly: { id: "monthly", name: "Mensuel", price: 10000, period: "/mois", clientLimit: 100, managerLimit: 5, featured: true, badge: "Mise en avant" },
-  annual: { id: "annual", name: "Annuel", price: 90900, period: "/an", clientLimit: 100, managerLimit: 5, featured: true, badge: "Un an de visibilité" },
+  free: {
+    id: "free",
+    name: "Gratuit",
+    price: 0,
+    period: "/mois",
+    clientLimit: 10,
+    managerLimit: 2,
+    featured: false,
+    badge: "Pour démarrer",
+  },
+  monthly: {
+    id: "monthly",
+    name: "Mensuel",
+    price: 4900,
+    period: "/mois",
+    clientLimit: 100,
+    managerLimit: 5,
+    featured: true,
+    badge: "Populaire",
+  },
+  annual: {
+    id: "annual",
+    name: "Annuel",
+    price: 39900,
+    period: "/an",
+    clientLimit: null,
+    managerLimit: 10,
+    featured: true,
+    badge: "Clients illimités",
+  },
 };
+
 export const managerLimitForPlan = (plan: SalonPlan) => PLAN_DETAILS[plan].managerLimit;
 export const clientLimitForPlan = (plan: SalonPlan) => PLAN_DETAILS[plan].clientLimit;
 export const isSalonPlan = (value: unknown): value is SalonPlan => value === "free" || value === "monthly" || value === "annual";
+export const formatClientLimit = (plan: SalonPlan) => {
+  const limit = PLAN_DETAILS[plan].clientLimit;
+  return limit === null ? "Clients illimités" : `Jusqu’à ${limit} nouveaux clients / mois`;
+};
 
-export type PortfolioPhoto = { id: string; title: string; category: string; imageUrl: string };
+export const DEFAULT_SLOTS = ["09:00", "09:45", "10:30", "11:15", "13:00", "14:30", "16:00", "17:30"];
+export const WEEKDAY_LABELS: Record<number, string> = { 1: "Lun", 2: "Mar", 3: "Mer", 4: "Jeu", 5: "Ven", 6: "Sam", 0: "Dim" };
+
+export type PortfolioPhoto = {
+  id: string;
+  title: string;
+  category: string;
+  serviceType: ServiceCategory;
+  linkedServiceId?: string;
+  imageUrl: string;
+  durationMinutes: number;
+};
+
 export type Salon = {
-  id: string; name: string; code: string; city: string; address: string; phone: string;
-  status: "pending" | "approved" | "rejected"; submittedAt: string; description: string;
-  services: Service[]; plan: SalonPlan; portfolioCategories: string[]; portfolioPhotos: PortfolioPhoto[];
+  id: string;
+  name: string;
+  code: string;
+  city: string;
+  address: string;
+  phone: string;
+  ownerOpenId?: string;
+  status: "pending" | "approved" | "rejected" | "suspended";
+  submittedAt: string;
+  description: string;
+  services: Service[];
+  plan: SalonPlan;
+  portfolioCategories: string[];
+  portfolioPhotos: PortfolioPhoto[];
 };
+
 export type Booking = {
-  id: string; ticketToken: string; salonCode: string; salonName: string; serviceId: string;
-  serviceName: string; duration: number; price: number; stylist: string; date: string; time: string;
-  clientName: string; clientPhone: string; status: "confirmed" | "checked_in" | "cancelled";
-};
-export type Manager = { id: string; name: string; email: string; role: "Planning" | "Accueil" | "Clientèle" | "Catalogue" };
-export type DemoData = { salons: Salon[]; bookings: Booking[]; managers: Manager[] };
-
-const today = new Date();
-const day = (offset: number) => { const d = new Date(today); d.setDate(d.getDate() + offset); return d.toISOString().slice(0, 10); };
-const initialData: DemoData = {
-  salons: [{
-    id: "salon-nia", name: "Maison Nia", code: "NIA247", city: "Dakar", address: "12, rue Félix-Faure, Dakar",
-    phone: "+221 77 000 24 70", status: "approved", submittedAt: day(0), plan: "monthly",
-    description: "Un espace de beauté où coiffure, soins et maquillage sont pensés pour vous.",
-    services: [
-      { id: "s-coupe", name: "Coupe & mise en forme", description: "Diagnostic, coupe et coiffage personnalisé.", duration: 45, price: 12000, category: "coiffure" },
-      { id: "s-tresses", name: "Nattes collées", description: "Un style précis, réalisé avec soin.", duration: 90, price: 18000, category: "coiffure" },
-      { id: "s-soin", name: "Soin profond", description: "Rituel nourrissant et massage du cuir chevelu.", duration: 60, price: 15000, category: "coiffure" },
-      { id: "s-makeup-naturel", name: "Maquillage naturel", description: "Teint léger et mise en beauté personnalisée.", duration: 45, price: 10000, category: "maquillage" },
-      { id: "s-makeup-evenement", name: "Maquillage de cérémonie", description: "Une mise en beauté pour votre événement.", duration: 75, price: 20000, category: "maquillage" },
-    ],
-    portfolioCategories: ["Tresses", "Nattes collées", "Coiffure événement", "Maquillage cérémonie"],
-    portfolioPhotos: [
-      { id: "demo-style-1", title: "Le geste de l’artisan", category: "Tresses", imageUrl: "/gallery/demo/salon-braiding.webp" },
-      { id: "demo-style-2", title: "Longues tresses", category: "Nattes collées", imageUrl: "/gallery/demo/long-braids.webp" },
-      { id: "demo-style-3", title: "Tresses travaillées", category: "Coiffure événement", imageUrl: "/gallery/demo/braid-style.webp" },
-    ],
-  }],
-  bookings: [
-    { id: "SP-82K4", ticketToken: "nia-demo-82k4", salonCode: "NIA247", salonName: "Maison Nia", serviceId: "s-coupe", serviceName: "Coupe & mise en forme", duration: 45, price: 12000, stylist: "Awa Diop", date: day(0), time: "10:30", clientName: "Fatou Ndiaye", clientPhone: "+221 77 123 45 67", status: "confirmed" },
-    { id: "SP-19M2", ticketToken: "nia-demo-19m2", salonCode: "NIA247", salonName: "Maison Nia", serviceId: "s-tresses", serviceName: "Nattes collées", duration: 90, price: 18000, stylist: "Mariam Fall", date: day(0), time: "13:00", clientName: "Aminata Cissé", clientPhone: "+221 76 234 56 78", status: "confirmed" },
-    { id: "SP-64Q1", ticketToken: "nia-demo-64q1", salonCode: "NIA247", salonName: "Maison Nia", serviceId: "s-soin", serviceName: "Soin profond", duration: 60, price: 15000, stylist: "Awa Diop", date: day(1), time: "11:00", clientName: "Marième Sarr", clientPhone: "+221 78 345 67 89", status: "confirmed" },
-    { id: "SP-73K9", ticketToken: "nia-demo-73k9", salonCode: "NIA247", salonName: "Maison Nia", serviceId: "s-makeup-evenement", serviceName: "Maquillage de cérémonie", duration: 75, price: 20000, stylist: "Ndeye Fall", date: day(0), time: "16:00", clientName: "Sokhna Ba", clientPhone: "+221 77 456 78 90", status: "confirmed" },
-  ],
-  managers: [
-    { id: "m-1", name: "Awa Diop", email: "awa@maisomnia.sn", role: "Planning" },
-    { id: "m-2", name: "Mariam Fall", email: "mariam@maisomnia.sn", role: "Accueil" },
-  ],
+  id: string;
+  ticketToken: string;
+  salonCode: string;
+  salonName: string;
+  serviceId: string;
+  serviceName: string;
+  duration: number;
+  price: number;
+  stylist: string;
+  date: string;
+  time: string;
+  clientName: string;
+  clientPhone: string;
+  clientOpenId?: string;
+  status: "confirmed" | "checked_in" | "cancelled";
+  remindedAt?: string;
 };
 
-const STORAGE_KEY = "salonpro-demo-v1";
-export function normalizeDemoData(value: unknown): DemoData {
-  if (!value || typeof value !== "object") return initialData;
-  const candidate = value as Partial<DemoData>;
-  const storedSalons = Array.isArray(candidate.salons) ? candidate.salons : initialData.salons;
-  const salons = storedSalons.map(rawSalon => {
-    const salon = rawSalon as Salon;
-    const source = rawSalon as unknown as Record<string, unknown>;
-    const seeded = initialData.salons.find(item => item.id === salon.id);
-    const rawServices = Array.isArray(source.services) ? source.services as Service[] : seeded?.services ?? [];
-    let services = rawServices.map(service => ({ ...service, category: normalizeServiceCategory((service as Service & { category?: unknown }).category) }));
-    if (salon.id === "salon-nia" && !services.some(service => service.category === "maquillage")) {
-      services = [...services, ...(seeded?.services.filter(service => service.category === "maquillage") ?? [])];
-    }
-    const portfolioCategories = Array.isArray(source.portfolioCategories)
-      ? source.portfolioCategories as string[]
-      : Array.isArray(source.portfolioCategories) ? source.portfolioCategories as string[] : seeded?.portfolioCategories ?? [];
-    const portfolioPhotos = Array.isArray(source.portfolioPhotos)
-      ? source.portfolioPhotos as PortfolioPhoto[]
-      : Array.isArray(source.portfolioPhotos) ? source.portfolioPhotos as PortfolioPhoto[] : seeded?.portfolioPhotos ?? [];
-    return {
-      ...salon,
-      services,
-      plan: isSalonPlan(salon.plan) ? salon.plan : seeded?.plan ?? "free",
-      portfolioCategories,
-      portfolioPhotos,
-    };
-  });
-  let bookings = Array.isArray(candidate.bookings) ? candidate.bookings : initialData.bookings;
-  const makeupBooking = initialData.bookings.find(booking => booking.id === "SP-73K9");
-  if (makeupBooking && salons.some(salon => salon.id === "salon-nia") && !bookings.some(booking => booking.id === makeupBooking.id)) {
-    bookings = [...bookings, makeupBooking];
+export type ManagerRole = "Principale" | "Planning" | "Accueil" | "Clientèle" | "Catalogue";
+export type Manager = {
+  id: string;
+  salonCode: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: ManagerRole;
+  pinHash?: string;
+  availableDays: number[]; // 0 = Sun ... 6 = Sat
+  availableSlots: string[];
+};
+
+export type PlatformNotification = {
+  id: string;
+  title: string;
+  body: string;
+  audience: "all" | "salons" | "clients" | "salon";
+  salonCode?: string;
+  kind: "announcement" | "booking_reminder" | "system";
+  createdAt: string;
+  read?: boolean;
+  targetUrl?: string;
+};
+
+export type AppData = {
+  salons: Salon[];
+  bookings: Booking[];
+  managers: Manager[];
+  notifications: PlatformNotification[];
+  activeSalonCode?: string;
+  activeManagerId?: string;
+};
+
+// Alias kept for type compatibility across components
+export type DemoData = AppData;
+
+const emptyData: AppData = {
+  salons: [],
+  bookings: [],
+  managers: [],
+  notifications: [],
+};
+
+const STORAGE_KEY = "nalia-app-v3";
+
+export function sanitizeSafeUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.includes("\\")) {
+    return trimmed;
   }
+  if (/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function normalizeAppData(value: unknown): AppData {
+  if (!value || typeof value !== "object") return emptyData;
+  const candidate = value as Partial<AppData>;
+  const salons = Array.isArray(candidate.salons)
+    ? candidate.salons.map(rawSalon => {
+        const salon = rawSalon as Salon;
+        const source = rawSalon as unknown as Record<string, unknown>;
+        const rawServices = Array.isArray(source.services) ? (source.services as Service[]) : [];
+        const services = rawServices.map(service => ({
+          ...service,
+          category: normalizeServiceCategory((service as Service & { category?: unknown }).category),
+          photoUrl: sanitizeSafeUrl(service.photoUrl),
+        }));
+        const portfolioCategories = Array.isArray(source.portfolioCategories) ? (source.portfolioCategories as string[]) : [];
+        const portfolioPhotos = (Array.isArray(source.portfolioPhotos) ? (source.portfolioPhotos as Partial<PortfolioPhoto>[]) : [])
+          .map(photo => ({
+            safeUrl: sanitizeSafeUrl(photo.imageUrl),
+            photo,
+          }))
+          .filter((entry): entry is { safeUrl: string; photo: Partial<PortfolioPhoto> } => Boolean(entry.safeUrl))
+          .map(({ photo, safeUrl }) => ({
+            id: photo.id ?? `photo-${makeId().toLowerCase()}`,
+            title: photo.title ?? "Coiffure",
+            category: photo.category ?? "Tresses",
+            serviceType: normalizeServiceCategory(photo.serviceType),
+            linkedServiceId: typeof photo.linkedServiceId === "string" && photo.linkedServiceId ? photo.linkedServiceId : undefined,
+            imageUrl: safeUrl,
+            durationMinutes: typeof photo.durationMinutes === "number" && photo.durationMinutes >= 15 ? photo.durationMinutes : 60,
+          }));
+        return {
+          ...salon,
+          services,
+          plan: isSalonPlan(salon.plan) ? salon.plan : "free",
+          portfolioCategories,
+          portfolioPhotos,
+        };
+      })
+    : [];
+
+  const managers = Array.isArray(candidate.managers)
+    ? candidate.managers.map(raw => {
+        const item = raw as Partial<Manager>;
+        return {
+          id: item.id ?? `m-${makeId().toLowerCase()}`,
+          salonCode: item.salonCode ?? "",
+          name: item.name ?? "Gérant",
+          email: item.email ?? "",
+          phone: item.phone ?? "",
+          role: (item.role ?? "Planning") as ManagerRole,
+          pinHash: typeof item.pinHash === "string" && item.pinHash.includes(":") ? item.pinHash : undefined,
+          availableDays: Array.isArray(item.availableDays) ? item.availableDays : [1, 2, 3, 4, 5, 6],
+          availableSlots: Array.isArray(item.availableSlots) ? item.availableSlots : DEFAULT_SLOTS.slice(0, 6),
+        };
+      })
+    : [];
+
+  const notifications = Array.isArray(candidate.notifications)
+    ? candidate.notifications.map(raw => {
+        const item = raw as PlatformNotification;
+        return {
+          ...item,
+          targetUrl: sanitizeSafeUrl(item.targetUrl),
+        };
+      })
+    : [];
+
   return {
     salons,
-    bookings,
-    managers: Array.isArray(candidate.managers) ? candidate.managers : initialData.managers,
+    bookings: Array.isArray(candidate.bookings) ? candidate.bookings : [],
+    managers,
+    notifications,
+    activeSalonCode: typeof candidate.activeSalonCode === "string" ? candidate.activeSalonCode : salons[0]?.code,
+    activeManagerId: typeof candidate.activeManagerId === "string" ? candidate.activeManagerId : managers[0]?.id,
   };
 }
-function loadInitial(): DemoData {
-  if (typeof window === "undefined") return initialData;
+
+function loadInitial(): AppData {
+  if (typeof window === "undefined") return emptyData;
   try {
+    // Purge old pre-production cache keys containing test data
+    localStorage.removeItem("nalia-app-v2");
+    localStorage.removeItem("nalia-demo-v1");
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return normalizeDemoData(JSON.parse(raw) as unknown);
-  } catch { /* la démo locale peut être réinitialisée si le stockage navigateur est indisponible */ }
-  return initialData;
+    if (raw) return normalizeAppData(JSON.parse(raw) as unknown);
+  } catch {
+    // Ignore storage errors
+  }
+  return emptyData;
 }
 
-type Store = { data: DemoData; setData: (updater: DemoData | ((prev: DemoData) => DemoData)) => void; reset: () => void };
-const DemoContext = createContext<Store | null>(null);
+type Store = {
+  data: AppData;
+  setData: (updater: AppData | ((prev: AppData) => AppData)) => void;
+  reset: () => void;
+  addNotification: (item: Omit<PlatformNotification, "id" | "createdAt" | "read">) => PlatformNotification;
+  markAllNotificationsRead: () => void;
+};
+
+const AppDataContext = createContext<Store | null>(null);
+
 export function DemoProvider({ children }: { children: ReactNode }) {
-  const [data, setDataState] = useState<DemoData>(loadInitial);
-  useEffect(() => { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch { /* le stockage reste local et facultatif dans le prototype */ } }, [data]);
+  const [data, setDataState] = useState<AppData>(loadInitial);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Optional local persistence
+    }
+  }, [data]);
+
   const value = useMemo<Store>(() => ({
     data,
     setData: updater => setDataState(prev => typeof updater === "function" ? updater(prev) : updater),
-    reset: () => { try { localStorage.removeItem(STORAGE_KEY); } catch {} setDataState(initialData); },
+    reset: () => {
+      try { localStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+      setDataState(emptyData);
+    },
+    addNotification: item => {
+      const created: PlatformNotification = {
+        ...item,
+        id: `notif-${makeId().toLowerCase()}-${Date.now().toString(36)}`,
+        createdAt: new Date().toISOString(),
+        read: false,
+      };
+      setDataState(prev => ({
+        ...prev,
+        notifications: [created, ...prev.notifications].slice(0, 100),
+      }));
+      return created;
+    },
+    markAllNotificationsRead: () => {
+      setDataState(prev => ({
+        ...prev,
+        notifications: prev.notifications.map(n => ({ ...n, read: true })),
+      }));
+    },
   }), [data]);
-  return <DemoContext.Provider value={value}>{children}</DemoContext.Provider>;
+
+  return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }
+
 export function useDemo() {
-  const value = useContext(DemoContext);
+  const value = useContext(AppDataContext);
   if (!value) throw new Error("useDemo doit être utilisé dans DemoProvider");
   return value;
 }
+
 export const formatMoney = (amount: number) => new Intl.NumberFormat("fr-FR").format(amount) + " FCFA";
 export const formatDate = (value: string) => new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long" }).format(new Date(value + "T12:00:00"));
-export const makeId = () => Math.random().toString(36).slice(2, 8).toUpperCase();
+export const formatDuration = (minutes: number) => {
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} h` : `${h} h ${m.toString().padStart(2, "0")}`;
+};
+export const makeId = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => b.toString(36).toUpperCase()).join("").slice(0, 6).padEnd(6, "X");
+  }
+  return Math.random().toString(36).slice(2, 8).toUpperCase();
+};
+
+export const LAST_TICKET_KEY = "nalia-last-ticket";
+export function getLastTicketUrl(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(LAST_TICKET_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { reference?: string; token?: string };
+    if (!parsed.reference) return null;
+    return parsed.token
+      ? `/ticket/${encodeURIComponent(parsed.reference)}?token=${encodeURIComponent(parsed.token)}`
+      : `/ticket/${encodeURIComponent(parsed.reference)}`;
+  } catch {
+    return null;
+  }
+}

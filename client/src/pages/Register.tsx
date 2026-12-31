@@ -1,135 +1,240 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowLeft, ArrowRight, BadgeCheck, Check, Clock3, Copy, Scissors, ShieldCheck } from "lucide-react";
-import { DemoNote, Footer, Header } from "@/components/Site";
-import { formatMoney, makeId, PLAN_DETAILS, useDemo, type SalonPlan } from "@/lib/demoStore";
+import { ArrowLeft, ArrowRight, Check, Clock3, Scissors, ShieldCheck, Sparkles } from "lucide-react";
+import { Footer, Header } from "@/components/Site";
+import { useAuthSession } from "@/contexts/AuthContext";
+import { hashPin } from "@/lib/pinSecurity";
+import { DEFAULT_SLOTS, formatClientLimit, formatMoney, makeId, PLAN_DETAILS, useDemo, type SalonPlan } from "@/lib/demoStore";
 
 const plans: SalonPlan[] = ["free", "monthly", "annual"];
 
 export default function Register() {
-  const { data, setData } = useDemo();
+  const { setData, addNotification } = useDemo();
+  const { isAuthenticated, user } = useAuthSession();
   const [, navigate] = useLocation();
-  const params = new URLSearchParams(window.location.search);
-  const submittedId = params.get("salon");
-  const submitted = data.salons.find(s => s.id === submittedId);
-  const [selectedPlan, setSelectedPlan] = useState<SalonPlan | null>(null);
+  const [selectedPlan, setSelectedPlan] = useState<SalonPlan | null>(() => {
+    if (typeof window === "undefined") return "free";
+    const q = new URLSearchParams(window.location.search).get("plan");
+    if (q === "monthly" || q === "annual" || q === "free") return q;
+    return "free";
+  });
   const [name, setName] = useState("");
+  const [ownerName, setOwnerName] = useState(user?.name ?? "");
   const [city, setCity] = useState("");
   const [address, setAddress] = useState("");
-  const [phone, setPhone] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [phone, setPhone] = useState(user?.phone ?? "");
+  const [principalPin, setPrincipalPin] = useState("");
+  const [pinError, setPinError] = useState("");
   const formRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (selectedPlan && !submitted) formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [selectedPlan, submitted]);
+    if (user?.name && !ownerName) setOwnerName(user.name);
+    if (user?.phone && !phone) setPhone(user.phone);
+  }, [ownerName, phone, user?.name, user?.phone]);
 
-  const choosePlan = (plan: SalonPlan) => setSelectedPlan(plan);
-  const submit = (event: React.FormEvent) => {
+  useEffect(() => {
+    if (selectedPlan && formRef.current) {
+      formRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [selectedPlan]);
+
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!selectedPlan) return;
+    if (!isAuthenticated || !user) {
+      navigate(`/connexion?next=${encodeURIComponent("/inscrire")}`);
+      return;
+    }
+    const cleanPin = principalPin.replace(/\D/g, "");
+    if (cleanPin.length < 4 || cleanPin.length > 6) {
+      setPinError("Définissez un code PIN de 4 à 6 chiffres pour protéger le rôle Principale.");
+      return;
+    }
+    setPinError("");
+    const pinHash = await hashPin(cleanPin);
+
+    const salonCode = makeId();
+    const managerId = `m-${makeId().toLowerCase()}`;
+    const cleanName = name.trim();
+    const cleanOwner = ownerName.trim() || user.name || "Responsable salon";
+
     const salon = {
       id: `salon-${makeId().toLowerCase()}`,
-      name: name.trim(),
-      code: makeId(),
+      name: cleanName,
+      code: salonCode,
       city: city.trim(),
       address: address.trim(),
       phone: phone.trim(),
+      ownerOpenId: user.openId,
       status: "pending" as const,
       submittedAt: new Date().toISOString().slice(0, 10),
       description: "Votre prochain rendez-vous, dans un espace pensé pour vous.",
-      services: [{ id: "service-coupe", name: "Coupe & coiffage", description: "Une prestation personnalisée.", duration: 45, price: 10000, category: "coiffure" as const }],
+      services: [
+        { id: `srv-${makeId().toLowerCase()}`, name: "Coupe & coiffage", description: "Prestation personnalisée.", duration: 45, price: 10000, category: "coiffure" as const },
+      ],
       plan: selectedPlan,
-      portfolioCategories: ["Tresses"],
+      portfolioCategories: ["Tresses", "Maquillage"],
       portfolioPhotos: [],
     };
-    setData(prev => ({ ...prev, salons: [salon, ...prev.salons] }));
-    navigate(`/inscrire?salon=${salon.id}`);
-  };
-  const copyCode = async () => {
-    await navigator.clipboard?.writeText(submitted?.code ?? "");
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+
+    const principalManager = {
+      id: managerId,
+      salonCode,
+      name: cleanOwner,
+      email: user.email ?? "",
+      phone: user.phone ?? phone.trim(),
+      role: "Principale" as const,
+      pinHash,
+      availableDays: [1, 2, 3, 4, 5, 6],
+      availableSlots: DEFAULT_SLOTS.slice(0, 6),
+    };
+
+    setData(prev => ({
+      ...prev,
+      salons: [salon, ...prev.salons],
+      managers: [...prev.managers, principalManager],
+      activeSalonCode: salonCode,
+      activeManagerId: managerId,
+    }));
+
+    addNotification({
+      title: "Demande d’inscription reçue",
+      body: `${cleanName} (${salonCode}) est en attente de validation. Configurez vos offres, votre galerie et votre QR code.`,
+      audience: "salon",
+      salonCode,
+      kind: "system",
+      targetUrl: "/gestion",
+    });
+
+    navigate("/gestion?registered=1");
   };
 
-  return <div className="page-frame">
-    <Header active="register"/>
-    <main className="register-page">
-      {!submitted && <section className="pricing-section" aria-labelledby="pricing-title">
-        <Link href="/" className="back-link"><ArrowLeft size={15}/> Retour à l’accueil</Link>
-        <div className="pricing-heading">
-          <span className="eyebrow">Espace professionnel</span>
-          <h1 id="pricing-title">Une offre adaptée à <em>votre salon.</em></h1>
-          <p>Comparez les formules avant d’envoyer votre demande d’inscription.</p>
-        </div>
-        <div className="pricing-grid">
-          {plans.map(planId => {
-            const plan = PLAN_DETAILS[planId];
-            const selected = selectedPlan === planId;
-            return <article key={planId} className={`pricing-card ${plan.featured ? "pricing-card-featured" : ""} ${selected ? "pricing-card-selected" : ""}`}>
-              <div className="pricing-card-top"><span className="pricing-plan-name">{plan.name}</span>{plan.badge && <span className="pricing-badge">{plan.badge}</span>}</div>
-              <div className="pricing-price"><strong>{formatMoney(plan.price)}</strong><span>{plan.period}</span></div>
-              <p className="pricing-summary">{planId === "free" ? "Pour lancer votre présence en ligne." : planId === "monthly" ? "Pour développer votre clientèle au mois." : "Un engagement annuel au tarif indiqué."}</p>
-              <ul className="pricing-benefits">
-                <li><Check size={15}/><span>Jusqu’à <b>{plan.clientLimit} nouveaux clients / mois</b></span></li>
-                <li><Check size={15}/><span><b>{plan.managerLimit} gestionnaires</b> au total*</span></li>
-                <li className={plan.featured ? "benefit-highlight" : "benefit-muted"}><Check size={15}/><span>{plan.featured ? "Mise en avant sur la page d’accueil" : "Affichage standard"}</span></li>
-                <li><Check size={15}/><span>Galerie photo de coiffures et catégories</span></li>
-              </ul>
-              <button type="button" className={`button ${selected ? "button-primary" : "button-secondary"} button-wide plan-choice-button`} onClick={() => choosePlan(planId)}>
-                {selected ? <><Check size={15}/> Offre choisie</> : <>Choisir cette offre <ArrowRight size={15}/></>}
-              </button>
-            </article>;
-          })}
-        </div>
-        <div className="pricing-assumption"><ShieldCheck size={15}/><p><b>Tarifs de démonstration — aucun paiement demandé.</b> Hypothèses à confirmer avant facturation : le pack à 10 000 FCFA est affiché par mois, le responsable principal est inclus dans le nombre de gestionnaires et le quota compte les nouveaux clients uniques du mois. L’offre annuelle reprend ici les avantages du pack mensuel.</p></div>
-      </section>}
-
-      {(selectedPlan || submitted) ? <div ref={formRef} className="form-page" id="salon-registration-form">
-        <div className="form-aside">
-          <Link href="/" className="back-link"><ArrowLeft size={15}/> Retour à l’accueil</Link>
-          <span className="eyebrow">Espace professionnel</span>
-          <h1>Votre salon mérite une journée <em>bien organisée.</em></h1>
-          <p>Inscrivez votre salon. Notre équipe vérifie chaque demande avant sa mise en ligne.</p>
-          <div className="aside-benefits">
-            <div><span><Scissors size={17}/></span><div><b>Votre vitrine en ligne</b><small>Un lien et un code simples à partager.</small></div></div>
-            <div><span><Clock3 size={17}/></span><div><b>Vos rendez-vous au même endroit</b><small>Prestations, équipe et planning réunis.</small></div></div>
-            <div><span><ShieldCheck size={17}/></span><div><b>Validation avant publication</b><small>Votre salon est publié après vérification.</small></div></div>
+  return (
+    <div className="page-frame">
+      <Header active="register" />
+      <main className="register-page">
+        <section className="pricing-section" aria-labelledby="pricing-title">
+          <Link href="/" className="back-link"><ArrowLeft size={15} /> Retour à l’accueil</Link>
+          <div className="pricing-heading">
+            <span className="eyebrow">Étape 01 / 02 · Forfait salon</span>
+            <h1 id="pricing-title">Choisissez votre forfait <em>dès l’inscription.</em></h1>
+            <p>Sélectionnez la formule adaptée à votre salon, puis créez votre espace professionnel juste en dessous.</p>
           </div>
-          <div className="aside-note">Une question ? Les coordonnées d’assistance seront communiquées au lancement.</div>
-        </div>
-        <div className="form-panel">
-          <div className="form-panel-top"><span className="form-step">{submitted ? "DEMANDE ENVOYÉE" : "ÉTAPE 02 / 02"}</span><span className="form-spark">✳</span></div>
-          {submitted ? <div className="success-state">
-            <span className="success-icon"><BadgeCheck size={26}/></span>
-            <span className="eyebrow">C’est bien reçu</span>
-            <h2>{submitted.name}</h2>
-            <p>Votre demande est en attente de validation par l’équipe NALIA. L’offre choisie est <b>{PLAN_DETAILS[submitted.plan].name}</b> ({formatMoney(PLAN_DETAILS[submitted.plan].price)}{PLAN_DETAILS[submitted.plan].period}).</p>
-            <div className="pending-banner"><span className="pending-dot"/><div><b>En cours de vérification</b><small>Votre salon sera visible après validation.</small></div></div>
-            <div className="generated-code"><div><small>VOTRE CODE DE SALON</small><strong>{submitted.code}</strong></div><button onClick={copyCode} aria-label="Copier le code"><Copy size={16}/>{copied ? "Copié" : "Copier"}</button></div>
-            <Link href="/admin" className="text-link">Voir la file de validation (démo) <ArrowRight size={15}/></Link>
-            <div className="demo-warning">Mode démonstration : la demande et l’offre sont enregistrées dans ce navigateur uniquement. Pas de paiement ni de compte salon. L’approbation réelle exige une validation authentifiée côté serveur.</div>
-          </div> : <>
-            <span className="eyebrow">On fait connaissance ?</span>
-            <h2>Inscrire mon salon</h2>
-            <p className="panel-subtitle">Offre choisie : <b>{selectedPlan ? PLAN_DETAILS[selectedPlan].name : "—"}</b>. Quelques informations pour commencer.</p>
-            <form className="stacked-form" onSubmit={submit}>
-              <label>Nom du salon<input required minLength={2} placeholder="Ex. Maison Nia" value={name} onChange={e => setName(e.target.value)}/></label>
-              <div className="form-row">
-                <label>Ville<input required placeholder="Dakar" value={city} onChange={e => setCity(e.target.value)}/></label>
-                <label>Téléphone<input required type="tel" placeholder="+221 77 000 00 00" value={phone} onChange={e => setPhone(e.target.value)}/></label>
+          <div className="pricing-grid">
+            {plans.map(planId => {
+              const plan = PLAN_DETAILS[planId];
+              const selected = selectedPlan === planId;
+              return (
+                <article key={planId} className={`pricing-card ${plan.featured ? "pricing-card-featured" : ""} ${selected ? "pricing-card-selected" : ""}`}>
+                  <div className="pricing-card-top">
+                    <span className="pricing-plan-name">{plan.name}</span>
+                    {plan.badge && <span className="pricing-badge">{plan.badge}</span>}
+                  </div>
+                  <div className="pricing-price">
+                    <strong>{formatMoney(plan.price)}</strong>
+                    <span>{plan.period}</span>
+                  </div>
+                  <p className="pricing-summary">
+                    {planId === "free"
+                      ? "Pour lancer votre présence en ligne."
+                      : planId === "monthly"
+                        ? "5 gérants avec leurs propres créneaux."
+                        : "Clients illimités et 10 gérants inclus toute l’année."}
+                  </p>
+                  <ul className="pricing-benefits">
+                    <li><Check size={15} /><span><b>{formatClientLimit(planId)}</b></span></li>
+                    <li><Check size={15} /><span><b>{plan.managerLimit} gérants</b> avec créneaux individuels</span></li>
+                    <li className={plan.featured ? "benefit-highlight" : "benefit-muted"}>
+                      <Check size={15} /><span>{plan.featured ? "Mise en avant sur la page d’accueil" : "Affichage standard"}</span>
+                    </li>
+                    <li><Check size={15} /><span>Galerie photo avec durée de coiffure</span></li>
+                    <li><Check size={15} /><span>Export QR code en PNG & PDF A5</span></li>
+                  </ul>
+                  <button
+                    type="button"
+                    className={`button ${selected ? "button-primary" : "button-secondary"} button-wide plan-choice-button`}
+                    onClick={() => setSelectedPlan(planId)}
+                  >
+                    {selected ? <><Check size={15} /> Offre choisie</> : <>Choisir cette offre <ArrowRight size={15} /></>}
+                  </button>
+                </article>
+              );
+            })}
+          </div>
+          <div className="pricing-assumption">
+            <ShieldCheck size={15} />
+            <p>
+              <b>Déjà inscrit ?</b> <Link href="/gestion" style={{ textDecoration: "underline", fontWeight: 600 }}>Ouvrir mon espace salon</Link>. L’authentification par OTP (e-mail ou téléphone) est obligatoire pour créer et gérer un salon.
+            </p>
+          </div>
+        </section>
+
+        {selectedPlan && (
+          <div ref={formRef} className="form-page" id="salon-registration-form">
+            <div className="form-aside">
+              <span className="eyebrow">Étape 02 / 02</span>
+              <h1>Votre salon mérite une journée <em>bien organisée.</em></h1>
+              <p>Dès la validation OTP et l’envoi du formulaire, vous accédez immédiatement à votre espace salon pour configurer vos offres, votre galerie et votre QR code.</p>
+              <div className="aside-benefits">
+                <div><span><Scissors size={17} /></span><div><b>Votre vitrine en ligne</b><small>QR code imprimable en PDF ou PNG.</small></div></div>
+                <div><span><Clock3 size={17} /></span><div><b>Créneaux par gérant</b><small>Chaque coiffeur gère ses disponibilités.</small></div></div>
+                <div><span><ShieldCheck size={17} /></span><div><b>Sécurité OTP obligatoire</b><small>Chaque compte est vérifié par code unique.</small></div></div>
               </div>
-              <label>Adresse du salon<input required placeholder="Quartier, rue, numéro" value={address} onChange={e => setAddress(e.target.value)}/></label>
-              <label className="check-label"><input type="checkbox" required/><span>Je confirme être autorisé·e à inscrire ce salon.</span></label>
-              <button className="button button-primary button-wide" type="submit">Envoyer pour validation <ArrowRight size={16}/></button>
-              <p className="form-legal">Aucun paiement n’est demandé dans la maquette. Les conditions et règles commerciales restent à confirmer avant lancement.</p>
-            </form>
-            <button className="text-link change-plan" type="button" onClick={() => { setSelectedPlan(null); window.scrollTo({ top: 0, behavior: "smooth" }); }}><ArrowLeft size={14}/> Revoir les offres</button>
-          </>}
-          <DemoNote/>
-        </div>
-      </div> : <div className="pricing-next-step"><span className="pricing-next-icon"><ArrowRight size={17}/></span><div><b>Choisissez une offre pour continuer</b><small>Le formulaire d’inscription apparaîtra ensuite.</small></div></div>}
-    </main>
-    <Footer/>
-  </div>;
+            </div>
+            <div className="form-panel">
+              <div className="form-panel-top">
+                <span className="form-step">OFFRE {PLAN_DETAILS[selectedPlan].name.toUpperCase()}</span>
+                <span className="form-spark" aria-hidden="true"><Sparkles size={16} /></span>
+              </div>
+              <span className="eyebrow">Inscription du salon</span>
+              <h2>Inscrire mon salon</h2>
+              <p className="panel-subtitle">
+                <b>{formatMoney(PLAN_DETAILS[selectedPlan].price)}{PLAN_DETAILS[selectedPlan].period}</b> · {formatClientLimit(selectedPlan)} · {PLAN_DETAILS[selectedPlan].managerLimit} gérants
+              </p>
+
+              {!isAuthenticated ? (
+                <div className="inline-otp-gate">
+                  <ShieldCheck size={20} />
+                  <div>
+                    <b>Vérification OTP requise</b>
+                    <p>Avant d’enregistrer votre salon, vérifiez votre numéro de téléphone ou votre adresse e-mail.</p>
+                  </div>
+                  <Link href="/connexion?next=/inscrire" className="button button-primary button-wide">
+                    Me connecter / m’inscrire (OTP) <ArrowRight size={16} />
+                  </Link>
+                </div>
+              ) : (
+                <form className="stacked-form" onSubmit={submit}>
+                  <label>Nom du salon<input required minLength={2} placeholder="Nom de votre salon" value={name} onChange={e => setName(e.target.value)} /></label>
+                  <label>Votre prénom & nom (gérant principal)<input required minLength={2} placeholder="Prénom et nom" value={ownerName} onChange={e => setOwnerName(e.target.value)} /></label>
+                  <div className="form-row">
+                    <label>Ville<input required placeholder="Votre ville" value={city} onChange={e => setCity(e.target.value)} /></label>
+                    <label>Téléphone<input required type="tel" placeholder="+221 77 000 00 00" value={phone} onChange={e => setPhone(e.target.value)} /></label>
+                  </div>
+                  <label>Adresse du salon<input required placeholder="Quartier, rue, numéro" value={address} onChange={e => setAddress(e.target.value)} /></label>
+                  <label>
+                    Code PIN du profil Principale (4 à 6 chiffres)
+                    <input
+                      required
+                      type="password"
+                      inputMode="numeric"
+                      pattern="\d{4,6}"
+                      maxLength={6}
+                      placeholder="••••"
+                      value={principalPin}
+                      onChange={e => setPrincipalPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    />
+                  </label>
+                  {pinError && <span className="form-message" role="alert">{pinError}</span>}
+                  <label className="check-label"><input type="checkbox" required /><span>J’accepte les <Link href="/cgu">CGU</Link> et je confirme être autorisé·e à inscrire ce salon.</span></label>
+                  <button className="button button-primary button-wide" type="submit">Créer mon espace salon <ArrowRight size={16} /></button>
+                </form>
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+      <Footer />
+    </div>
+  );
 }

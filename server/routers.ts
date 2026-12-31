@@ -1,10 +1,31 @@
-﻿import { and, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { COOKIE_NAME } from "@shared/const";
-import { bookings, clients, pushSubscriptions, salonMembers, salons, services, users } from "../drizzle/schema";
+import { bookings, clients, salonMembers, salons, services, users } from "../drizzle/schema";
 import { getDb } from "./db";
-import { createPublicBooking, getPublicBooking, getPublicSalon, getReservedStarts, normalizePhone } from "./booking";
-import { getPushPublicKey } from "./_core/push";
+import {
+  createPublicBooking,
+  getPublicBooking,
+  getPublicSalon,
+  getReservedIntervals,
+  getReservedStarts,
+  listMockNotifications,
+  listPublicSalons,
+  pushInAppNotification,
+} from "./booking";
+import {
+  getAdminAuthStatus,
+  setupInitialAdminPassword,
+  verifyAdminMfaOtp,
+  verifyAdminPasswordAndSendOtp,
+} from "./adminAuth";
+import {
+  hasAnyAdminConfigured,
+  requestOtpCode,
+  verifyOtpCode,
+} from "./otpAuth";
+import { ENV } from "./_core/env";
+import { checkRateLimit } from "./_core/rateLimit";
 import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { adminProcedure, protectedProcedure, publicProcedure, router } from "./_core/trpc";
@@ -20,20 +41,31 @@ function parseStartsAt(date: string, time: string) {
   return parsed;
 }
 
+function getClientIp(req: { headers: Record<string, string | string[] | undefined>; socket?: { remoteAddress?: string } }) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) return fwd.split(",")[0]!.trim();
+  return req.socket?.remoteAddress || "unknown";
+}
+
 function toPublicBooking(value: Awaited<ReturnType<typeof getPublicBooking>>) {
   if (!value) return null;
+  const durationMinutes = Math.max(
+    15,
+    Math.round((value.booking.endsAt.getTime() - value.booking.startsAt.getTime()) / 60_000),
+  );
   return {
     reference: value.booking.reference,
     salonCode: value.salon.publicCode,
     salonName: value.salon.name,
     salonAddress: value.salon.address ?? value.salon.city,
     serviceName: value.service.name,
-    duration: value.service.durationMinutes,
+    duration: durationMinutes || value.service.durationMinutes,
     price: value.booking.priceXof,
     startsAt: value.booking.startsAt,
     endsAt: value.booking.endsAt,
     clientName: value.client.name,
     clientPhone: value.client.phone,
+    stylist: "stylist" in value.booking ? value.booking.stylist : "Équipe du salon",
     status: value.booking.status,
   };
 }
@@ -41,7 +73,81 @@ function toPublicBooking(value: Awaited<ReturnType<typeof getPublicBooking>>) {
 export const appRouter = router({
   system: systemRouter,
   auth: router({
+    config: publicProcedure.query(() => ({
+      supabaseConfigured: ENV.isSupabaseConfigured,
+      ownerEmailConfigured: Boolean(ENV.ownerEmail),
+      hasAdminConfigured: hasAnyAdminConfigured(),
+      otpRequired: true,
+    })),
     me: publicProcedure.query(opts => opts.ctx.user),
+    requestOtp: publicProcedure
+      .input(z.object({
+        channel: z.enum(["email", "phone"]),
+        identifier: z.string().trim().min(5).max(254),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await requestOtpCode({
+            channel: input.channel,
+            identifier: input.identifier,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_IDENTIFIER") {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: input.channel === "email" ? "Adresse e-mail invalide." : "Numéro de téléphone invalide.",
+            });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            const secs = msg.split(":")[1] || "60";
+            throw new TRPCError({
+              code: "TOO_MANY_REQUESTS",
+              message: `Trop de demandes. Réessayez dans ${secs} secondes.`,
+            });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d’envoyer le code OTP." });
+        }
+      }),
+    verifyOtp: publicProcedure
+      .input(z.object({
+        channel: z.enum(["email", "phone"]),
+        identifier: z.string().trim().min(5).max(254),
+        code: z.string().trim().min(6).max(8),
+        name: z.string().trim().min(2).max(120).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await verifyOtpCode({
+            channel: input.channel,
+            identifier: input.identifier,
+            code: input.code,
+            name: input.name,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          const messages: Record<string, string> = {
+            INVALID_IDENTIFIER: "Identifiant invalide.",
+            INVALID_CODE: "Le code OTP doit contenir 6 chiffres.",
+            OTP_EXPIRED: "Ce code a expiré. Demandez un nouveau code.",
+            OTP_LOCKED: "Trop de tentatives. Demandez un nouveau code.",
+            OTP_MISMATCH: "Code OTP incorrect.",
+          };
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques instants." });
+          }
+          if (messages[msg]) throw new TRPCError({ code: "UNAUTHORIZED", message: messages[msg] });
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Vérification impossible." });
+        }
+      }),
+    claimAdmin: protectedProcedure.mutation(() => {
+      throw new TRPCError({
+        code: "FORBIDDEN",
+        message: "L’accès administrateur exige la double authentification (mot de passe + OTP e-mail) via /#admin.",
+      });
+    }),
     logout: publicProcedure.mutation(({ ctx }) => {
       const cookieOptions = getSessionCookieOptions(ctx.req);
       ctx.res.clearCookie(COOKIE_NAME, { ...cookieOptions, maxAge: -1 });
@@ -49,6 +155,7 @@ export const appRouter = router({
     }),
   }),
   publicSalon: router({
+    list: publicProcedure.query(() => listPublicSalons()),
     byCode: publicProcedure.input(z.object({ code: publicCode })).query(async ({ input }) => {
       const value = await getPublicSalon(input.code);
       if (!value) throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable ou non validé." });
@@ -60,16 +167,29 @@ export const appRouter = router({
         city: value.salon.city,
         address: value.salon.address ?? "",
         phone: value.salon.phone ?? "",
-        services: value.services.map(service => ({ id: service.id, name: service.name, description: service.description ?? "", category: service.category, duration: service.durationMinutes, price: service.priceXof })),
+        plan: value.salon.plan,
+        stylists: "stylists" in value.salon ? value.salon.stylists : [],
+        services: value.services.map(service => ({
+          id: service.id,
+          name: service.name,
+          description: service.description ?? "",
+          category: service.category,
+          duration: service.durationMinutes,
+          price: service.priceXof,
+        })),
       };
     }),
     reservedStarts: publicProcedure.input(z.object({ code: publicCode, from: z.string().datetime(), to: z.string().datetime() })).query(({ input }) => getPublicSalon(input.code).then(async value => {
       if (!value) throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable ou non validé." });
       return getReservedStarts(value.salon.id, new Date(input.from), new Date(input.to));
     })),
+    reservedIntervals: publicProcedure.input(z.object({ code: publicCode, from: z.string().datetime(), to: z.string().datetime(), stylist: z.string().optional() })).query(({ input }) => getPublicSalon(input.code).then(async value => {
+      if (!value) throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable ou non validé." });
+      return getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
+    })),
   }),
   booking: router({
-    create: publicProcedure.input(z.object({
+    create: protectedProcedure.input(z.object({
       salonCode: publicCode,
       serviceId: z.number().int().positive(),
       date: bookingDate,
@@ -77,13 +197,35 @@ export const appRouter = router({
       clientName: z.string().trim().min(2).max(160),
       clientPhone: z.string().trim().min(8).max(32),
       clientEmail: z.string().email().max(320).optional().or(z.literal("")),
-    })).mutation(async ({ input }) => {
+      stylist: z.string().trim().max(120).optional(),
+      durationMinutes: z.number().int().min(15).max(600).optional(),
+    })).mutation(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`booking:${getClientIp(ctx.req)}`, 15, 10 * 60 * 1000);
+      if (!rate.allowed) {
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de réservations en peu de temps. Réessayez plus tard." });
+      }
       try {
-        const result = await createPublicBooking({ publicCode: input.salonCode, serviceId: input.serviceId, clientName: input.clientName, clientPhone: input.clientPhone, clientEmail: input.clientEmail, startsAt: parseStartsAt(input.date, input.time) });
-        return { reference: result.reference, ticketToken: result.rawToken, salonCode: result.salon.publicCode };
+        const result = await createPublicBooking({
+          publicCode: input.salonCode,
+          serviceId: input.serviceId,
+          clientName: input.clientName,
+          clientPhone: input.clientPhone,
+          clientEmail: input.clientEmail || ctx.user.email || undefined,
+          stylist: input.stylist,
+          durationMinutes: input.durationMinutes,
+          startsAt: parseStartsAt(input.date, input.time),
+        });
+        return { reference: result.reference, ticketToken: result.rawToken, salonCode: result.salon.publicCode, stylist: result.stylist };
       } catch (error) {
         const code = error instanceof Error ? error.message : "UNKNOWN";
-        const messages: Record<string, string> = { SALON_NOT_FOUND: "Ce salon n’est plus disponible.", SERVICE_NOT_FOUND: "Cette prestation n’est plus disponible.", SLOT_UNAVAILABLE: "Ce créneau vient d’être réservé. Choisissez-en un autre.", PHONE_INVALID: "Vérifiez le numéro de téléphone.", NAME_INVALID: "Saisissez votre nom complet.", DATE_IN_PAST: "Choisissez une date à venir." };
+        const messages: Record<string, string> = {
+          SALON_NOT_FOUND: "Ce salon n’est plus disponible.",
+          SERVICE_NOT_FOUND: "Cette prestation n’est plus disponible.",
+          SLOT_UNAVAILABLE: "Ce créneau vient d’être réservé. Choisissez-en un autre.",
+          PHONE_INVALID: "Vérifiez le numéro de téléphone.",
+          NAME_INVALID: "Saisissez votre nom complet.",
+          DATE_IN_PAST: "Choisissez une date à venir.",
+        };
         if (messages[code]) throw new TRPCError({ code: "CONFLICT", message: messages[code] });
         throw error;
       }
@@ -94,19 +236,16 @@ export const appRouter = router({
       return booking;
     }),
   }),
-  push: router({
-    publicKey: publicProcedure.query(() => ({ publicKey: getPushPublicKey() })),
-    subscribe: publicProcedure.input(z.object({ endpoint: z.string().url().max(2048), keys: z.object({ p256dh: z.string().min(16).max(255), auth: z.string().min(8).max(255) }), salonCode: publicCode.optional(), clientPhone: z.string().max(32).optional() })).mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "La base de données n’est pas disponible." });
-      let salonId: number | null = null;
-      if (input.salonCode) {
-        const rows = await db.select({ id: salons.id }).from(salons).where(and(eq(salons.publicCode, input.salonCode), eq(salons.status, "approved"))).limit(1);
-        salonId = rows[0]?.id ?? null;
-      }
-      await db.insert(pushSubscriptions).values({ endpoint: input.endpoint, p256dh: input.keys.p256dh, auth: input.keys.auth, salonId, clientPhoneNormalized: input.clientPhone ? normalizePhone(input.clientPhone) : null, userId: ctx.user ? Number(ctx.user.id) : null }).onConflictDoUpdate({ target: pushSubscriptions.endpoint, set: { p256dh: input.keys.p256dh, auth: input.keys.auth, salonId, clientPhoneNormalized: input.clientPhone ? normalizePhone(input.clientPhone) : null, userId: ctx.user ? Number(ctx.user.id) : null, lastUsedAt: new Date() } });
-      return { success: true } as const;
-    }),
+  notifications: router({
+    list: publicProcedure.query(() => listMockNotifications()),
+    send: adminProcedure.input(z.object({
+      title: z.string().trim().min(2).max(120),
+      body: z.string().trim().min(2).max(600),
+      audience: z.enum(["all", "salons", "clients", "salon"]),
+      salonCode: z.string().trim().max(32).optional(),
+      kind: z.enum(["announcement", "booking_reminder", "system"]).default("announcement"),
+      targetUrl: z.string().max(240).refine(val => !val || val.startsWith("/"), "URL interne requise").optional(),
+    })).mutation(({ input }) => pushInAppNotification(input)),
   }),
   salonDashboard: router({
     summary: protectedProcedure.query(async ({ ctx }) => {
@@ -131,7 +270,7 @@ export const appRouter = router({
         },
         services: serviceRows,
         bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "Équipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
-        managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role })),
+        managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] })),
       };
     }),
     updateService: protectedProcedure.input(z.object({ id: z.number().int().positive(), name: z.string().trim().min(2).max(160), description: z.string().max(2000), priceXof: z.number().int().nonnegative(), durationMinutes: z.number().int().min(5).max(720), active: z.boolean() })).mutation(async ({ input, ctx }) => {
@@ -143,7 +282,7 @@ export const appRouter = router({
       await db.update(services).set({ name: input.name, description: input.description, priceXof: input.priceXof, durationMinutes: input.durationMinutes, active: input.active, updatedAt: new Date() }).where(eq(services.id, input.id));
       return { success: true } as const;
     }),
-    checkIn: protectedProcedure.input(z.object({ reference: z.string().trim().min(4).max(24) })).mutation(async ({ input, ctx }) => {
+    checkIn: protectedProcedure.input(z.object({ reference: z.string().trim().min(4).max(24), token: z.string().min(20).max(128).optional() })).mutation(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "La base de données n’est pas disponible." });
       const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq(salons.ownerUserId, Number(ctx.user.id)));
@@ -156,6 +295,87 @@ export const appRouter = router({
       await db.update(bookings).set({ status: "checked_in", checkedInAt: new Date(), updatedAt: new Date() }).where(eq(bookings.id, row.booking.id));
       return { success: true } as const;
     }),
+  }),
+  adminAuth: router({
+    status: publicProcedure.query(() => getAdminAuthStatus()),
+    setupPassword: publicProcedure
+      .input(z.object({
+        email: z.string().trim().email().max(254),
+        password: z.string().min(10).max(160),
+      }))
+      .mutation(({ input, ctx }) => {
+        try {
+          return setupInitialAdminPassword({
+            email: input.email,
+            password: input.password,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          const messages: Record<string, string> = {
+            ADMIN_LOCKED_BY_ENV: "Le mot de passe admin est verrouillé par la variable serveur ADMIN_PASSWORD.",
+            ADMIN_ALREADY_CONFIGURED: "Le mot de passe administrateur est déjà configuré.",
+            INVALID_EMAIL: "Adresse e-mail invalide.",
+            INVALID_CREDENTIALS: "Cette adresse n’est pas autorisée.",
+            PASSWORD_TOO_SHORT: "Le mot de passe doit contenir au moins 10 caractères.",
+          };
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Réessayez plus tard." });
+          }
+          if (messages[msg]) throw new TRPCError({ code: "FORBIDDEN", message: messages[msg] });
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Configuration impossible." });
+        }
+      }),
+    verifyPassword: publicProcedure
+      .input(z.object({
+        email: z.string().trim().email().max(254),
+        password: z.string().min(1).max(160),
+      }))
+      .mutation(({ input, ctx }) => {
+        try {
+          return verifyAdminPasswordAndSendOtp({
+            email: input.email,
+            password: input.password,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "SETUP_REQUIRED") {
+            throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Configurez d’abord le mot de passe administrateur." });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
+          }
+          throw new TRPCError({ code: "UNAUTHORIZED", message: "Identifiants administrateur invalides." });
+        }
+      }),
+    verifyOtp: publicProcedure
+      .input(z.object({
+        challengeId: z.string().min(16).max(128),
+        code: z.string().trim().min(6).max(8),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await verifyAdminMfaOtp({
+            challengeId: input.challengeId,
+            code: input.code,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          const messages: Record<string, string> = {
+            OTP_EXPIRED: "Ce code a expiré. Recommencez la connexion.",
+            OTP_LOCKED: "Trop de tentatives erronées. Recommencez la connexion.",
+            INVALID_CODE: "Saisissez le code à 6 chiffres.",
+            OTP_MISMATCH: "Code OTP administrateur incorrect.",
+          };
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez." });
+          }
+          if (messages[msg]) throw new TRPCError({ code: "UNAUTHORIZED", message: messages[msg] });
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Vérification impossible." });
+        }
+      }),
   }),
   admin: router({
     pendingSalons: adminProcedure.query(async () => {

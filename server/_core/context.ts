@@ -1,27 +1,66 @@
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
-import { sdk, type AuthenticatedUser } from "./sdk";
+import type { User } from "../../drizzle/schema";
+import { verifyAdminMfaToken } from "../adminAuth";
+import { verifyBearerToken } from "../otpAuth";
+
+export type AuthenticatedUser = User;
 
 export type TrpcContext = {
   req: CreateExpressContextOptions["req"];
   res: CreateExpressContextOptions["res"];
   user: AuthenticatedUser | null;
+  isAdminMfa: boolean;
 };
 
 export async function createContext(
   opts: CreateExpressContextOptions
 ): Promise<TrpcContext> {
-  let user: AuthenticatedUser | null = null;
+  const authHeader = opts.req.headers.authorization;
+  const now = new Date();
 
-  try {
-    user = await sdk.authenticateRequest(opts.req);
-  } catch (error) {
-    // Authentication is optional for public procedures.
-    user = null;
+  // Admin endpoints strictly require a dedicated MFA-verified JWT (password + email OTP).
+  const adminUser = await verifyAdminMfaToken(authHeader);
+  if (adminUser) {
+    return {
+      req: opts.req,
+      res: opts.res,
+      isAdminMfa: true,
+      user: {
+        id: adminUser.id,
+        openId: adminUser.openId,
+        name: adminUser.name,
+        email: adminUser.email,
+        loginMethod: adminUser.loginMethod,
+        teamRole: null,
+        role: "admin",
+        createdAt: now,
+        updatedAt: now,
+        lastSignedIn: now,
+      },
+    };
   }
+
+  // Standard user OTP sessions NEVER grant admin role directly.
+  const verified = await verifyBearerToken(authHeader);
+  const user: AuthenticatedUser | null = verified
+    ? {
+        id: verified.id,
+        openId: verified.openId,
+        name: verified.name,
+        email: verified.email,
+        loginMethod: verified.loginMethod,
+        teamRole: null,
+        role: "user",
+        createdAt: now,
+        updatedAt: now,
+        lastSignedIn: now,
+      }
+    : null;
 
   return {
     req: opts.req,
     res: opts.res,
+    isAdminMfa: false,
     user,
   };
 }

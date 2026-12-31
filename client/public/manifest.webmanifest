@@ -13,9 +13,24 @@
   "theme_color": "#3b2438",
   "categories": ["beauty", "business", "lifestyle"],
   "icons": [
-    { "src": "/brand/nalia-app-icon.png", "sizes": "262x262", "type": "image/png", "purpose": "any" },
-    { "src": "/brand/nalia-app-icon.png", "sizes": "262x262", "type": "image/png", "purpose": "maskable" },
-    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+    {
+      "src": "/brand/nalia-app-icon.png",
+      "sizes": "262x262",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/nalia-app-icon.png",
+      "sizes": "262x262",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
   ],
   "shortcuts": [
     {

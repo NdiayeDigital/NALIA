@@ -1,13 +1,52 @@
-﻿import { boolean, integer, pgEnum, pgTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+﻿import {
+  boolean,
+  integer,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  varchar,
+} from "drizzle-orm/pg-core";
 
 export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
-export const salonStatusEnum = pgEnum("salon_status", ["pending", "approved", "rejected", "suspended"]);
-export const salonPlanEnum = pgEnum("salon_plan", ["free", "monthly", "annual"]);
-export const salonMemberRoleEnum = pgEnum("salon_member_role", ["principal", "Planning", "Accueil", "Clientèle", "Catalogue"]);
-export const serviceCategoryEnum = pgEnum("service_category", ["coiffure", "maquillage"]);
-export const bookingStatusEnum = pgEnum("booking_status", ["confirmed", "checked_in", "cancelled"]);
-export const notificationKindEnum = pgEnum("notification_kind", ["booking_created", "booking_cancelled", "booking_checked_in"]);
-export const notificationStatusEnum = pgEnum("notification_status", ["pending", "sent", "failed"]);
+export const salonStatusEnum = pgEnum("salon_status", [
+  "pending",
+  "approved",
+  "rejected",
+  "suspended",
+]);
+export const salonPlanEnum = pgEnum("salon_plan", [
+  "free",
+  "monthly",
+  "annual",
+]);
+export const salonMemberRoleEnum = pgEnum("salon_member_role", [
+  "principal",
+  "Planning",
+  "Accueil",
+  "Clientèle",
+  "Catalogue",
+]);
+export const serviceCategoryEnum = pgEnum("service_category", [
+  "coiffure",
+  "maquillage",
+]);
+export const bookingStatusEnum = pgEnum("booking_status", [
+  "confirmed",
+  "checked_in",
+  "cancelled",
+]);
+export const notificationKindEnum = pgEnum("notification_kind", [
+  "booking_created",
+  "booking_cancelled",
+  "booking_checked_in",
+]);
+export const notificationStatusEnum = pgEnum("notification_status", [
+  "pending",
+  "sent",
+  "failed",
+]);
 
 export const users = pgTable("users", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -17,74 +56,154 @@ export const users = pgTable("users", {
   loginMethod: varchar("loginMethod", { length: 64 }),
   teamRole: varchar("teamRole", { length: 64 }),
   role: userRoleEnum("role").default("user").notNull(),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
-  lastSignedIn: timestamp("lastSignedIn", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+  lastSignedIn: timestamp("lastSignedIn", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
 });
 
-export const salons = pgTable("salons", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  ownerUserId: integer("ownerUserId").notNull().references(() => users.id),
-  name: varchar("name", { length: 160 }).notNull(),
-  publicCode: varchar("publicCode", { length: 32 }).notNull().unique(),
-  description: text("description"),
-  city: varchar("city", { length: 100 }).notNull(),
-  address: varchar("address", { length: 255 }),
-  phone: varchar("phone", { length: 32 }),
-  status: salonStatusEnum("status").default("pending").notNull(),
-  plan: salonPlanEnum("plan").default("free").notNull(),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
-}, table => ({ publicCodeIdx: uniqueIndex("salons_publicCode_idx").on(table.publicCode) }));
+export const salons = pgTable(
+  "salons",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    ownerUserId: integer("ownerUserId")
+      .notNull()
+      .references(() => users.id),
+    name: varchar("name", { length: 160 }).notNull(),
+    publicCode: varchar("publicCode", { length: 32 }).notNull().unique(),
+    description: text("description"),
+    city: varchar("city", { length: 100 }).notNull(),
+    address: varchar("address", { length: 255 }),
+    phone: varchar("phone", { length: 32 }),
+    status: salonStatusEnum("status").default("pending").notNull(),
+    plan: salonPlanEnum("plan").default("free").notNull(),
+    createdAt: timestamp("createdAt", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  table => ({
+    publicCodeIdx: uniqueIndex("salons_publicCode_idx").on(table.publicCode),
+  })
+);
 
-export const salonMembers = pgTable("salon_members", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  salonId: integer("salonId").notNull().references(() => salons.id),
-  userId: integer("userId").notNull().references(() => users.id),
-  role: salonMemberRoleEnum("role").default("principal").notNull(),
-  active: boolean("active").default(true).notNull(),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
-}, table => ({ membershipIdx: uniqueIndex("salon_members_salon_user_idx").on(table.salonId, table.userId) }));
+export const salonMembers = pgTable(
+  "salon_members",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    salonId: integer("salonId")
+      .notNull()
+      .references(() => salons.id),
+    userId: integer("userId")
+      .notNull()
+      .references(() => users.id),
+    role: salonMemberRoleEnum("role").default("principal").notNull(),
+    active: boolean("active").default(true).notNull(),
+    createdAt: timestamp("createdAt", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  table => ({
+    membershipIdx: uniqueIndex("salon_members_salon_user_idx").on(
+      table.salonId,
+      table.userId
+    ),
+  })
+);
 
 export const services = pgTable("services", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  salonId: integer("salonId").notNull().references(() => salons.id),
+  salonId: integer("salonId")
+    .notNull()
+    .references(() => salons.id),
   name: varchar("name", { length: 160 }).notNull(),
   description: text("description"),
   category: serviceCategoryEnum("category").notNull(),
   durationMinutes: integer("durationMinutes").notNull(),
   priceXof: integer("priceXof").notNull(),
   active: boolean("active").default(true).notNull(),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
 });
 
-export const clients = pgTable("clients", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  salonId: integer("salonId").notNull().references(() => salons.id),
-  name: varchar("name", { length: 160 }).notNull(),
-  phone: varchar("phone", { length: 32 }).notNull(),
-  email: varchar("email", { length: 320 }),
-  phoneNormalized: varchar("phoneNormalized", { length: 32 }).notNull(),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
-}, table => ({ clientTenantPhoneIdx: uniqueIndex("clients_salon_phone_idx").on(table.salonId, table.phoneNormalized) }));
+export const clients = pgTable(
+  "clients",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    salonId: integer("salonId")
+      .notNull()
+      .references(() => salons.id),
+    name: varchar("name", { length: 160 }).notNull(),
+    phone: varchar("phone", { length: 32 }).notNull(),
+    email: varchar("email", { length: 320 }),
+    phoneNormalized: varchar("phoneNormalized", { length: 32 }).notNull(),
+    createdAt: timestamp("createdAt", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  table => ({
+    clientTenantPhoneIdx: uniqueIndex("clients_salon_phone_idx").on(
+      table.salonId,
+      table.phoneNormalized
+    ),
+  })
+);
 
-export const bookings = pgTable("bookings", {
-  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
-  reference: varchar("reference", { length: 24 }).notNull().unique(),
-  ticketTokenHash: varchar("ticketTokenHash", { length: 128 }).notNull().unique(),
-  salonId: integer("salonId").notNull().references(() => salons.id),
-  clientId: integer("clientId").notNull().references(() => clients.id),
-  serviceId: integer("serviceId").notNull().references(() => services.id),
-  startsAt: timestamp("startsAt", { withTimezone: true }).notNull(),
-  endsAt: timestamp("endsAt", { withTimezone: true }).notNull(),
-  priceXof: integer("priceXof").notNull(),
-  status: bookingStatusEnum("status").default("confirmed").notNull(),
-  checkedInAt: timestamp("checkedInAt", { withTimezone: true }),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => new Date()).notNull(),
-}, table => ({ bookingSlotIdx: uniqueIndex("bookings_salon_start_idx").on(table.salonId, table.startsAt) }));
+export const bookings = pgTable(
+  "bookings",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    reference: varchar("reference", { length: 24 }).notNull().unique(),
+    ticketTokenHash: varchar("ticketTokenHash", { length: 128 })
+      .notNull()
+      .unique(),
+    salonId: integer("salonId")
+      .notNull()
+      .references(() => salons.id),
+    clientId: integer("clientId")
+      .notNull()
+      .references(() => clients.id),
+    serviceId: integer("serviceId")
+      .notNull()
+      .references(() => services.id),
+    startsAt: timestamp("startsAt", { withTimezone: true }).notNull(),
+    endsAt: timestamp("endsAt", { withTimezone: true }).notNull(),
+    priceXof: integer("priceXof").notNull(),
+    status: bookingStatusEnum("status").default("confirmed").notNull(),
+    checkedInAt: timestamp("checkedInAt", { withTimezone: true }),
+    createdAt: timestamp("createdAt", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updatedAt", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  table => ({
+    bookingSlotIdx: uniqueIndex("bookings_salon_start_idx").on(
+      table.salonId,
+      table.startsAt
+    ),
+  })
+);
 
 export const pushSubscriptions = pgTable("push_subscriptions", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -94,7 +213,9 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   salonId: integer("salonId").references(() => salons.id),
   clientPhoneNormalized: varchar("clientPhoneNormalized", { length: 32 }),
   userId: integer("userId").references(() => users.id),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
   lastUsedAt: timestamp("lastUsedAt", { withTimezone: true }),
 });
 
@@ -105,7 +226,9 @@ export const notificationEvents = pgTable("notification_events", {
   recipient: varchar("recipient", { length: 320 }).notNull(),
   status: notificationStatusEnum("status").default("pending").notNull(),
   errorCode: varchar("errorCode", { length: 64 }),
-  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
   sentAt: timestamp("sentAt", { withTimezone: true }),
 });
 

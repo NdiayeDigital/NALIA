@@ -1,17 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { clientLimitForPlan, managerLimitForPlan, PLAN_DETAILS } from "./demoStore";
+import { clientLimitForPlan, formatClientLimit, managerLimitForPlan, PLAN_DETAILS } from "./demoStore";
 
-describe("capacités affichées des offres NALIA", () => {
-  it("reprend les quotas de clients décrits dans le modèle économique", () => {
+describe("capacités et tarifs des offres NALIA", () => {
+  it("reprend les quotas de clients (10 / 100 / illimités)", () => {
     expect(clientLimitForPlan("free")).toBe(10);
     expect(clientLimitForPlan("monthly")).toBe(100);
-    expect(clientLimitForPlan("annual")).toBe(100);
+    expect(clientLimitForPlan("annual")).toBeNull();
+    expect(formatClientLimit("annual")).toBe("Clients illimités");
   });
 
-  it("compte les gestionnaires selon la valeur de présentation de chaque offre", () => {
+  it("applique les tarifs 0 / 4 900 / 39 900 FCFA et les plafonds de gérants (2 / 5 / 10)", () => {
+    expect(PLAN_DETAILS.free.price).toBe(0);
+    expect(PLAN_DETAILS.monthly.price).toBe(4900);
+    expect(PLAN_DETAILS.annual.price).toBe(39900);
     expect(managerLimitForPlan("free")).toBe(2);
     expect(managerLimitForPlan("monthly")).toBe(5);
-    expect(managerLimitForPlan("annual")).toBe(5);
+    expect(managerLimitForPlan("annual")).toBe(10);
   });
 
   it("met en avant uniquement les forfaits payants dans la vitrine", () => {

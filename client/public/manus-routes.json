@@ -1,1 +1,0 @@
-{"routes":[{"path":"/","title":"Accueil — NALIA"},{"path":"/inscrire","title":"Inscrire un salon"},{"path":"/salon","title":"Trouver un salon"},{"path":"/salon/:code","title":"Réserver auprès d’un salon"},{"path":"/ticket/:id","title":"Ticket de rendez-vous"},{"path":"/gestion","title":"Espace salon"},{"path":"/admin","title":"Validation des salons"}]}
