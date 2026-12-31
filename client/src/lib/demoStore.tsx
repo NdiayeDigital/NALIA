@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { formatDateFr, formatDuration as formatDurationLocale, formatMoney as formatMoneyLocale } from "./locale";
 
 export type ServiceCategory = "coiffure" | "maquillage";
-export type Service = { id: string; name: string; description: string; duration: number; price: number; category: ServiceCategory; photoUrl?: string };
+export type Service = { id: string; name: string; description: string; duration: number; price: number; category: ServiceCategory; photoUrl?: string; active?: boolean };
 export const normalizeServiceCategory = (value: unknown): ServiceCategory => value === "maquillage" ? "maquillage" : "coiffure";
 
 export type SalonPlan = "free" | "monthly" | "annual";
@@ -81,6 +82,7 @@ export type Salon = {
   ownerOpenId?: string;
   status: "pending" | "approved" | "rejected" | "suspended";
   submittedAt: string;
+  subscriptionExpiresAt?: string;
   description: string;
   services: Service[];
   plan: SalonPlan;
@@ -103,8 +105,36 @@ export type Booking = {
   clientName: string;
   clientPhone: string;
   clientOpenId?: string;
-  status: "confirmed" | "checked_in" | "cancelled";
+  status: "confirmed" | "checked_in" | "completed" | "cancelled";
+  reminderEnabled?: boolean;
   remindedAt?: string;
+};
+
+export type BlockedRange = {
+  id: string;
+  salonCode: string;
+  managerName: string; // "all" or manager.name
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  reason?: string;
+};
+
+export type PaymentRecord = {
+  id: string;
+  salonCode: string;
+  salonName: string;
+  plan: SalonPlan;
+  amountXof: number;
+  status: "validated" | "pending" | "failed";
+  method: "Wave" | "Orange Money" | "Carte bancaire";
+  paidAt: string; // ISO string
+};
+
+export type ReminderSettings = {
+  autoEnabled: boolean;
+  hoursBefore: number;
+  channel: "push" | "whatsapp" | "both";
 };
 
 export type ManagerRole = "Principale" | "Planning" | "Accueil" | "Clientèle" | "Catalogue";
@@ -136,6 +166,9 @@ export type AppData = {
   salons: Salon[];
   bookings: Booking[];
   managers: Manager[];
+  blockedRanges: BlockedRange[];
+  payments: PaymentRecord[];
+  reminderSettings: ReminderSettings;
   notifications: PlatformNotification[];
   activeSalonCode?: string;
   activeManagerId?: string;
@@ -144,10 +177,19 @@ export type AppData = {
 // Alias kept for type compatibility across components
 export type DemoData = AppData;
 
+const defaultReminderSettings: ReminderSettings = {
+  autoEnabled: true,
+  hoursBefore: 2,
+  channel: "both",
+};
+
 const emptyData: AppData = {
   salons: [],
   bookings: [],
   managers: [],
+  blockedRanges: [],
+  payments: [],
+  reminderSettings: defaultReminderSettings,
   notifications: [],
 };
 
@@ -186,6 +228,7 @@ export function normalizeAppData(value: unknown): AppData {
           ...service,
           category: normalizeServiceCategory((service as Service & { category?: unknown }).category),
           photoUrl: sanitizeSafeUrl(service.photoUrl),
+          active: service.active !== false,
         }));
         const portfolioCategories = Array.isArray(source.portfolioCategories) ? (source.portfolioCategories as string[]) : [];
         const portfolioPhotos = (Array.isArray(source.portfolioPhotos) ? (source.portfolioPhotos as Partial<PortfolioPhoto>[]) : [])
@@ -219,7 +262,7 @@ export function normalizeAppData(value: unknown): AppData {
         return {
           id: item.id ?? `m-${makeId().toLowerCase()}`,
           salonCode: item.salonCode ?? "",
-          name: item.name ?? "Gérant",
+          name: item.name ?? "Gérante",
           email: item.email ?? "",
           phone: item.phone ?? "",
           role: (item.role ?? "Planning") as ManagerRole,
@@ -240,10 +283,21 @@ export function normalizeAppData(value: unknown): AppData {
       })
     : [];
 
+  const blockedRanges = Array.isArray(candidate.blockedRanges) ? candidate.blockedRanges : [];
+  const payments = Array.isArray(candidate.payments) ? candidate.payments : [];
+  const reminderSettings: ReminderSettings = {
+    autoEnabled: typeof candidate.reminderSettings?.autoEnabled === "boolean" ? candidate.reminderSettings.autoEnabled : true,
+    hoursBefore: typeof candidate.reminderSettings?.hoursBefore === "number" ? candidate.reminderSettings.hoursBefore : 2,
+    channel: candidate.reminderSettings?.channel === "push" || candidate.reminderSettings?.channel === "whatsapp" ? candidate.reminderSettings.channel : "both",
+  };
+
   return {
     salons,
     bookings: Array.isArray(candidate.bookings) ? candidate.bookings : [],
     managers,
+    blockedRanges,
+    payments,
+    reminderSettings,
     notifications,
     activeSalonCode: typeof candidate.activeSalonCode === "string" ? candidate.activeSalonCode : salons[0]?.code,
     activeManagerId: typeof candidate.activeManagerId === "string" ? candidate.activeManagerId : managers[0]?.id,
@@ -266,6 +320,8 @@ function loadInitial(): AppData {
 
 type Store = {
   data: AppData;
+  isReady: boolean;
+  storageError: string | null;
   setData: (updater: AppData | ((prev: AppData) => AppData)) => void;
   reset: () => void;
   addNotification: (item: Omit<PlatformNotification, "id" | "createdAt" | "read">) => PlatformNotification;
@@ -276,20 +332,48 @@ const AppDataContext = createContext<Store | null>(null);
 
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [data, setDataState] = useState<AppData>(loadInitial);
+  const [isReady, setIsReady] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsReady(true);
+  }, []);
 
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+      if (storageError) setStorageError(null);
     } catch {
-      // Optional local persistence
+      setStorageError("Impossible d’enregistrer vos modifications sur ce téléphone. Libérez un peu d’espace puis réessayez.");
     }
-  }, [data]);
+  }, [data, storageError]);
+
+  // Real-time synchronization across browser tabs/windows
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY || !event.newValue) return;
+      try {
+        setDataState(normalizeAppData(JSON.parse(event.newValue) as unknown));
+      } catch {
+        // ignore malformed external updates
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
 
   const value = useMemo<Store>(() => ({
     data,
+    isReady,
+    storageError,
     setData: updater => setDataState(prev => typeof updater === "function" ? updater(prev) : updater),
     reset: () => {
-      try { localStorage.removeItem(STORAGE_KEY); } catch { /* ignore */ }
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        setStorageError(null);
+      } catch {
+        setStorageError("Impossible de réinitialiser les données locales. Fermez puis rouvrez l’application.");
+      }
       setDataState(emptyData);
     },
     addNotification: item => {
@@ -311,7 +395,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         notifications: prev.notifications.map(n => ({ ...n, read: true })),
       }));
     },
-  }), [data]);
+  }), [data, isReady, storageError]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }
@@ -322,14 +406,9 @@ export function useDemo() {
   return value;
 }
 
-export const formatMoney = (amount: number) => new Intl.NumberFormat("fr-FR").format(amount) + " FCFA";
-export const formatDate = (value: string) => new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long" }).format(new Date(value + "T12:00:00"));
-export const formatDuration = (minutes: number) => {
-  if (minutes < 60) return `${minutes} min`;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  return m === 0 ? `${h} h` : `${h} h ${m.toString().padStart(2, "0")}`;
-};
+export const formatMoney = formatMoneyLocale;
+export const formatDate = (value: string) => formatDateFr(value);
+export const formatDuration = formatDurationLocale;
 export const makeId = () => {
   if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
     const bytes = new Uint8Array(4);

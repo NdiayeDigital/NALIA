@@ -122,61 +122,44 @@ export function ClientBottomNav() {
   const lastTicketUrl = savedTicketUrl ?? "/ticket";
 
   const isHome = path === "/";
-  const isSearch = path === "/salon" || path.startsWith("/salon/");
+  const isSearch = path === "/salon";
+  const isReserve = path.startsWith("/salon/");
   const isTicket = path === "/ticket" || path.startsWith("/ticket/");
-  const isOffers = path === "/inscrire";
-  const isProfile = path === "/profil" || path === "/connexion";
-  const inSalonMode = isOffers || path.startsWith("/gestion");
 
   return (
-    <nav className="client-bottom-nav client-bottom-nav-5" aria-label="Navigation principale mobile">
+    <nav className="client-bottom-nav client-bottom-nav-4" aria-label="Navigation principale mobile">
       <Link href="/" className={isHome ? "bottom-nav-active" : ""}>
-        <HomeIcon size={18} />
+        <HomeIcon size={20} aria-hidden="true" />
         <span>Accueil</span>
       </Link>
       <Link href="/salon" className={isSearch ? "bottom-nav-active" : ""}>
-        <Search size={18} />
+        <Search size={20} aria-hidden="true" />
         <span>Chercher</span>
       </Link>
-      <Link
-        href={lastTicketUrl}
-        className={`bottom-nav-cta-slot ${!inSalonMode ? "bottom-nav-featured" : ""} ${isTicket ? "bottom-nav-active" : ""}`}
-      >
-        <span className="bottom-nav-icon-wrap">
-          <Ticket size={19} />
-          {savedTicketUrl && <i className="bottom-nav-dot" aria-hidden="true" />}
-        </span>
-        <span>Mon ticket</span>
+      <Link href="/salon" className={isReserve ? "bottom-nav-active bottom-nav-featured" : "bottom-nav-featured"}>
+        <CalendarDays size={20} aria-hidden="true" />
+        <span>Réserver</span>
       </Link>
-      <Link
-        href="/inscrire"
-        className={`bottom-nav-cta-slot ${inSalonMode ? "bottom-nav-featured" : ""} ${isOffers ? "bottom-nav-active" : ""}`}
-      >
-        <span className="bottom-nav-icon-wrap">
-          <Crown size={18} />
-        </span>
-        <span>Espace Pro</span>
-      </Link>
-      <Link href="/profil" className={isProfile ? "bottom-nav-active" : ""}>
-        <User size={18} />
-        <span>Profil</span>
+      <Link href={lastTicketUrl} className={isTicket ? "bottom-nav-active" : ""}>
+        <Ticket size={20} aria-hidden="true" />
+        <span>Mon Ticket</span>
       </Link>
     </nav>
   );
 }
 
-export function Footer() {
+export function Footer({ hideMobileNav = false }: { hideMobileNav?: boolean }) {
   return (
     <>
       <footer className="site-footer">
         <div className="footer-inner footer-extended">
           <div className="footer-brand-col">
             <Brand />
-            <p>La beauté du rendez-vous bien organisé.</p>
+            <p>La beauté du créneau bien organisé.</p>
           </div>
           <nav className="footer-legal-links" aria-label="Informations légales">
             <Link href="/mentions-legales">Mentions légales</Link>
-            <Link href="/confidentialite">Politique de confidentialité</Link>
+            <Link href="/confidentialite">Confidentialité</Link>
             <Link href="/cgu">CGU</Link>
             <Link href="/cookies">Cookies</Link>
             <a href="mailto:contact@nalia.app">Contact</a>
@@ -185,13 +168,13 @@ export function Footer() {
         </div>
       </footer>
       <SubscriptionFloat />
-      <ClientBottomNav />
+      {!hideMobileNav && <ClientBottomNav />}
     </>
   );
 }
 
-export function PageFrame({ children, active }: { children: ReactNode; active?: string }) {
-  return <div className="page-frame"><Header active={active} />{children}<Footer /></div>;
+export function PageFrame({ children, active, hideMobileNav }: { children: ReactNode; active?: string; hideMobileNav?: boolean }) {
+  return <div className="page-frame"><Header active={active} />{children}<Footer hideMobileNav={hideMobileNav} /></div>;
 }
 export function PageHeading({ eyebrow, title, body }: { eyebrow: string; title: string; body?: string }) {
   return <div className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1>{body && <p>{body}</p>}</div>;

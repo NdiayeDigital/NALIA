@@ -1,9 +1,27 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link, useRoute } from "wouter";
+import { Link, useLocation, useRoute } from "wouter";
 import QRCode from "qrcode";
-import { ArrowLeft, Bell, CalendarDays, CalendarPlus, Check, Download, MapPin, QrCode, Search, Share2, Smartphone, TicketCheck, User, WifiOff } from "lucide-react";
+import {
+  ArrowLeft,
+  Bell,
+  CalendarDays,
+  CalendarPlus,
+  Check,
+  Download,
+  MapPin,
+  QrCode,
+  Share2,
+  Smartphone,
+  TicketCheck,
+  User,
+  WifiOff,
+  X,
+} from "lucide-react";
 import { Footer, Header } from "@/components/Site";
-import { formatDate, formatDuration, formatMoney, LAST_TICKET_KEY, useDemo } from "@/lib/demoStore";
+import { OfflineBanner, ScreenStatePanel, useNetworkStatus } from "@/components/ScreenState";
+import { getCandidateSlotsForDay, isSlotBlocked } from "@/lib/availability";
+import { formatDuration, formatMoney, LAST_TICKET_KEY, useDemo } from "@/lib/demoStore";
+import { formatDateFr, formatTimeFr, getDakarTodayIso, getUpcomingDakarDays } from "@/lib/locale";
 import { enableNotifications } from "@/lib/push";
 
 type StoredTicket = {
@@ -39,13 +57,30 @@ function readLastStoredTicket(reference?: string): StoredTicket | null {
 
 export default function TicketPage() {
   const [, params] = useRoute("/ticket/:id");
+  const [, navigate] = useLocation();
   const routeRef = params?.id ? decodeURIComponent(params.id) : "";
-  const token = new URLSearchParams(window.location.search).get("token") ?? "";
-  const { data } = useDemo();
+  const token = typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("token") ?? "";
+  const { data, isReady, storageError, setData, addNotification } = useDemo();
+  const isOnline = useNetworkStatus();
 
   const [stored, setStored] = useState<StoredTicket | null>(() => readLastStoredTicket(routeRef || undefined));
   const [qr, setQr] = useState(stored?.qrDataUrl ?? "");
+  const [qrError, setQrError] = useState(false);
+  const [qrRetryKey, setQrRetryKey] = useState(0);
   const [notice, setNotice] = useState("");
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("nalia-reminder-enabled") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const days = useMemo(() => getUpcomingDakarDays(7), []);
+  const [newDate, setNewDate] = useState(days[0].date);
+  const [newTime, setNewTime] = useState("");
+  const [moveError, setMoveError] = useState("");
 
   useEffect(() => {
     setStored(readLastStoredTicket(routeRef || undefined));
@@ -79,7 +114,8 @@ export default function TicketPage() {
       };
     }
     if (stored) {
-      const start = new Date(stored.startsAt);
+      const parsedStart = new Date(stored.startsAt);
+      const valid = !Number.isNaN(parsedStart.getTime());
       return {
         reference: stored.reference,
         token: token || stored.token || "",
@@ -90,8 +126,8 @@ export default function TicketPage() {
         duration: stored.duration,
         price: stored.price,
         stylist: stored.stylist || "Équipe du salon",
-        dateLabel: Number.isNaN(start.getTime()) ? new Date().toISOString().slice(0, 10) : start.toISOString().slice(0, 10),
-        timeLabel: Number.isNaN(start.getTime()) ? "09:00" : start.toISOString().slice(11, 16),
+        dateLabel: valid ? formatDateFr(stored.startsAt, { year: "numeric", month: "2-digit", day: "2-digit" }).split("/").reverse().join("-") : getDakarTodayIso(),
+        timeLabel: valid ? formatTimeFr(stored.startsAt) : "09:00",
         clientName: stored.clientName,
         clientPhone: stored.clientPhone,
         status: stored.status,
@@ -103,46 +139,99 @@ export default function TicketPage() {
 
   useEffect(() => {
     if (!display) return;
+    setQrError(false);
     const url = `${window.location.origin}/ticket/${encodeURIComponent(display.reference)}${display.token ? `?token=${encodeURIComponent(display.token)}` : ""}`;
-    QRCode.toDataURL(url, { width: 240, margin: 1, color: { dark: "#28231f", light: "#ffffff" } })
+    QRCode.toDataURL(url, { width: 260, margin: 1, color: { dark: "#28231f", light: "#ffffff" } })
       .then(dataUrl => {
         setQr(dataUrl);
         try {
-          localStorage.setItem(LAST_TICKET_KEY, JSON.stringify({
-            reference: display.reference,
-            token: display.token,
-            salonCode: display.salonCode,
-            salonName: display.salonName,
-            salonAddress: display.salonAddress,
-            serviceName: display.serviceName,
-            duration: display.duration,
-            price: display.price,
-            stylist: display.stylist,
-            startsAt: `${display.dateLabel}T${display.timeLabel}:00.000Z`,
-            endsAt: new Date(new Date(`${display.dateLabel}T${display.timeLabel}:00.000Z`).getTime() + display.duration * 60_000).toISOString(),
-            clientName: display.clientName,
-            clientPhone: display.clientPhone,
-            status: display.status,
-            qrDataUrl: dataUrl,
-            savedAt: new Date().toISOString(),
-          }));
+          const startsAtIso = `${display.dateLabel}T${display.timeLabel}:00.000Z`;
+          const endsAtIso = new Date(new Date(startsAtIso).getTime() + display.duration * 60_000).toISOString();
+          localStorage.setItem(
+            LAST_TICKET_KEY,
+            JSON.stringify({
+              reference: display.reference,
+              token: display.token,
+              salonCode: display.salonCode,
+              salonName: display.salonName,
+              salonAddress: display.salonAddress,
+              serviceName: display.serviceName,
+              duration: display.duration,
+              price: display.price,
+              stylist: display.stylist,
+              startsAt: startsAtIso,
+              endsAt: endsAtIso,
+              clientName: display.clientName,
+              clientPhone: display.clientPhone,
+              status: display.status,
+              qrDataUrl: dataUrl,
+              savedAt: new Date().toISOString(),
+            }),
+          );
         } catch {
           // ignore
         }
       })
-      .catch(() => setQr(stored?.qrDataUrl ?? ""));
-  }, [display, stored?.qrDataUrl]);
+      .catch(() => {
+        if (stored?.qrDataUrl) {
+          setQr(stored.qrDataUrl);
+        } else {
+          setQrError(true);
+        }
+      });
+  }, [display, qrRetryKey, stored?.qrDataUrl]);
+
+  if (!isReady) {
+    return (
+      <div className="page-frame">
+        <Header />
+        <main className="ticket-page nalia-mobile-main">
+          <ScreenStatePanel
+            kind="loading"
+            title="Chargement de votre ticket"
+            message="Nous récupérons votre dernier ticket enregistré."
+          />
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (storageError && !display) {
+    return (
+      <div className="page-frame">
+        <Header />
+        <main className="ticket-page nalia-mobile-main">
+          <ScreenStatePanel
+            kind="error"
+            title="Impossible de lire votre ticket"
+            message={storageError}
+            actionLabel="Recharger la page"
+            onAction={() => window.location.reload()}
+          />
+        </main>
+        <Footer />
+      </div>
+    );
+  }
 
   if (!display) {
     return (
       <div className="page-frame">
         <Header />
-        <main className="ticket-missing">
-          <div className="empty-mark"><QrCode size={26} /></div>
-          <span className="eyebrow">Mon ticket</span>
-          <h1>Aucun rendez-vous récent.</h1>
-          <p>Dès que vous réservez dans un salon, votre ticket QR s’enregistre ici pour rester accessible même hors connexion.</p>
-          <Link className="button button-primary" href="/salon"><Search size={16} /> Trouver un salon</Link>
+        <main className="ticket-missing nalia-mobile-main">
+          <OfflineBanner />
+          <ScreenStatePanel
+            kind={isOnline ? "empty" : "offline"}
+            title={isOnline ? "Aucun ticket pour le moment" : "Aucun ticket enregistré hors ligne"}
+            message={
+              isOnline
+                ? "Réservez un créneau dans un salon pour recevoir immédiatement votre ticket QR, même sans compte."
+                : "Reconnectez-vous pour trouver un salon et réserver votre premier créneau."
+            }
+            actionLabel="Trouver un salon"
+            onAction={() => navigate("/salon")}
+          />
         </main>
         <Footer />
       </div>
@@ -151,38 +240,247 @@ export default function TicketPage() {
 
   const share = async () => {
     const payload = {
-      title: `Rendez-vous chez ${display.salonName}`,
-      text: `Mon ticket ${display.reference} · ${formatDate(display.dateLabel)} à ${display.timeLabel}`,
+      title: `Ticket chez ${display.salonName}`,
+      text: `Mon ticket ${display.reference} · ${formatDateFr(display.dateLabel)} à ${display.timeLabel}`,
       url: window.location.href,
     };
     if (navigator.share) {
-      try { await navigator.share(payload); } catch { /* cancelled */ }
+      try {
+        await navigator.share(payload);
+      } catch {
+        // cancelled by user
+      }
     } else {
-      await navigator.clipboard?.writeText(window.location.href);
-      setNotice("Lien du ticket copié");
-      window.setTimeout(() => setNotice(""), 2200);
+      try {
+        await navigator.clipboard?.writeText(window.location.href);
+        setNotice("Lien du ticket copié");
+      } catch {
+        setNotice("Copiez le lien depuis la barre d’adresse.");
+      }
+      window.setTimeout(() => setNotice(""), 2400);
     }
   };
 
   const enableReminder = async () => {
     const result = await enableNotifications();
-    setNotice(result.reason === "denied" ? "Rappel activé dans l’application" : "Rappels activés sur cet appareil");
+    const active = result.reason !== "denied";
+    setReminderEnabled(active);
+    try {
+      localStorage.setItem("nalia-reminder-enabled", active ? "1" : "0");
+    } catch {
+      // ignore
+    }
+    if (bookingFromStore) {
+      setData(prev => ({
+        ...prev,
+        bookings: prev.bookings.map(b =>
+          b.id === bookingFromStore.id ? { ...b, reminderEnabled: active } : b,
+        ),
+      }));
+    }
+    setNotice(
+      result.reason === "denied"
+        ? "Activez les notifications dans les réglages du téléphone pour recevoir vos rappels."
+        : "Rappel activé sur cet appareil.",
+    );
+    window.setTimeout(() => setNotice(""), 3000);
+  };
+
+  const salonManagersForMove = data.managers.filter(
+    m => m.salonCode.toUpperCase() === display.salonCode.toUpperCase(),
+  );
+  const selectedMoveDay = days.find(d => d.date === newDate) ?? days[0];
+  const moveBookingsForDate = data.bookings.filter(
+    b => b.salonCode.toUpperCase() === display.salonCode.toUpperCase() && b.date === newDate && b.status !== "cancelled",
+  );
+  const moveCandidateSlots = getCandidateSlotsForDay(
+    salonManagersForMove,
+    display.stylist || "any",
+    selectedMoveDay.dayOfWeek,
+  );
+  const isMoveSlotBlocked = (slot: string) =>
+    isSlotBlocked({
+      slot,
+      duration: display.duration,
+      date: newDate,
+      selectedStylist: display.stylist || "any",
+      salonCode: display.salonCode,
+      salonManagers: salonManagersForMove,
+      bookingsForDate: moveBookingsForDate,
+      blockedRanges: data.blockedRanges,
+      excludeBookingId: display.reference,
+    });
+
+  const confirmMove = () => {
+    setMoveError("");
+    if (!newTime) {
+      setMoveError("Choisissez un nouveau créneau libre.");
+      return;
+    }
+    if (isMoveSlotBlocked(newTime)) {
+      setNewTime("");
+      setMoveError("Ce créneau vient d’être pris. Choisissez-en un autre.");
+      return;
+    }
+    setData(prev => ({
+      ...prev,
+      bookings: prev.bookings.map(b =>
+        b.id.toUpperCase() === display.reference.toUpperCase()
+          ? { ...b, date: newDate, time: newTime, status: "confirmed" }
+          : b,
+      ),
+    }));
+    const startsAtIso = `${newDate}T${newTime}:00.000Z`;
+    const endsAtIso = new Date(new Date(startsAtIso).getTime() + display.duration * 60_000).toISOString();
+    try {
+      localStorage.setItem(
+        LAST_TICKET_KEY,
+        JSON.stringify({
+          ...(stored ?? {}),
+          reference: display.reference,
+          token: display.token,
+          salonCode: display.salonCode,
+          salonName: display.salonName,
+          salonAddress: display.salonAddress,
+          serviceName: display.serviceName,
+          duration: display.duration,
+          price: display.price,
+          stylist: display.stylist,
+          startsAt: startsAtIso,
+          endsAt: endsAtIso,
+          clientName: display.clientName,
+          clientPhone: display.clientPhone,
+          status: "confirmed",
+          savedAt: new Date().toISOString(),
+        }),
+      );
+      setStored(readLastStoredTicket(routeRef || undefined));
+    } catch {
+      // ignore
+    }
+    addNotification({
+      title: "Ticket déplacé",
+      body: `${display.clientName} a déplacé son RDV (${display.reference}) au ${formatDateFr(newDate)} à ${newTime}.`,
+      audience: "salon",
+      salonCode: display.salonCode,
+      kind: "booking_reminder",
+      targetUrl: "/gestion",
+    });
+    setMoveOpen(false);
+    setNewTime("");
+    setNotice(`RDV déplacé au ${formatDateFr(newDate)} à ${newTime}.`);
+    window.setTimeout(() => setNotice(""), 3000);
+  };
+
+  const confirmCancel = () => {
+    setData(prev => ({
+      ...prev,
+      bookings: prev.bookings.map(b =>
+        b.id.toUpperCase() === display.reference.toUpperCase() ? { ...b, status: "cancelled" } : b,
+      ),
+    }));
+    try {
+      localStorage.setItem(
+        LAST_TICKET_KEY,
+        JSON.stringify({
+          ...(stored ?? {}),
+          reference: display.reference,
+          salonCode: display.salonCode,
+          salonName: display.salonName,
+          serviceName: display.serviceName,
+          startsAt: `${display.dateLabel}T${display.timeLabel}:00.000Z`,
+          endsAt: `${display.dateLabel}T${display.timeLabel}:00.000Z`,
+          status: "cancelled",
+          savedAt: new Date().toISOString(),
+        }),
+      );
+      setStored(readLastStoredTicket(routeRef || undefined));
+    } catch {
+      // ignore
+    }
+    addNotification({
+      title: "Ticket annulé",
+      body: `${display.clientName} a annulé le RDV ${display.reference} du ${formatDateFr(display.dateLabel)} à ${display.timeLabel}.`,
+      audience: "salon",
+      salonCode: display.salonCode,
+      kind: "system",
+      targetUrl: "/gestion",
+    });
+    setCancelOpen(false);
+    setNotice("Votre rendez-vous a été annulé. Le créneau est de nouveau libre.");
+    window.setTimeout(() => setNotice(""), 3500);
+  };
+
+  const downloadCalendar = () => {
+    const dtStartRaw = `${display.dateLabel.replace(/-/g, "")}T${display.timeLabel.replace(":", "")}00`;
+    const startObj = new Date(`${display.dateLabel}T${display.timeLabel}:00Z`);
+    const endObj = Number.isNaN(startObj.getTime())
+      ? null
+      : new Date(startObj.getTime() + display.duration * 60_000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const dtEndRaw = endObj
+      ? `${endObj.getUTCFullYear()}${pad(endObj.getUTCMonth() + 1)}${pad(endObj.getUTCDate())}T${pad(endObj.getUTCHours())}${pad(endObj.getUTCMinutes())}00`
+      : dtStartRaw;
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//NALIA//Ticket//FR",
+      "BEGIN:VEVENT",
+      `UID:${display.reference}@nalia.app`,
+      `DTSTART:${dtStartRaw}Z`,
+      `DTEND:${dtEndRaw}Z`,
+      `SUMMARY:${display.serviceName} — ${display.salonName}`,
+      `LOCATION:${display.salonAddress || display.salonName}`,
+      `DESCRIPTION:Ticket ${display.reference} · Gérante : ${display.stylist} · ${formatMoney(display.price)}`,
+      "BEGIN:VALARM",
+      "TRIGGER:-PT2H",
+      "ACTION:DISPLAY",
+      `DESCRIPTION:Rappel dans 2 heures — ${display.salonName}`,
+      "END:VALARM",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `nalia-ticket-${display.reference}.ics`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setNotice("Rappel ajouté au calendrier (2 h avant).");
     window.setTimeout(() => setNotice(""), 2600);
   };
 
+  const statusLabel =
+    display.status === "confirmed"
+      ? "Confirmé"
+      : display.status === "checked_in"
+        ? "Présente"
+        : "Annulé";
+
   return (
-    <div className="page-frame">
+    <div className="page-frame nalia-has-sticky-cta">
       <Header />
-      <main className="ticket-page">
-        <Link href={`/salon/${display.salonCode}`} className="back-link"><ArrowLeft size={15} /> Retour au salon</Link>
+      <main className="ticket-page nalia-mobile-main">
+        <OfflineBanner message="Vous êtes hors ligne. Ce ticket reste valide et prêt à être scanné au salon." />
+        <Link href={`/salon/${display.salonCode}`} className="back-link nalia-touch-link">
+          <ArrowLeft size={16} aria-hidden="true" /> Retour au salon
+        </Link>
+
         <div className="ticket-confirmation">
-          <span className="confirmed-icon"><Check size={19} /></span>
+          <span className="confirmed-icon" aria-hidden="true">
+            <Check size={20} />
+          </span>
           <div>
-            <span className="eyebrow">C&apos;est réservé</span>
-            <h1>Votre rendez-vous est confirmé.</h1>
-            <p>Gardez ce ticket à portée de main pour votre arrivée.</p>
-            {display.offlineOnly && (
-              <p className="ticket-offline-note"><WifiOff size={14} /> Version hors connexion enregistrée sur cet appareil.</p>
+            <span className="eyebrow">Ticket confirmé</span>
+            <h1>Votre créneau est réservé.</h1>
+            <p>Montrez ce ticket à la gérante dès votre arrivée au salon.</p>
+            {(display.offlineOnly || !isOnline) && (
+              <p className="ticket-offline-note">
+                <WifiOff size={15} aria-hidden="true" /> Ticket enregistré sur votre téléphone (accessible hors ligne).
+              </p>
             )}
           </div>
         </div>
@@ -190,92 +488,231 @@ export default function TicketPage() {
         <div className="full-ticket">
           <div className="full-ticket-main">
             <div className="ticket-brand-row">
-              <span className="small-brand"><img src="/brand/nalia-app-icon.png" alt="" className="small-brand-icon" /> NALIA</span>
-              <span className="confirmed-pill"><i /> {display.status === "confirmed" ? "Confirmé" : display.status === "checked_in" ? "Présent·e" : "Annulé"}</span>
+              <span className="small-brand">
+                <img src="/brand/nalia-app-icon.png" alt="" className="small-brand-icon" /> NALIA
+              </span>
+              <span className="nalia-status-text">{statusLabel}</span>
             </div>
             <div className="ticket-shop">
-              <span className="eyebrow">VOTRE SALON</span>
+              <span className="eyebrow">Votre salon</span>
               <h2>{display.salonName}</h2>
-              <p><MapPin size={14} /> {display.salonAddress}</p>
+              <p>
+                <MapPin size={15} aria-hidden="true" /> {display.salonAddress}
+              </p>
             </div>
-            <div className="full-ticket-separator"><span /><span /><span /></div>
+            <div className="full-ticket-separator" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </div>
             <div className="ticket-data-grid">
-              <div><small>PRESTATION</small><b>{display.serviceName}</b><span>{formatDuration(display.duration)}</span></div>
-              <div><small>DATE & HEURE</small><b>{formatDate(display.dateLabel)}</b><span><CalendarDays size={13} />{display.timeLabel}</span></div>
-              <div><small>COIFFEUR / GÉRANT</small><b>{display.stylist}</b><span><User size={12} /> {display.clientName}</span></div>
-              <div><small>À RÉGLER AU SALON</small><b>{formatMoney(display.price)}</b><span>Aucun paiement en ligne</span></div>
+              <div>
+                <small>Prestation</small>
+                <b>{display.serviceName}</b>
+                <span className="nalia-tabular">{formatDuration(display.duration)}</span>
+              </div>
+              <div>
+                <small>Créneau (Africa/Dakar)</small>
+                <b>{formatDateFr(display.dateLabel)}</b>
+                <span className="nalia-tabular">
+                  <CalendarDays size={14} aria-hidden="true" /> {display.timeLabel}
+                </span>
+              </div>
+              <div>
+                <small>Gérante</small>
+                <b>{display.stylist}</b>
+                <span>
+                  <User size={14} aria-hidden="true" /> {display.clientName}
+                </span>
+              </div>
+              <div>
+                <small>À régler au salon</small>
+                <b className="nalia-tabular">{formatMoney(display.price)}</b>
+                <span>Aucun paiement en ligne</span>
+              </div>
             </div>
-            <div className="ticket-id-row"><span>RÉFÉRENCE</span><strong>{display.reference}</strong></div>
+            <div className="ticket-id-row">
+              <span>Référence du ticket</span>
+              <strong className="nalia-tabular">{display.reference}</strong>
+            </div>
           </div>
+
           <div className="full-ticket-qr">
-            <div className="qr-heading"><QrCode size={15} /> Votre ticket QR</div>
-            {qr ? <img src={qr} alt={`QR code du ticket ${display.reference}`} /> : <div className="qr-loading">Génération du QR…</div>}
-            <p>Présentez ce code à votre arrivée.</p>
-            <span className="qr-id">{display.reference}</span>
-            <span className="ticket-tear-label">À SCANNER AU SALON</span>
+            <div className="qr-heading">
+              <QrCode size={16} aria-hidden="true" /> QR du ticket
+            </div>
+            {qrError ? (
+              <div className="nalia-qr-error">
+                <p>Impossible d’afficher le QR. Montrez simplement la référence {display.reference}.</p>
+                <button
+                  type="button"
+                  className="button button-secondary nalia-touch-btn"
+                  onClick={() => setQrRetryKey(k => k + 1)}
+                >
+                  Réessayer
+                </button>
+              </div>
+            ) : qr ? (
+              <img src={qr} alt={`QR code du ticket ${display.reference}`} />
+            ) : (
+              <div className="qr-loading">Préparation du QR…</div>
+            )}
+            <p>À présenter à votre arrivée.</p>
+            <span className="qr-id nalia-tabular">{display.reference}</span>
           </div>
+        </div>
+
+        <div className="nalia-reminder-status" role="status">
+          <Bell size={16} aria-hidden="true" />
+          <span>
+            État du rappel : <b>{(bookingFromStore?.reminderEnabled ?? reminderEnabled) ? "Activé (2 h avant)" : "Inactif"}</b>
+          </span>
         </div>
 
         <div className="ticket-actions">
-          <button className="button button-primary" onClick={() => window.print()}><Download size={16} /> Enregistrer</button>
           <button
-            className="button button-secondary"
-            onClick={() => {
-              const dtStartRaw = `${display.dateLabel.replace(/-/g, "")}T${display.timeLabel.replace(":", "")}00`;
-              const startObj = new Date(`${display.dateLabel}T${display.timeLabel}:00`);
-              const endObj = Number.isNaN(startObj.getTime())
-                ? null
-                : new Date(startObj.getTime() + display.duration * 60_000);
-              const pad = (n: number) => String(n).padStart(2, "0");
-              const dtEndRaw = endObj
-                ? `${endObj.getFullYear()}${pad(endObj.getMonth() + 1)}${pad(endObj.getDate())}T${pad(endObj.getHours())}${pad(endObj.getMinutes())}00`
-                : dtStartRaw;
-              const ics = [
-                "BEGIN:VCALENDAR",
-                "VERSION:2.0",
-                "PRODID:-//NALIA//Booking Ticket//FR",
-                "BEGIN:VEVENT",
-                `UID:${display.reference}@nalia.app`,
-                `DTSTART:${dtStartRaw}`,
-                `DTEND:${dtEndRaw}`,
-                `SUMMARY:RDV ${display.serviceName} — ${display.salonName}`,
-                `LOCATION:${display.salonAddress || display.salonName}`,
-                `DESCRIPTION:Ticket NALIA ${display.reference} · ${display.stylist} · ${formatMoney(display.price)}`,
-                "BEGIN:VALARM",
-                "TRIGGER:-PT2H",
-                "ACTION:DISPLAY",
-                `DESCRIPTION:Rappel RDV ${display.salonName} dans 2 heures`,
-                "END:VALARM",
-                "END:VEVENT",
-                "END:VCALENDAR",
-              ].join("\r\n");
-              const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
-              const url = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = url;
-              link.download = `nalia-rdv-${display.reference}.ics`;
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
-              URL.revokeObjectURL(url);
-              setNotice("Rappel calendrier (2 h avant) téléchargé !");
-              window.setTimeout(() => setNotice(""), 2600);
-            }}
+            type="button"
+            className="button button-primary nalia-touch-btn nalia-desktop-confirm"
+            onClick={() => window.print()}
           >
-            <CalendarPlus size={16} /> Calendrier (-2 h)
+            <Download size={17} aria-hidden="true" /> Enregistrer le ticket
           </button>
-          <button className="button button-secondary" onClick={share}><Share2 size={16} /> Partager</button>
-          <button className="button button-secondary" onClick={enableReminder}><Bell size={16} /> Notifications</button>
-          <Link className="button button-quiet" href="/">Accueil</Link>
+          {display.status === "confirmed" && (
+            <>
+              <button
+                type="button"
+                className="button button-secondary nalia-touch-btn"
+                onClick={() => {
+                  setNewDate(display.dateLabel >= days[0].date ? display.dateLabel : days[0].date);
+                  setNewTime("");
+                  setMoveError("");
+                  setMoveOpen(true);
+                }}
+              >
+                <CalendarDays size={17} aria-hidden="true" /> Déplacer
+              </button>
+              <button
+                type="button"
+                className="button button-secondary nalia-touch-btn nalia-danger-btn"
+                onClick={() => setCancelOpen(true)}
+              >
+                <X size={17} aria-hidden="true" /> Annuler
+              </button>
+            </>
+          )}
+          <button type="button" className="button button-secondary nalia-touch-btn" onClick={downloadCalendar}>
+            <CalendarPlus size={17} aria-hidden="true" /> Calendrier
+          </button>
+          <button type="button" className="button button-secondary nalia-touch-btn" onClick={share}>
+            <Share2 size={17} aria-hidden="true" /> Partager
+          </button>
+          <button type="button" className="button button-secondary nalia-touch-btn" onClick={enableReminder}>
+            <Bell size={17} aria-hidden="true" /> {(bookingFromStore?.reminderEnabled ?? reminderEnabled) ? "Rappel actif" : "Activer le rappel"}
+          </button>
         </div>
 
         <div className="ticket-pwa-hint">
-          <Smartphone size={15} />
-          <span><b>Astuce :</b> votre dernier ticket reste accessible en 1 tap depuis l&apos;onglet <b>Mon ticket</b> en bas de l&apos;écran.</span>
+          <Smartphone size={16} aria-hidden="true" />
+          <span>
+            Retrouvez ce ticket à tout moment depuis <b>Mon ticket</b>, même sans connexion.
+          </span>
         </div>
-        {notice && <div className="copy-notice"><TicketCheck size={15} />{notice}</div>}
+        {notice && (
+          <div className="copy-notice" role="status">
+            <TicketCheck size={16} aria-hidden="true" /> {notice}
+          </div>
+        )}
       </main>
-      <Footer />
+
+      <div className="nalia-sticky-cta-bar" role="region" aria-label="Action principale du ticket">
+        <div className="nalia-sticky-cta-summary">
+          <b className="nalia-tabular">{display.reference}</b>
+          <span className="nalia-tabular">{display.timeLabel} · {formatMoney(display.price)}</span>
+        </div>
+        <button
+          type="button"
+          className="button button-primary nalia-sticky-cta-btn"
+          onClick={() => window.print()}
+        >
+          <Download size={18} aria-hidden="true" />
+          <span>Enregistrer le ticket</span>
+        </button>
+      </div>
+
+      <Footer hideMobileNav />
+
+      {moveOpen && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setMoveOpen(false)}>
+          <section className="scan-modal" role="dialog" aria-modal="true" aria-labelledby="move-ticket-title" onClick={e => e.stopPropagation()}>
+            <div className="scan-modal-head">
+              <span className="eyebrow">Déplacer mon ticket</span>
+              <button type="button" onClick={() => setMoveOpen(false)} aria-label="Fermer"><X size={19} /></button>
+            </div>
+            <h3 id="move-ticket-title">Choisissez un nouveau créneau</h3>
+            <div className="date-strip" style={{ marginTop: 12 }}>
+              {days.slice(0, 5).map(day => (
+                <button
+                  type="button"
+                  key={day.date}
+                  className={newDate === day.date ? "date-active" : ""}
+                  onClick={() => { setNewDate(day.date); setNewTime(""); setMoveError(""); }}
+                >
+                  <small>{day.isToday ? "Auj." : day.isTomorrow ? "Dem." : day.weekday}</small>
+                  <b className="nalia-tabular">{day.number}</b>
+                  <small>{day.month}</small>
+                </button>
+              ))}
+            </div>
+            {moveCandidateSlots.length === 0 ? (
+              <p className="select-prompt" style={{ marginTop: 12 }}>Aucun créneau ouvert ce jour. Choisissez une autre date.</p>
+            ) : (
+              <div className="time-grid" style={{ marginTop: 12 }}>
+                {moveCandidateSlots.map(slot => {
+                  const blocked = isMoveSlotBlocked(slot);
+                  return (
+                    <button
+                      type="button"
+                      key={slot}
+                      disabled={blocked}
+                      className={`nalia-tabular ${newTime === slot ? "time-active" : ""}`}
+                      onClick={() => { setNewTime(slot); setMoveError(""); }}
+                    >
+                      {slot}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {moveError && <p className="nalia-error-box" role="alert" style={{ marginTop: 12 }}>{moveError}</p>}
+            <button type="button" className="button button-primary button-wide nalia-touch-btn" style={{ marginTop: 14 }} onClick={confirmMove}>
+              Confirmer le nouveau créneau
+            </button>
+          </section>
+        </div>
+      )}
+
+      {cancelOpen && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setCancelOpen(false)}>
+          <section className="scan-modal" role="dialog" aria-modal="true" aria-labelledby="cancel-ticket-title" onClick={e => e.stopPropagation()}>
+            <div className="scan-modal-head">
+              <span className="eyebrow">Annuler ce ticket</span>
+              <button type="button" onClick={() => setCancelOpen(false)} aria-label="Fermer"><X size={19} /></button>
+            </div>
+            <h3 id="cancel-ticket-title">Annuler votre rendez-vous ?</h3>
+            <p className="small-muted">
+              Le créneau du {formatDateFr(display.dateLabel)} à {display.timeLabel} chez {display.salonName} sera immédiatement libéré.
+            </p>
+            <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
+              <button type="button" className="button button-secondary nalia-touch-btn" style={{ flex: 1 }} onClick={() => setCancelOpen(false)}>
+                Garder mon ticket
+              </button>
+              <button type="button" className="button nalia-danger-solid-btn nalia-touch-btn" style={{ flex: 1 }} onClick={confirmCancel}>
+                Confirmer l’annulation
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

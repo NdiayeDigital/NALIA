@@ -106,7 +106,7 @@ export default function LegalPage() {
                 </p>
                 <ul>
                   <li><strong>Utilisateurs & clients :</strong> nom, numéro de téléphone et/ou adresse e-mail vérifiés par OTP, historique des réservations et tickets QR.</li>
-                  <li><strong>Salons & gérants :</strong> nom de l’établissement, adresse, ville, téléphone, prestations, photos de portfolio, créneaux horaires et e-mails/téléphones des membres de l’équipe.</li>
+                  <li><strong>Salons & gérantes :</strong> nom de l’établissement, adresse, ville, téléphone, prestations, photos de portfolio, créneaux horaires et e-mails/téléphones des membres de l’équipe.</li>
                 </ul>
               </section>
               <section>
@@ -150,20 +150,19 @@ export default function LegalPage() {
                 </p>
               </section>
               <section>
-                <h2>2. Inscription obligatoire par OTP</h2>
+                <h2>2. Réservation cliente & espace gérante</h2>
                 <p>
-                  L’accès à la réservation, à l’inscription d’un salon et à la gestion de compte requiert
-                  une vérification préalable par code OTP envoyé par e-mail ou numéro de téléphone. Chaque
-                  utilisateur est responsable de la confidentialité de ses codes et de l’exactitude de
-                  ses coordonnées.
+                  La réservation d’un créneau et la génération d’un ticket QR par les clientes sont possibles
+                  sans création de compte. L’inscription d’un salon et l’accès à l’espace gérante
+                  requièrent une vérification préalable par code OTP envoyé par e-mail ou téléphone.
                 </p>
               </section>
               <section>
-                <h2>3. Offres & tarifs professionnels</h2>
+                <h2>3. Formules professionnelles</h2>
                 <ul>
-                  <li><strong>Gratuit (0 FCFA/mois) :</strong> jusqu’à 10 nouveaux clients/mois et 2 gérants.</li>
-                  <li><strong>Mensuel (4 900 FCFA/mois) :</strong> jusqu’à 100 nouveaux clients/mois et 5 gérants.</li>
-                  <li><strong>Annuel (39 900 FCFA/an) :</strong> clients illimités et jusqu’à 10 gérants avec créneaux individuels.</li>
+                  <li><strong>Gratuit (0 FCFA/mois) :</strong> jusqu’à 10 nouveaux clients/mois et 2 gérantes.</li>
+                  <li><strong>Mensuel (4 900 FCFA/mois) :</strong> jusqu’à 100 nouveaux clients/mois et 5 gérantes.</li>
+                  <li><strong>Annuel (39 900 FCFA/an) :</strong> clients illimités et jusqu’à 10 gérantes avec créneaux individuels.</li>
                 </ul>
                 <p>
                   La publication publique d’un salon sur la plateforme est soumise à validation par l’équipe

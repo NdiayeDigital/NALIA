@@ -164,8 +164,8 @@ export default function TeamPublic() {
           </div>
           <div className="public-roles-cta">
             <p>
-              Vous gérez un salon ? Configurez votre équipe dès l’inscription en mode gratuit
-              (jusqu’à 2 gérants, 5 sur le pack Mensuel et 10 sur l’Annuel).
+              Vous êtes gérante d’un salon ? Configurez votre équipe dès l’inscription en mode gratuit
+              (jusqu’à 2 gérantes, 5 sur le pack Mensuel et 10 sur l’Annuel).
             </p>
             <div className="public-hero-actions">
               <Link href="/inscrire" className="button button-primary">

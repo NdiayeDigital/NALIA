@@ -6,17 +6,17 @@ import { useAuthSession } from "@/contexts/AuthContext";
 import { hashPin } from "@/lib/pinSecurity";
 import { DEFAULT_SLOTS, formatClientLimit, formatMoney, makeId, PLAN_DETAILS, useDemo, type SalonPlan } from "@/lib/demoStore";
 
-const plans: SalonPlan[] = ["free", "monthly", "annual"];
+const plans: SalonPlan[] = ["monthly", "annual"];
 
 export default function Register() {
   const { setData, addNotification } = useDemo();
   const { isAuthenticated, user } = useAuthSession();
   const [, navigate] = useLocation();
   const [selectedPlan, setSelectedPlan] = useState<SalonPlan | null>(() => {
-    if (typeof window === "undefined") return "free";
+    if (typeof window === "undefined") return "monthly";
     const q = new URLSearchParams(window.location.search).get("plan");
-    if (q === "monthly" || q === "annual" || q === "free") return q;
-    return "free";
+    if (q === "monthly" || q === "annual") return q;
+    return "monthly";
   });
   const [name, setName] = useState("");
   const [ownerName, setOwnerName] = useState(user?.name ?? "");
@@ -89,10 +89,22 @@ export default function Register() {
       availableSlots: DEFAULT_SLOTS.slice(0, 6),
     };
 
+    const payment = {
+      id: `pay-${makeId().toLowerCase()}`,
+      salonCode,
+      salonName: cleanName,
+      plan: selectedPlan,
+      amountXof: PLAN_DETAILS[selectedPlan].price,
+      status: "pending" as const,
+      method: "Wave" as const,
+      paidAt: new Date().toISOString(),
+    };
+
     setData(prev => ({
       ...prev,
       salons: [salon, ...prev.salons],
       managers: [...prev.managers, principalManager],
+      payments: [payment, ...prev.payments],
       activeSalonCode: salonCode,
       activeManagerId: managerId,
     }));
@@ -138,12 +150,12 @@ export default function Register() {
                     {planId === "free"
                       ? "Pour lancer votre présence en ligne."
                       : planId === "monthly"
-                        ? "5 gérants avec leurs propres créneaux."
-                        : "Clients illimités et 10 gérants inclus toute l’année."}
+                        ? "5 gérantes avec leurs propres créneaux."
+                        : "Clients illimités et 10 gérantes incluses toute l’année."}
                   </p>
                   <ul className="pricing-benefits">
                     <li><Check size={15} /><span><b>{formatClientLimit(planId)}</b></span></li>
-                    <li><Check size={15} /><span><b>{plan.managerLimit} gérants</b> avec créneaux individuels</span></li>
+                    <li><Check size={15} /><span><b>{plan.managerLimit} gérantes</b> avec créneaux individuels</span></li>
                     <li className={plan.featured ? "benefit-highlight" : "benefit-muted"}>
                       <Check size={15} /><span>{plan.featured ? "Mise en avant sur la page d’accueil" : "Affichage standard"}</span>
                     </li>
@@ -177,7 +189,7 @@ export default function Register() {
               <p>Dès la validation OTP et l’envoi du formulaire, vous accédez immédiatement à votre espace salon pour configurer vos offres, votre galerie et votre QR code.</p>
               <div className="aside-benefits">
                 <div><span><Scissors size={17} /></span><div><b>Votre vitrine en ligne</b><small>QR code imprimable en PDF ou PNG.</small></div></div>
-                <div><span><Clock3 size={17} /></span><div><b>Créneaux par gérant</b><small>Chaque coiffeur gère ses disponibilités.</small></div></div>
+                <div><span><Clock3 size={17} /></span><div><b>Créneaux par gérante</b><small>Chaque gérante gère ses disponibilités.</small></div></div>
                 <div><span><ShieldCheck size={17} /></span><div><b>Sécurité OTP obligatoire</b><small>Chaque compte est vérifié par code unique.</small></div></div>
               </div>
             </div>
@@ -189,7 +201,7 @@ export default function Register() {
               <span className="eyebrow">Inscription du salon</span>
               <h2>Inscrire mon salon</h2>
               <p className="panel-subtitle">
-                <b>{formatMoney(PLAN_DETAILS[selectedPlan].price)}{PLAN_DETAILS[selectedPlan].period}</b> · {formatClientLimit(selectedPlan)} · {PLAN_DETAILS[selectedPlan].managerLimit} gérants
+                <b>{formatMoney(PLAN_DETAILS[selectedPlan].price)}{PLAN_DETAILS[selectedPlan].period}</b> · {formatClientLimit(selectedPlan)} · {PLAN_DETAILS[selectedPlan].managerLimit} gérantes
               </p>
 
               {!isAuthenticated ? (
@@ -206,7 +218,7 @@ export default function Register() {
               ) : (
                 <form className="stacked-form" onSubmit={submit}>
                   <label>Nom du salon<input required minLength={2} placeholder="Nom de votre salon" value={name} onChange={e => setName(e.target.value)} /></label>
-                  <label>Votre prénom & nom (gérant principal)<input required minLength={2} placeholder="Prénom et nom" value={ownerName} onChange={e => setOwnerName(e.target.value)} /></label>
+                  <label>Votre prénom & nom (gérante principale)<input required minLength={2} placeholder="Prénom et nom" value={ownerName} onChange={e => setOwnerName(e.target.value)} /></label>
                   <div className="form-row">
                     <label>Ville<input required placeholder="Votre ville" value={city} onChange={e => setCity(e.target.value)} /></label>
                     <label>Téléphone<input required type="tel" placeholder="+221 77 000 00 00" value={phone} onChange={e => setPhone(e.target.value)} /></label>
@@ -227,7 +239,7 @@ export default function Register() {
                   </label>
                   {pinError && <span className="form-message" role="alert">{pinError}</span>}
                   <label className="check-label"><input type="checkbox" required /><span>J’accepte les <Link href="/cgu">CGU</Link> et je confirme être autorisé·e à inscrire ce salon.</span></label>
-                  <button className="button button-primary button-wide" type="submit">Créer mon espace salon <ArrowRight size={16} /></button>
+                  <button className="button button-primary button-wide" type="submit">Ouvrir mon espace <ArrowRight size={16} /></button>
                 </form>
               )}
             </div>

@@ -3,12 +3,15 @@ import { Link, useLocation } from "wouter";
 import {
   ArrowRight,
   BadgeCheck,
+  Ban,
   CalendarDays,
   Check,
   CheckCircle2,
   Clock3,
   Crown,
   ExternalLink,
+  Eye,
+  EyeOff,
   Home as HomeIcon,
   Image as ImageIcon,
   KeyRound,
@@ -16,6 +19,8 @@ import {
   Lock,
   LogOut,
   Menu,
+  MessageCircle,
+  Pencil,
   Plus,
   QrCode,
   ScanLine,
@@ -30,12 +35,15 @@ import {
   X,
 } from "lucide-react";
 import { RequireAuth } from "@/components/RequireAuth";
+import { OfflineBanner, ScreenStatePanel } from "@/components/ScreenState";
 import NotificationsBell from "@/components/NotificationsBell";
 import QrScannerModal from "@/components/QrScannerModal";
 import SalonQrShareModal from "@/components/SalonQrShareModal";
 import SubscriptionFloat from "@/components/SubscriptionFloat";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { hashPin, verifyPin } from "@/lib/pinSecurity";
+import { formatDateFr, getDakarTodayIso, hhmmToMinutes } from "@/lib/locale";
+import { findFirstFreeManager, isSlotBlocked } from "@/lib/availability";
 import {
   DEFAULT_SLOTS,
   formatClientLimit,
@@ -47,53 +55,48 @@ import {
   PLAN_DETAILS,
   useDemo,
   WEEKDAY_LABELS,
+  type BlockedRange,
   type Booking,
   type DemoData,
   type Manager,
   type ManagerRole,
   type Salon,
   type SalonPlan,
+  type Service,
   type ServiceCategory,
 } from "@/lib/demoStore";
 
-type Tab = "overview" | "appointments" | "schedule" | "checkin" | "clients" | "services" | "gallery" | "team";
+type Tab = "overview" | "planning" | "services" | "clients" | "team" | "checkin";
 
 type TabMeta = { id: Tab; label: string; shortLabel: string; icon: typeof HomeIcon };
 
 const ALL_TABS: Record<Tab, TabMeta> = {
-  overview: { id: "overview", label: "Vue d’ensemble", shortLabel: "Accueil", icon: HomeIcon },
-  appointments: { id: "appointments", label: "Réservations", shortLabel: "RDV", icon: CalendarDays },
-  schedule: { id: "schedule", label: "Mon planning", shortLabel: "Horaires", icon: Clock3 },
-  checkin: { id: "checkin", label: "Accueil & scan", shortLabel: "Accueil", icon: ScanLine },
-  clients: { id: "clients", label: "Clientèle", shortLabel: "Clients", icon: Users },
-  services: { id: "services", label: "Prestations", shortLabel: "Offres", icon: Scissors },
-  gallery: { id: "gallery", label: "Galerie beauté", shortLabel: "Galerie", icon: ImageIcon },
-  team: { id: "team", label: "Équipe & PIN", shortLabel: "Équipe", icon: ShieldCheck },
+  overview: { id: "overview", label: "Accueil", shortLabel: "Accueil", icon: HomeIcon },
+  planning: { id: "planning", label: "Planning", shortLabel: "Planning", icon: CalendarDays },
+  services: { id: "services", label: "Offres", shortLabel: "Offres", icon: Scissors },
+  clients: { id: "clients", label: "Clients", shortLabel: "Clients", icon: Users },
+  team: { id: "team", label: "Équipe", shortLabel: "Équipe", icon: ShieldCheck },
+  checkin: { id: "checkin", label: "Accueil & scan", shortLabel: "Scan", icon: ScanLine },
 };
 
-// Strict role-based interfaces: full access ONLY for Principale
+// Strict role-based interfaces: Principale has the 5 exact tabs Accueil · Planning · Offres · Clients · Équipe
 const ROLE_TABS: Record<ManagerRole, Tab[]> = {
-  Principale: ["overview", "appointments", "clients", "services", "gallery", "team"],
-  Planning: ["appointments", "schedule"],
+  Principale: ["overview", "planning", "services", "clients", "team"],
+  Planning: ["planning"],
   Accueil: ["checkin"],
   "Clientèle": ["clients"],
-  Catalogue: ["services", "gallery"],
+  Catalogue: ["services"],
 };
 
 const ROLE_DESCRIPTIONS: Record<ManagerRole, string> = {
-  Principale: "Accès complet au salon, aux finances, à l’équipe et aux codes PIN.",
-  Planning: "Votre planning personnel, vos jours et vos créneaux disponibles.",
-  Accueil: "Arrivées du jour, scan des tickets QR et pointage des clientes.",
-  "Clientèle": "Carnet clients, coordonnées et historique des visites.",
-  Catalogue: "Gestion des prestations, de la galerie coiffure/maquillage et des durées.",
+  Principale: "Votre journée, votre planning, vos offres, vos clientes et votre équipe.",
+  Planning: "Vos créneaux personnels, vos plages bloquées et vos RDV du jour.",
+  Accueil: "Arrivées du jour, scan des tickets et pointage des clientes.",
+  "Clientèle": "Carnet clients, visites, dernière prestation et total dépensé.",
+  Catalogue: "Offres coiffure, maquillage et portfolio photo avec durées.",
 };
 
-const today = () => new Date().toISOString().slice(0, 10);
-const daysAgoIso = (days: number) => {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - days);
-  return d.toISOString().slice(0, 10);
-};
+const today = () => getDakarTodayIso();
 const MAX_GALLERY_PHOTOS = 18;
 const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
@@ -109,7 +112,7 @@ export default function Dashboard() {
 }
 
 function DashboardInner() {
-  const { data, setData, addNotification } = useDemo();
+  const { data, isReady, storageError, setData, addNotification } = useDemo();
   const { user, logout } = useAuthSession();
   const [, navigate] = useLocation();
 
@@ -148,11 +151,40 @@ function DashboardInner() {
 
   const [tab, setTab] = useState<Tab>(() => {
     if (typeof window !== "undefined") {
-      const requested = new URLSearchParams(window.location.search).get("tab") as Tab | null;
-      if (requested && allowedTabIds.includes(requested)) return requested;
+      const requested = new URLSearchParams(window.location.search).get("tab");
+      if (requested === "appointments" || requested === "schedule") {
+        if (allowedTabIds.includes("planning")) return "planning";
+      }
+      if (requested === "gallery") {
+        if (allowedTabIds.includes("services")) return "services";
+      }
+      if (requested && allowedTabIds.includes(requested as Tab)) return requested as Tab;
     }
     return allowedTabIds[0] ?? "overview";
   });
+  const [offersSubTab, setOffersSubTab] = useState<"coiffure" | "maquillage" | "portfolio">(() => {
+    if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "gallery") {
+      return "portfolio";
+    }
+    return "coiffure";
+  });
+  const [planningDate, setPlanningDate] = useState<string>(() => today());
+  const [planningManagerFilter, setPlanningManagerFilter] = useState<string>("all");
+  const [addBookingOpen, setAddBookingOpen] = useState(false);
+  const [blockRangeOpen, setBlockRangeOpen] = useState(false);
+  const [manualBookingError, setManualBookingError] = useState("");
+  const [manualClientName, setManualClientName] = useState("");
+  const [manualClientPhone, setManualClientPhone] = useState("");
+  const [manualServiceId, setManualServiceId] = useState("");
+  const [manualStylist, setManualStylist] = useState("any");
+  const [manualTime, setManualTime] = useState(DEFAULT_SLOTS[0]);
+
+  const [blockManager, setBlockManager] = useState("all");
+  const [blockStart, setBlockStart] = useState("12:00");
+  const [blockEnd, setBlockEnd] = useState("14:00");
+  const [blockReason, setBlockReason] = useState("");
+  const [blockError, setBlockError] = useState("");
+
   const [scanOpen, setScanOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [profileSwitcherOpen, setProfileSwitcherOpen] = useState(false);
@@ -166,9 +198,11 @@ function DashboardInner() {
   const [managerEmail, setManagerEmail] = useState("");
   const [managerRole, setManagerRole] = useState<Exclude<ManagerRole, "Principale">>("Planning");
   const [managerPin, setManagerPin] = useState("");
+  const [expandedManagerId, setExpandedManagerId] = useState<string | null>(null);
   const [resetPinTarget, setResetPinTarget] = useState<Manager | null>(null);
   const [resetPinValue, setResetPinValue] = useState("");
 
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [newServiceName, setNewServiceName] = useState("");
   const [newServiceDesc, setNewServiceDesc] = useState("");
   const [newServicePrice, setNewServicePrice] = useState("15000");
@@ -209,47 +243,144 @@ function DashboardInner() {
     () => scopedBookings.filter(b => b.date === todayStr && b.status !== "cancelled"),
     [scopedBookings, todayStr],
   );
-  const clients = useMemo(
-    () => Array.from(new Map(bookings.map(b => [b.clientPhone, b])).values()),
-    [bookings],
-  );
+
+  const planningBookings = useMemo(() => {
+    return scopedBookings
+      .filter(b => {
+        if (b.date !== planningDate) return false;
+        if (currentRole === "Principale" && planningManagerFilter !== "all" && b.stylist !== planningManagerFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.time.localeCompare(b.time));
+  }, [currentRole, planningDate, planningManagerFilter, scopedBookings]);
+
+  const planningBlockedRanges = useMemo(() => {
+    if (!salon) return [];
+    return (data.blockedRanges ?? []).filter(r => {
+      if (r.salonCode !== salon.code || r.date !== planningDate) return false;
+      if (currentRole === "Planning" && activeManager) {
+        return r.managerName === "all" || r.managerName === activeManager.name;
+      }
+      if (planningManagerFilter !== "all") {
+        return r.managerName === "all" || r.managerName === planningManagerFilter;
+      }
+      return true;
+    });
+  }, [activeManager, currentRole, data.blockedRanges, planningDate, planningManagerFilter, salon]);
+
+  const clientRecords = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        phone: string;
+        name: string;
+        visits: number;
+        completedVisits: number;
+        totalSpent: number;
+        lastService: string;
+        lastStylist: string;
+        lastDate: string;
+      }
+    >();
+    const sorted = [...bookings].sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+    for (const b of sorted) {
+      const existing = map.get(b.clientPhone);
+      const isCountedVisit = b.status !== "cancelled";
+      const isPaidVisit = b.status === "checked_in" || b.status === "completed";
+      if (!existing) {
+        map.set(b.clientPhone, {
+          phone: b.clientPhone,
+          name: b.clientName,
+          visits: isCountedVisit ? 1 : 0,
+          completedVisits: b.status === "completed" ? 1 : 0,
+          totalSpent: isPaidVisit ? b.price : 0,
+          lastService: b.serviceName,
+          lastStylist: b.stylist,
+          lastDate: b.date,
+        });
+      } else {
+        if (isCountedVisit) existing.visits += 1;
+        if (b.status === "completed") existing.completedVisits += 1;
+        if (isPaidVisit) existing.totalSpent += b.price;
+      }
+    }
+    return Array.from(map.values());
+  }, [bookings]);
+
   const filteredClients = useMemo(() => {
     const q = clientSearch.trim().toLocaleLowerCase("fr");
-    if (!q) return clients;
-    return clients.filter(
-      c => c.clientName.toLocaleLowerCase("fr").includes(q) || c.clientPhone.toLocaleLowerCase("fr").includes(q),
+    if (!q) return clientRecords;
+    return clientRecords.filter(
+      c => c.name.toLocaleLowerCase("fr").includes(q) || c.phone.toLocaleLowerCase("fr").includes(q),
     );
-  }, [clients, clientSearch]);
-  const weeklyClientsCount = useMemo(() => {
-    const cutoff = daysAgoIso(7);
-    const phones = new Set(
-      bookings.filter(b => b.status !== "cancelled" && b.date >= cutoff && b.date <= todayStr).map(b => b.clientPhone),
+  }, [clientRecords, clientSearch]);
+
+  const sortedTodayBookings = useMemo(
+    () => [...todayBookings].sort((a, b) => a.time.localeCompare(b.time)),
+    [todayBookings],
+  );
+  const nextClient = useMemo(
+    () => sortedTodayBookings.find(b => b.status === "confirmed") ?? null,
+    [sortedTodayBookings],
+  );
+  const checkedInToday = useMemo(
+    () => sortedTodayBookings.filter(b => b.status === "checked_in" || b.status === "completed").length,
+    [sortedTodayBookings],
+  );
+  const completedToday = useMemo(
+    () => sortedTodayBookings.filter(b => b.status === "completed").length,
+    [sortedTodayBookings],
+  );
+  const waitingToday = sortedTodayBookings.length - checkedInToday;
+  const todayRevenue = useMemo(
+    () => sortedTodayBookings.reduce((sum, b) => sum + b.price, 0),
+    [sortedTodayBookings],
+  );
+
+  if (!isReady) {
+    return (
+      <div className="dashboard-empty nalia-mobile-main">
+        <ScreenStatePanel
+          kind="loading"
+          title="Chargement de votre journée"
+          message="Nous préparons vos tickets et vos créneaux."
+        />
+      </div>
     );
-    return phones.size;
-  }, [bookings, todayStr]);
-  const attendanceStats = useMemo(() => {
-    const cutoff = daysAgoIso(30);
-    const recent = bookings.filter(b => b.status !== "cancelled" && b.date >= cutoff && b.date <= todayStr);
-    const checkedIn = recent.filter(b => b.status === "checked_in").length;
-    return {
-      total: recent.length,
-      checkedIn,
-      rate: recent.length ? `${Math.round((checkedIn / recent.length) * 100)}%` : "—",
-    };
-  }, [bookings, todayStr]);
+  }
+
+  if (storageError) {
+    return (
+      <div className="dashboard-empty nalia-mobile-main">
+        <ScreenStatePanel
+          kind="error"
+          title="Impossible d’ouvrir votre espace"
+          message={storageError}
+          actionLabel="Recharger la page"
+          onAction={() => window.location.reload()}
+        />
+      </div>
+    );
+  }
 
   if (!salon) {
     return (
-      <div className="dashboard-empty">
-        <span className="eyebrow">Espace salon</span>
-        <h1>Inscrivez d’abord votre salon.</h1>
-        <p>Après envoi de votre demande, votre espace de gestion s’ouvre immédiatement ici.</p>
-        <div className="dashboard-empty-actions">
-          <Link href="/inscrire" className="button button-primary">Inscrire mon salon <ArrowRight size={16} /></Link>
-          <button type="button" className="button button-secondary" onClick={handleSalonLogout}>
-            <LogOut size={15} /> Se déconnecter
-          </button>
-        </div>
+      <div className="dashboard-empty nalia-mobile-main">
+        <OfflineBanner />
+        <ScreenStatePanel
+          kind="empty"
+          title="Aucun salon associé à ce compte"
+          message="Inscrivez votre salon pour publier vos prestations, ouvrir vos créneaux et suivre vos tickets."
+          actionLabel="Inscrire mon salon"
+          onAction={() => navigate("/inscrire")}
+          secondaryAction={
+            <button type="button" className="button button-secondary nalia-touch-btn" onClick={handleSalonLogout}>
+              <LogOut size={16} aria-hidden="true" /> Se déconnecter
+            </button>
+          }
+        />
       </div>
     );
   }
@@ -293,6 +424,120 @@ function DashboardInner() {
     }
     setScanResult(null);
     showToast("Client·e pointé·e présent·e !");
+  };
+
+  const markBookingCompleted = (bookingId: string) => {
+    if (!isPrincipal && currentRole !== "Planning" && currentRole !== "Accueil") return;
+    setData(prev => ({
+      ...prev,
+      bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, status: "completed" } : b)),
+    }));
+    showToast("RDV marqué terminé — carnet client mis à jour !");
+  };
+
+  const cancelBookingBySalon = (bookingId: string) => {
+    if (!isPrincipal && currentRole !== "Planning") return;
+    setData(prev => ({
+      ...prev,
+      bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, status: "cancelled" } : b)),
+    }));
+    showToast("RDV annulé — le créneau est libéré.");
+  };
+
+  const addManualBooking = (event: React.FormEvent) => {
+    event.preventDefault();
+    setManualBookingError("");
+    const activeServices = salon.services.filter(s => s.active !== false);
+    const service = activeServices.find(s => s.id === manualServiceId) ?? activeServices[0];
+    if (!service) {
+      setManualBookingError("Ajoutez d’abord une prestation active dans l’onglet Offres.");
+      return;
+    }
+    if (!manualClientName.trim() || !manualClientPhone.trim()) {
+      setManualBookingError("Renseignez le nom et le téléphone de la cliente.");
+      return;
+    }
+    const bookingsForDate = bookings.filter(b => b.date === planningDate && b.status !== "cancelled");
+    const chosenStylist = currentRole === "Planning" && activeManager ? activeManager.name : manualStylist;
+    const blocked = isSlotBlocked({
+      slot: manualTime,
+      duration: service.duration,
+      date: planningDate,
+      selectedStylist: chosenStylist,
+      salonCode: salon.code,
+      salonManagers,
+      bookingsForDate,
+      blockedRanges: data.blockedRanges ?? [],
+    });
+    if (blocked) {
+      setManualBookingError("Ce créneau est déjà occupé ou bloqué. Choisissez-en un autre.");
+      return;
+    }
+    const assignedStylist =
+      chosenStylist === "any"
+        ? findFirstFreeManager({
+            slot: manualTime,
+            duration: service.duration,
+            date: planningDate,
+            salonCode: salon.code,
+            salonManagers,
+            bookingsForDate,
+            blockedRanges: data.blockedRanges ?? [],
+          })
+        : chosenStylist;
+
+    const newBooking: Booking = {
+      id: `NL-${makeId()}`,
+      ticketToken: `${makeId()}-${makeId()}`.toLowerCase(),
+      salonCode: salon.code,
+      salonName: salon.name,
+      serviceId: service.id,
+      serviceName: service.name,
+      duration: service.duration,
+      price: service.price,
+      stylist: assignedStylist,
+      date: planningDate,
+      time: manualTime,
+      clientName: manualClientName.trim(),
+      clientPhone: manualClientPhone.trim(),
+      status: "confirmed",
+      reminderEnabled: true,
+    };
+    setData(prev => ({ ...prev, bookings: [newBooking, ...prev.bookings] }));
+    setAddBookingOpen(false);
+    setManualClientName("");
+    setManualClientPhone("");
+    showToast(`RDV ajouté pour ${newBooking.clientName} à ${newBooking.time}.`);
+  };
+
+  const addBlockedRange = (event: React.FormEvent) => {
+    event.preventDefault();
+    setBlockError("");
+    if (hhmmToMinutes(blockEnd) <= hhmmToMinutes(blockStart)) {
+      setBlockError("L’heure de fin doit être après l’heure de début.");
+      return;
+    }
+    const range: BlockedRange = {
+      id: `blk-${makeId().toLowerCase()}`,
+      salonCode: salon.code,
+      managerName: currentRole === "Planning" && activeManager ? activeManager.name : blockManager,
+      date: planningDate,
+      startTime: blockStart,
+      endTime: blockEnd,
+      reason: blockReason.trim() || "Plage indisponible",
+    };
+    setData(prev => ({ ...prev, blockedRanges: [...(prev.blockedRanges ?? []), range] }));
+    setBlockRangeOpen(false);
+    setBlockReason("");
+    showToast("Plage horaire bloquée.");
+  };
+
+  const removeBlockedRange = (id: string) => {
+    setData(prev => ({
+      ...prev,
+      blockedRanges: (prev.blockedRanges ?? []).filter(r => r.id !== id),
+    }));
+    showToast("Plage débloquée.");
   };
 
   const addManager = async (event: React.FormEvent) => {
@@ -395,26 +640,108 @@ function DashboardInner() {
     }
   };
 
-  const addService = (event: React.FormEvent) => {
+  const resetServiceForm = (categoryOverride?: ServiceCategory) => {
+    setEditingServiceId(null);
+    setNewServiceName("");
+    setNewServiceDesc("");
+    setNewServicePrice("15000");
+    setNewServiceDuration("60");
+    if (categoryOverride) setNewServiceCategory(categoryOverride);
+    setNewServicePhoto("");
+  };
+
+  const startEditService = (service: Service) => {
+    setEditingServiceId(service.id);
+    setNewServiceName(service.name);
+    setNewServiceDesc(service.description);
+    setNewServicePrice(String(service.price));
+    setNewServiceDuration(String(service.duration));
+    setNewServiceCategory(service.category);
+    setNewServicePhoto(service.photoUrl ?? "");
+    setOffersSubTab(service.category);
+  };
+
+  const toggleServiceActive = (serviceId: string) => {
+    if (!isPrincipal && currentRole !== "Catalogue") return;
+    setData(prev => ({
+      ...prev,
+      salons: prev.salons.map(item =>
+        item.id === salon.id
+          ? {
+              ...item,
+              services: item.services.map(s =>
+                s.id === serviceId ? { ...s, active: s.active === false ? true : false } : s,
+              ),
+            }
+          : item,
+      ),
+    }));
+    showToast("Disponibilité de la prestation mise à jour.");
+  };
+
+  const updateManagerRole = (managerId: string, nextRole: Exclude<ManagerRole, "Principale">) => {
+    if (!isPrincipal) return;
+    setData(prev => ({
+      ...prev,
+      managers: prev.managers.map(m => (m.id === managerId && m.role !== "Principale" ? { ...m, role: nextRole } : m)),
+    }));
+    showToast("Rôle de la gérante mis à jour.");
+  };
+
+  const saveService = (event: React.FormEvent) => {
     event.preventDefault();
     if ((!isPrincipal && currentRole !== "Catalogue") || !newServiceName.trim()) return;
-    const serviceId = `srv-${makeId().toLowerCase()}`;
     const duration = Math.max(15, Number(newServiceDuration) || 45);
-    const srv = {
+    const price = Math.max(0, Number(newServicePrice) || 0);
+    const targetCategory: ServiceCategory =
+      offersSubTab === "maquillage" ? "maquillage" : offersSubTab === "coiffure" ? "coiffure" : newServiceCategory;
+
+    if (editingServiceId) {
+      setData(prev => ({
+        ...prev,
+        salons: prev.salons.map(item =>
+          item.id === salon.id
+            ? {
+                ...item,
+                services: item.services.map(s =>
+                  s.id === editingServiceId
+                    ? {
+                        ...s,
+                        name: newServiceName.trim(),
+                        description: newServiceDesc.trim() || "Prestation réalisée sur rendez-vous.",
+                        price,
+                        duration,
+                        category: targetCategory,
+                        photoUrl: newServicePhoto || undefined,
+                      }
+                    : s,
+                ),
+              }
+            : item,
+        ),
+      }));
+      resetServiceForm(targetCategory);
+      showToast("Prestation modifiée !");
+      return;
+    }
+
+    const serviceId = `srv-${makeId().toLowerCase()}`;
+    const srv: Service = {
       id: serviceId,
       name: newServiceName.trim(),
       description: newServiceDesc.trim() || "Prestation réalisée sur rendez-vous.",
-      price: Math.max(0, Number(newServicePrice) || 0),
+      price,
       duration,
-      category: newServiceCategory,
+      category: targetCategory,
       photoUrl: newServicePhoto || undefined,
+      active: true,
     };
 
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item => {
         if (item.id !== salon.id) return item;
-        const categoryLabel = newServiceCategory === "maquillage" ? "Maquillage" : "Coiffure";
+        const categoryLabel = targetCategory === "maquillage" ? "Maquillage" : "Coiffure";
         const nextCategories = item.portfolioCategories.includes(categoryLabel)
           ? item.portfolioCategories
           : [...item.portfolioCategories, categoryLabel];
@@ -425,7 +752,7 @@ function DashboardInner() {
                 id: `photo-${makeId().toLowerCase()}`,
                 title: srv.name,
                 category: categoryLabel,
-                serviceType: newServiceCategory,
+                serviceType: targetCategory,
                 linkedServiceId: serviceId,
                 imageUrl: newServicePhoto,
                 durationMinutes: duration,
@@ -441,10 +768,8 @@ function DashboardInner() {
       }),
     }));
 
-    setNewServiceName("");
-    setNewServiceDesc("");
-    setNewServicePhoto("");
-    showToast(newServicePhoto ? "Prestation et photo ajoutées à la galerie !" : "Prestation ajoutée !");
+    resetServiceForm(targetCategory);
+    showToast(newServicePhoto ? "Prestation et photo ajoutées au portfolio !" : "Prestation ajoutée !");
   };
 
   const removeService = (serviceId: string) => {
@@ -465,8 +790,20 @@ function DashboardInner() {
     }));
   };
 
+  const salonBookingUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/salon/${salon.code}`
+      : `https://nalia.app/salon/${salon.code}`;
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(
+    `Réservez votre prochain rendez-vous chez ${salon.name} (code ${salon.code}) sans créer de compte : ${salonBookingUrl}`,
+  )}`;
+
+  const showDashStickyCta = canScan && (tab === "overview" || tab === "planning" || tab === "checkin");
+  const bottomNavTabs = visibleTabs.slice(0, 5);
+  const hasOverflowTabs = visibleTabs.length > 5;
+
   return (
-    <div className="dashboard-shell dashboard-with-bottom-nav">
+    <div className={`dashboard-shell dashboard-with-bottom-nav ${showDashStickyCta ? "nalia-has-dash-cta" : ""}`}>
       <aside className={`dashboard-sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}>
         <div className="sidebar-brand">
           <Link href="/" className="brand" aria-label="NALIA, accueil">
@@ -521,7 +858,7 @@ function DashboardInner() {
               >
                 <Icon size={17} />
                 {item.label}
-                {(item.id === "appointments" || item.id === "checkin") && todayBookings.length > 0 && (
+                {(item.id === "planning" || item.id === "checkin") && todayBookings.length > 0 && (
                   <span className="nav-count">{todayBookings.length}</span>
                 )}
               </button>
@@ -604,13 +941,14 @@ function DashboardInner() {
         </header>
 
         <div className="dashboard-content">
+          <OfflineBanner message="Vous êtes hors ligne. Vous pouvez consulter les tickets déjà enregistrés. Reconnectez-vous pour synchroniser." />
           {salon.status === "pending" && isPrincipal && (
             <div className="pending-banner" role="status" style={{ marginBottom: 16 }}>
-              <span className="pending-dot" />
+              <span className="pending-dot" aria-hidden="true" />
               <div>
                 <b>Demande enregistrée · En attente de validation</b>
                 <small>
-                  Configurez déjà vos Offres, votre Galerie, votre Équipe et téléchargez votre QR code ({salon.code}). La prise de RDV publique s’activera dès validation.
+                  Préparez vos prestations, votre galerie et vos gérantes dès maintenant. Vos créneaux publics s’ouvriront dès validation.
                 </small>
               </div>
             </div>
@@ -619,71 +957,105 @@ function DashboardInner() {
           <div className="dash-welcome">
             <div>
               <span className="eyebrow">
-                Espace {currentRole} · {isPrincipal ? `${PLAN_DETAILS[salon.plan].name} (${formatMoney(PLAN_DETAILS[salon.plan].price)}${PLAN_DETAILS[salon.plan].period})` : activeName}
+                {formatDateFr(todayStr)} · Africa/Dakar
               </span>
-              <h1>{tab === "overview" ? <>Bonjour {activeFirstName} <Sparkles size={20} className="dash-welcome-icon" aria-hidden="true" /></> : ALL_TABS[tab].label}</h1>
+              <h1>{tab === "overview" ? `Bonjour ${activeFirstName}` : ALL_TABS[tab].label}</h1>
               <p>{ROLE_DESCRIPTIONS[currentRole]}</p>
             </div>
             {isPrincipal && (
-              <button type="button" className="button button-secondary share-public" onClick={() => setQrModalOpen(true)}>
-                <QrCode size={15} /> Mon QR code PDF / PNG
+              <button type="button" className="button button-secondary share-public nalia-touch-btn" onClick={() => setQrModalOpen(true)}>
+                <QrCode size={16} aria-hidden="true" /> Mon QR salon
               </button>
             )}
           </div>
 
           {tab === "overview" && isPrincipal && (
             <>
-              <div className="dash-quick-row" aria-label="Raccourcis rapides du salon">
-                <button type="button" className="dash-quick-btn" onClick={() => setTab("gallery")}>
-                  <ImageIcon size={16} /> <span>Galerie</span>
-                </button>
-                <button type="button" className="dash-quick-btn" onClick={() => setTab("team")}>
-                  <Users size={16} /> <span>Équipe</span>
-                </button>
-                <button type="button" className="dash-quick-btn dash-quick-btn-accent" onClick={() => setTab("services")}>
-                  <Scissors size={16} /> <span>Offres</span>
-                </button>
-                <button type="button" className="dash-quick-btn" onClick={() => setUpgradeModalOpen(true)}>
-                  <Crown size={16} /> <span>Abonnement ({PLAN_DETAILS[salon.plan].name})</span>
-                </button>
-              </div>
+              {nextClient ? (
+                <section className="nalia-next-client" aria-label="Prochaine cliente à accueillir">
+                  <div>
+                    <span className="eyebrow">Prochaine cliente · {nextClient.time}</span>
+                    <h2>{nextClient.clientName}</h2>
+                    <p className="nalia-tabular">
+                      {nextClient.serviceName} · {formatDuration(nextClient.duration)} · {formatMoney(nextClient.price)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="button button-primary nalia-touch-btn"
+                    onClick={() => confirmCheckIn(nextClient.id)}
+                  >
+                    <Check size={17} aria-hidden="true" /> Pointer son arrivée
+                  </button>
+                </section>
+              ) : (
+                <section className="nalia-next-client nalia-next-client-calm" aria-label="État de la journée">
+                  <div>
+                    <span className="eyebrow">Votre journée</span>
+                    <h2>{sortedTodayBookings.length > 0 ? "Toutes vos clientes sont arrivées." : "Aucun ticket prévu aujourd’hui."}</h2>
+                    <p>
+                      {sortedTodayBookings.length > 0
+                        ? "Vous pouvez scanner un nouveau ticket ou vérifier vos créneaux de demain."
+                        : "Partagez le QR code de votre salon pour recevoir vos premiers tickets."}
+                    </p>
+                  </div>
+                </section>
+              )}
 
               <div className="stats-grid">
-                <StatCard label="RDV aujourd’hui" value={String(todayBookings.length).padStart(2, "0")} note="sur le planning" icon={CalendarDays} tone="peach" />
-                <StatCard label="Clients (7 jours)" value={String(weeklyClientsCount).padStart(2, "0")} note="clients uniques" icon={Users} tone="sage" />
-                <StatCard label="Taux de présence" value={attendanceStats.rate} note={`${attendanceStats.checkedIn} / ${attendanceStats.total} pointés`} icon={BadgeCheck} tone="lilac" />
-                <StatCard label="Chiffre du jour" value={formatMoney(todayBookings.reduce((sum, b) => sum + b.price, 0))} note="prévisionnel" icon={Sparkles} tone="cream" />
+                <StatCard label="Tickets du jour" value={String(sortedTodayBookings.length).padStart(2, "0")} note="aujourd’hui" icon={CalendarDays} tone="peach" />
+                <StatCard label="Arrivées / terminées" value={String(checkedInToday).padStart(2, "0")} note={`${completedToday} terminée${completedToday > 1 ? "s" : ""}`} icon={BadgeCheck} tone="sage" />
+                <StatCard label="À venir" value={String(waitingToday).padStart(2, "0")} note="en attente" icon={Clock3} tone="lilac" />
+                <StatCard label="Total prévu" value={formatMoney(todayRevenue)} note="au salon" icon={Sparkles} tone="cream" />
+              </div>
+
+              <div className="dash-quick-row" aria-label="Actions rapides du salon">
+                <button type="button" className="dash-quick-btn" onClick={() => setScanOpen(true)}>
+                  <ScanLine size={16} aria-hidden="true" /> <span>Scanner ticket</span>
+                </button>
+                <button type="button" className="dash-quick-btn" onClick={() => setQrModalOpen(true)}>
+                  <QrCode size={16} aria-hidden="true" /> <span>Mon QR</span>
+                </button>
+                <a
+                  href={whatsappShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="dash-quick-btn"
+                  style={{ textDecoration: "none" }}
+                >
+                  <MessageCircle size={16} aria-hidden="true" /> <span>WhatsApp</span>
+                </a>
+                <button type="button" className="dash-quick-btn" onClick={() => setUpgradeModalOpen(true)}>
+                  <Crown size={16} aria-hidden="true" /> <span>{PLAN_DETAILS[salon.plan].name}</span>
+                </button>
               </div>
 
               <div className="dashboard-columns">
                 <section className="panel appointments-panel">
                   <div className="panel-heading">
-                    <div><span className="eyebrow">VOTRE PLANNING</span><h2>Prochains rendez-vous</h2></div>
-                    <button className="button button-quiet button-small" onClick={() => setTab("appointments")}>Tout voir <ArrowRight size={14} /></button>
+                    <div><span className="eyebrow">Votre journée</span><h2>Prochains rendez-vous</h2></div>
+                    <button type="button" className="button button-quiet nalia-touch-btn" onClick={() => setTab("planning")}>Tout voir <ArrowRight size={15} aria-hidden="true" /></button>
                   </div>
-                  {todayBookings.length ? (
+                  {sortedTodayBookings.length ? (
                     <div className="appointment-list">
-                      {todayBookings.map(b => (
+                      {sortedTodayBookings.map(b => (
                         <div className="appointment-row" key={b.id}>
-                          <div className="appointment-time"><b>{b.time}</b><span>{formatDuration(b.duration)}</span></div>
-                          <span className="appointment-avatar">{b.clientName.split(" ").map(n => n[0]).join("").slice(0, 2)}</span>
-                          <div className="appointment-person"><b>{b.clientName}</b><small>{b.serviceName} · {b.stylist}</small></div>
-                          {b.status === "checked_in" ? (
-                            <span className="arrived-pill"><Check size={12} /> Présent·e</span>
+                          <div className="appointment-time nalia-tabular"><b>{b.time}</b><span>{formatDuration(b.duration)}</span></div>
+                          <span className="appointment-avatar" aria-hidden="true">{b.clientName.split(" ").map(n => n[0]).join("").slice(0, 2)}</span>
+                          <div className="appointment-person"><b>{b.clientName}</b><small>{b.serviceName} · {b.stylist} · <span className="nalia-tabular">{formatMoney(b.price)}</span></small></div>
+                          {b.status === "completed" ? (
+                            <span className="nalia-status-text"><CheckCircle2 size={14} aria-hidden="true" /> Terminé</span>
+                          ) : b.status === "checked_in" ? (
+                            <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer <CheckCircle2 size={14} aria-hidden="true" /></button>
                           ) : (
-                            <button className="checkin-button" onClick={() => confirmCheckIn(b.id)}>Pointer <Check size={13} /></button>
+                            <button type="button" className="checkin-button nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>Pointer <Check size={14} aria-hidden="true" /></button>
                           )}
                         </div>
                       ))}
                     </div>
                   ) : (
-                    <div className="empty-panel"><CalendarDays size={20} /><p>Aucun rendez-vous aujourd’hui.</p></div>
+                    <div className="empty-panel"><CalendarDays size={22} aria-hidden="true" /><p>Aucun ticket aujourd’hui. Partagez votre QR pour remplir vos créneaux.</p></div>
                   )}
-                  <button className="scan-shortcut" onClick={() => setScanOpen(true)}>
-                    <span><ScanLine size={17} /></span>
-                    <div><b>Scanner un ticket client</b><small>Lecteur QR universel (iOS & Android).</small></div>
-                    <ArrowRight size={15} />
-                  </button>
                 </section>
 
                 <section className="panel quick-panel">
@@ -695,21 +1067,31 @@ function DashboardInner() {
                     <div>
                       <small>CODE PUBLIC</small>
                       <strong>{salon.code}</strong>
-                      <span>Affiche comptoir PDF A5 ou image PNG</span>
+                      <span>Export PNG, affiche PDF A5 ou WhatsApp</span>
                     </div>
-                    <button type="button" className="button button-primary button-small" onClick={() => setQrModalOpen(true)}>
-                      Ouvrir / Export
-                    </button>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", width: "100%" }}>
+                      <button type="button" className="button button-primary button-small" onClick={() => setQrModalOpen(true)}>
+                        PNG / PDF
+                      </button>
+                      <a
+                        href={whatsappShareUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="button button-secondary button-small"
+                      >
+                        <MessageCircle size={14} aria-hidden="true" /> Partager WhatsApp
+                      </a>
+                    </div>
                   </div>
                   <div className="quick-actions">
                     <button onClick={() => setTab("team")}>
                       <span className="quick-icon quick-lilac"><UserCheck size={18} /></span>
-                      <span><b>Équipe & codes PIN</b><small>{managerSlotsUsed}/{managerLimit} profils configurés</small></span>
+                      <span><b>Équipe & créneaux</b><small>{managerSlotsUsed}/{managerLimit} gérantes configurées</small></span>
                       <ArrowRight size={14} />
                     </button>
-                    <button onClick={() => setTab("gallery")}>
+                    <button onClick={() => { setOffersSubTab("portfolio"); setTab("services"); }}>
                       <span className="quick-icon quick-sage"><ImageIcon size={18} /></span>
-                      <span><b>Galerie coiffures & durées</b><small>{salon.portfolioPhotos.length} modèles publiés</small></span>
+                      <span><b>Offres & portfolio</b><small>{salon.services.length} prestations · {salon.portfolioPhotos.length} photos</small></span>
                       <ArrowRight size={14} />
                     </button>
                   </div>
@@ -747,88 +1129,311 @@ function DashboardInner() {
             </section>
           )}
 
-          {tab === "schedule" && activeManager && (
-            <section className="panel data-panel">
-              <div className="panel-heading">
-                <div><span className="eyebrow">RÔLE PLANNING</span><h2>Mes jours & créneaux ouverts</h2></div>
-                <Clock3 size={18} />
-              </div>
-              <div className="schedule-editor">
-                <div>
-                  <span className="picker-label">Jours de présence</span>
-                  <div className="day-chips">
-                    {DAY_ORDER.map(dayNum => (
-                      <button
-                        type="button"
-                        key={dayNum}
-                        className={activeManager.availableDays.includes(dayNum) ? "day-chip-active" : ""}
-                        onClick={() => toggleManagerDay(activeManager.id, dayNum)}
-                      >
-                        {WEEKDAY_LABELS[dayNum]}
-                      </button>
-                    ))}
+          {tab === "planning" && (isPrincipal || currentRole === "Planning") && (
+            <div style={{ display: "grid", gap: 16 }}>
+              <section className="panel data-panel">
+                <div className="panel-heading">
+                  <div>
+                    <span className="eyebrow">
+                      {currentRole === "Planning" ? "Mon planning" : "Synchronisation en direct"}
+                    </span>
+                    <h2>{formatDateFr(planningDate)}</h2>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="button button-primary button-small nalia-touch-btn"
+                      onClick={() => {
+                        setManualBookingError("");
+                        if (!manualServiceId && salon.services.length > 0) {
+                          setManualServiceId(salon.services.find(s => s.active !== false)?.id ?? salon.services[0].id);
+                        }
+                        setAddBookingOpen(true);
+                      }}
+                    >
+                      <Plus size={15} aria-hidden="true" /> Ajouter
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small nalia-touch-btn"
+                      onClick={() => {
+                        setBlockError("");
+                        setBlockManager(currentRole === "Planning" && activeManager ? activeManager.name : "all");
+                        setBlockRangeOpen(true);
+                      }}
+                    >
+                      <Ban size={14} aria-hidden="true" /> Bloquer une plage
+                    </button>
                   </div>
                 </div>
-                <div>
-                  <span className="picker-label">Créneaux horaires disponibles</span>
-                  <div className="slot-chips">
-                    {DEFAULT_SLOTS.map(slot => (
-                      <button
-                        type="button"
-                        key={slot}
-                        className={activeManager.availableSlots.includes(slot) ? "slot-chip-active" : ""}
-                        onClick={() => toggleManagerSlot(activeManager.id, slot)}
+
+                <div className="nalia-planning-controls">
+                  <label>
+                    <span>Date</span>
+                    <input
+                      type="date"
+                      value={planningDate}
+                      onChange={e => setPlanningDate(e.target.value || todayStr)}
+                    />
+                  </label>
+                  {isPrincipal && (
+                    <label>
+                      <span>Gérante</span>
+                      <select
+                        value={planningManagerFilter}
+                        onChange={e => setPlanningManagerFilter(e.target.value)}
                       >
-                        {slot}
-                      </button>
+                        <option value="all">Toutes les gérantes</option>
+                        {salonManagers.map(m => (
+                          <option key={m.id} value={m.name}>{m.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="button button-secondary button-small nalia-touch-btn"
+                    onClick={() => setPlanningDate(todayStr)}
+                  >
+                    Aujourd’hui
+                  </button>
+                </div>
+
+                {planningBlockedRanges.length > 0 && (
+                  <div className="nalia-blocked-list" aria-label="Plages bloquées">
+                    {planningBlockedRanges.map(range => (
+                      <div className="nalia-blocked-chip" key={range.id}>
+                        <span>
+                          <Ban size={13} aria-hidden="true" />
+                          <b className="nalia-tabular">{range.startTime} – {range.endTime}</b>
+                          <small>
+                            {range.managerName === "all" ? "Tout le salon" : range.managerName}
+                            {range.reason ? ` · ${range.reason}` : ""}
+                          </small>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeBlockedRange(range.id)}
+                          aria-label={`Débloquer ${range.startTime} – ${range.endTime}`}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     ))}
                   </div>
-                </div>
-              </div>
-            </section>
+                )}
+
+                {planningBookings.length === 0 ? (
+                  <ScreenStatePanel
+                    kind="empty"
+                    title="Aucun rendez-vous à cette date"
+                    message="Ajoutez un rendez-vous pris au salon ou partagez votre QR code pour remplir la journée."
+                    actionLabel="Ajouter un RDV"
+                    onAction={() => {
+                      setManualBookingError("");
+                      if (!manualServiceId && salon.services.length > 0) {
+                        setManualServiceId(salon.services.find(s => s.active !== false)?.id ?? salon.services[0].id);
+                      }
+                      setAddBookingOpen(true);
+                    }}
+                  />
+                ) : (
+                  <>
+                    <div className="nalia-mobile-card-list" aria-label="Liste horaire des RDV">
+                      {planningBookings.map(b => (
+                        <article className="nalia-mobile-booking-card" key={b.id}>
+                          <div className="nalia-mobile-card-top">
+                            <b className="nalia-tabular">{b.time}</b>
+                            <span className="small-muted nalia-tabular">{formatDuration(b.duration)}</span>
+                            <span className="nalia-status-text">
+                              {b.status === "completed"
+                                ? "Terminé"
+                                : b.status === "checked_in"
+                                  ? "Présente"
+                                  : b.status === "cancelled"
+                                    ? "Annulé"
+                                    : "Confirmé"}
+                            </span>
+                          </div>
+                          <h3>{b.clientName}</h3>
+                          <p>
+                            {b.serviceName} · {b.stylist}
+                            {isPrincipal ? ` · ${formatMoney(b.price)}` : ""}
+                          </p>
+                          {isPrincipal && <p className="small-muted nalia-tabular">{b.clientPhone}</p>}
+                          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                            {b.status === "confirmed" && (
+                              <button type="button" className="button button-primary button-small nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>
+                                <Check size={14} aria-hidden="true" /> Présente
+                              </button>
+                            )}
+                            {(b.status === "confirmed" || b.status === "checked_in") && (
+                              <button type="button" className="button button-secondary button-small nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>
+                                <CheckCircle2 size={14} aria-hidden="true" /> Terminer
+                              </button>
+                            )}
+                            {b.status === "confirmed" && (
+                              <button type="button" className="nalia-danger-btn nalia-touch-btn" onClick={() => cancelBookingBySalon(b.id)}>
+                                Annuler
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+
+                    <div className="table-wrap nalia-desktop-table">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Heure</th>
+                            <th>Cliente</th>
+                            <th>Prestation</th>
+                            <th>Gérante</th>
+                            <th>Statut</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {planningBookings.map(b => (
+                            <tr key={b.id}>
+                              <td><span className="table-time nalia-tabular">{b.time}</span><small className="nalia-tabular">{formatDuration(b.duration)}</small></td>
+                              <td><b>{b.clientName}</b>{isPrincipal && <small className="nalia-tabular">{b.clientPhone}</small>}</td>
+                              <td>{b.serviceName}{isPrincipal && <small className="nalia-tabular">{formatMoney(b.price)}</small>}</td>
+                              <td>{b.stylist}</td>
+                              <td>
+                                <span className="nalia-status-text">
+                                  {b.status === "completed"
+                                    ? "Terminé"
+                                    : b.status === "checked_in"
+                                      ? "Présente"
+                                      : b.status === "cancelled"
+                                        ? "Annulé"
+                                        : "Confirmé"}
+                                </span>
+                              </td>
+                              <td>
+                                <div style={{ display: "flex", gap: 6 }}>
+                                  {b.status === "confirmed" && (
+                                    <button type="button" className="checkin-button nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>Présente</button>
+                                  )}
+                                  {(b.status === "confirmed" || b.status === "checked_in") && (
+                                    <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer</button>
+                                  )}
+                                  {b.status === "confirmed" && (
+                                    <button type="button" className="nalia-danger-btn" onClick={() => cancelBookingBySalon(b.id)}>Annuler</button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </section>
+
+              {currentRole === "Planning" && activeManager && (
+                <section className="panel data-panel">
+                  <div className="panel-heading">
+                    <div><span className="eyebrow">MES DISPONIBILITÉS</span><h2>Mes jours & créneaux ouverts</h2></div>
+                    <Clock3 size={18} />
+                  </div>
+                  <div className="schedule-editor">
+                    <div>
+                      <span className="picker-label">Jours de présence</span>
+                      <div className="day-chips">
+                        {DAY_ORDER.map(dayNum => (
+                          <button
+                            type="button"
+                            key={dayNum}
+                            className={activeManager.availableDays.includes(dayNum) ? "day-chip-active" : ""}
+                            onClick={() => toggleManagerDay(activeManager.id, dayNum)}
+                          >
+                            {WEEKDAY_LABELS[dayNum]}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="picker-label">Créneaux horaires disponibles</span>
+                      <div className="slot-chips">
+                        {DEFAULT_SLOTS.map(slot => (
+                          <button
+                            type="button"
+                            key={slot}
+                            className={activeManager.availableSlots.includes(slot) ? "slot-chip-active" : ""}
+                            onClick={() => toggleManagerSlot(activeManager.id, slot)}
+                          >
+                            {slot}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              )}
+            </div>
           )}
 
-          {tab === "appointments" && (
+          {tab === "clients" && (isPrincipal || currentRole === "Clientèle") && (
             <section className="panel data-panel">
               <div className="panel-heading">
-                <div>
-                  <span className="eyebrow">{currentRole === "Planning" ? "MES RENDEZ-VOUS" : "PLANNING DU SALON"}</span>
-                  <h2>{currentRole === "Planning" ? `Rendez-vous de ${activeFirstName}` : "Vos rendez-vous"}</h2>
-                </div>
-                {canScan && (
-                  <button className="button button-primary button-small" onClick={() => setScanOpen(true)}>
-                    <ScanLine size={15} /> Scanner ticket
-                  </button>
+                <div><span className="eyebrow">CARNET CLIENTS</span><h2>Suivi & fidélité</h2></div>
+                <div className="table-search"><Search size={15} /><input placeholder="Rechercher par nom ou tél." value={clientSearch} onChange={e => setClientSearch(e.target.value)} /></div>
+              </div>
+              <div className="nalia-mobile-card-list" aria-label="Liste des clientes">
+                {filteredClients.length === 0 ? (
+                  <ScreenStatePanel
+                    kind="empty"
+                    title="Aucune cliente enregistrée"
+                    message="Dès qu’une cliente réserve un créneau, sa fiche s’affiche ici et se met à jour après chaque RDV terminé."
+                  />
+                ) : (
+                  filteredClients.map(c => (
+                    <article className="nalia-mobile-booking-card" key={c.phone}>
+                      <div className="nalia-mobile-card-top">
+                        <h3 style={{ margin: 0 }}>{c.name}</h3>
+                        <span className="nalia-status-text nalia-tabular">{c.visits} {c.visits > 1 ? "visites" : "visite"}</span>
+                      </div>
+                      <p className="nalia-tabular">
+                        <a href={`tel:${c.phone}`} className="nalia-touch-link" style={{ minHeight: 36, fontWeight: 600 }}>
+                          {c.phone}
+                        </a>
+                      </p>
+                      <p className="small-muted">
+                        Dernière prestation : <b>{c.lastService}</b> · {formatDate(c.lastDate)}
+                      </p>
+                      <p className="nalia-tabular" style={{ margin: "4px 0 0", fontWeight: 700, color: "var(--plum)" }}>
+                        Total dépensé : {formatMoney(c.totalSpent)}
+                      </p>
+                    </article>
+                  ))
                 )}
               </div>
-              <div className="table-wrap">
+              <div className="table-wrap nalia-desktop-table">
                 <table>
                   <thead>
                     <tr>
-                      <th>HEURE</th>
-                      <th>CLIENT</th>
-                      <th>PRESTATION</th>
-                      <th>COIFFEUR</th>
-                      <th>STATUT</th>
-                      <th>ACTION</th>
+                      <th>CLIENTE</th>
+                      <th>TÉLÉPHONE</th>
+                      <th>DERNIÈRE PRESTATION</th>
+                      <th>VISITES</th>
+                      <th>TOTAL DÉPENSÉ</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {scopedBookings.length === 0 ? (
-                      <tr><td colSpan={6} style={{ textAlign: "center", padding: 20 }}>Aucun rendez-vous enregistré.</td></tr>
+                    {filteredClients.length === 0 ? (
+                      <tr><td colSpan={5} style={{ textAlign: "center", padding: 20 }}>Aucune cliente enregistrée pour le moment.</td></tr>
                     ) : (
-                      [...scopedBookings].sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)).map(b => (
-                        <tr key={b.id}>
-                          <td><span className="table-time">{b.time}</span><small>{formatDate(b.date)}</small></td>
-                          <td><b>{b.clientName}</b>{isPrincipal && <small>{b.clientPhone}</small>}</td>
-                          <td>{b.serviceName}<small>{formatDuration(b.duration)}{isPrincipal ? ` · ${formatMoney(b.price)}` : ""}</small></td>
-                          <td>{b.stylist}</td>
-                          <td><span className={`booking-status ${b.status === "checked_in" ? "status-arrived" : ""}`}><i />{b.status === "checked_in" ? "Présent·e" : b.status === "cancelled" ? "Annulé" : "Confirmé"}</span></td>
-                          <td>
-                            {b.status === "confirmed" && (
-                              <button type="button" className="checkin-button" onClick={() => confirmCheckIn(b.id)}>Pointer</button>
-                            )}
-                          </td>
+                      filteredClients.map(c => (
+                        <tr key={c.phone}>
+                          <td><span className="client-name"><span>{c.name.split(" ").map(n => n[0]).join("").slice(0, 2)}</span><b>{c.name}</b></span></td>
+                          <td className="nalia-tabular">{c.phone}</td>
+                          <td>{c.lastService}<small>{formatDate(c.lastDate)} · {c.lastStylist}</small></td>
+                          <td className="nalia-tabular">{c.visits} {c.visits > 1 ? "visites" : "visite"}<small>{c.completedVisits} terminée{c.completedVisits > 1 ? "s" : ""}</small></td>
+                          <td className="nalia-tabular"><b>{formatMoney(c.totalSpent)}</b></td>
                         </tr>
                       ))
                     )}
@@ -838,116 +1443,183 @@ function DashboardInner() {
             </section>
           )}
 
-          {tab === "clients" && (isPrincipal || currentRole === "Clientèle") && (
-            <section className="panel data-panel">
-              <div className="panel-heading">
-                <div><span className="eyebrow">VOTRE CARNET</span><h2>Une clientèle fidèle</h2></div>
-                <div className="table-search"><Search size={15} /><input placeholder="Rechercher un client" value={clientSearch} onChange={e => setClientSearch(e.target.value)} /></div>
+          {tab === "services" && (isPrincipal || currentRole === "Catalogue") && (
+            <div style={{ display: "grid", gap: 14 }}>
+              <div className="nalia-section-tabs" role="tablist" aria-label="Offres et Portfolio">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={offersSubTab === "coiffure"}
+                  className={offersSubTab === "coiffure" ? "nalia-tab-active" : ""}
+                  onClick={() => { setOffersSubTab("coiffure"); setNewServiceCategory("coiffure"); }}
+                >
+                  Coiffure
+                  <span className="nalia-tab-count">
+                    {salon.services.filter(s => s.category !== "maquillage").length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={offersSubTab === "maquillage"}
+                  className={offersSubTab === "maquillage" ? "nalia-tab-active" : ""}
+                  onClick={() => { setOffersSubTab("maquillage"); setNewServiceCategory("maquillage"); }}
+                >
+                  Maquillage
+                  <span className="nalia-tab-count">
+                    {salon.services.filter(s => s.category === "maquillage").length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={offersSubTab === "portfolio"}
+                  className={offersSubTab === "portfolio" ? "nalia-tab-active" : ""}
+                  onClick={() => setOffersSubTab("portfolio")}
+                >
+                  Portfolio
+                  <span className="nalia-tab-count">{salon.portfolioPhotos.length}</span>
+                </button>
               </div>
-              <div className="table-wrap">
-                <table>
-                  <thead><tr><th>CLIENT</th><th>TÉLÉPHONE</th><th>DERNIÈRE PRESTATION</th><th>COIFFEUR</th><th>VISITES</th></tr></thead>
-                  <tbody>
-                    {filteredClients.length === 0 ? (
-                      <tr><td colSpan={5} style={{ textAlign: "center", padding: 20 }}>Aucun client enregistré pour le moment.</td></tr>
-                    ) : (
-                      filteredClients.map(b => {
-                        const visits = bookings.filter(item => item.clientPhone === b.clientPhone && item.status !== "cancelled").length;
+
+              {offersSubTab === "portfolio" ? (
+                <GalleryManager salon={salon} setData={setData} />
+              ) : (
+                <section className="panel service-manager-panel">
+                  <div className="panel-heading">
+                    <div>
+                      <span className="eyebrow">OFFRES {offersSubTab.toUpperCase()}</span>
+                      <h2>{offersSubTab === "coiffure" ? "Prestations coiffure" : "Prestations maquillage"}</h2>
+                    </div>
+                    <span className="small-muted nalia-tabular">
+                      {salon.services.filter(s => s.category === offersSubTab && s.active !== false).length} active(s)
+                    </span>
+                  </div>
+
+                  {salon.services.filter(s => s.category === offersSubTab).length === 0 ? (
+                    <ScreenStatePanel
+                      kind="empty"
+                      title={`Aucune offre ${offersSubTab}`}
+                      message="Ajoutez une prestation ci-dessous avec son tarif en FCFA, sa durée et sa photo."
+                    />
+                  ) : (
+                    salon.services
+                      .filter(s => s.category === offersSubTab)
+                      .map(s => {
+                        const isInactive = s.active === false;
                         return (
-                          <tr key={b.clientPhone}>
-                            <td><span className="client-name"><span>{b.clientName.split(" ").map(n => n[0]).join("").slice(0, 2)}</span><b>{b.clientName}</b></span></td>
-                            <td>{b.clientPhone}</td>
-                            <td>{b.serviceName}</td>
-                            <td>{b.stylist}</td>
-                            <td>{visits} {visits > 1 ? "visites" : "visite"}</td>
-                          </tr>
+                          <div className={`managed-service ${isInactive ? "nalia-service-inactive" : ""}`} key={s.id}>
+                            {s.photoUrl ? (
+                              <img src={s.photoUrl} alt={s.name} className="service-thumb" />
+                            ) : (
+                              <span className="service-icon"><Scissors size={17} /></span>
+                            )}
+                            <div>
+                              <b>
+                                {s.name}{" "}
+                                {isInactive && <small style={{ fontWeight: 600, color: "#9c4a4a" }}>· Désactivée</small>}
+                              </b>
+                              <small>{s.description}</small>
+                            </div>
+                            <span className="managed-duration nalia-tabular"><Clock3 size={13} />{formatDuration(s.duration)}</span>
+                            <strong className="nalia-tabular">{formatMoney(s.price)}</strong>
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                              <button
+                                type="button"
+                                className="remove-manager"
+                                onClick={() => startEditService(s)}
+                                aria-label={`Modifier ${s.name}`}
+                                title="Modifier"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="remove-manager"
+                                onClick={() => toggleServiceActive(s.id)}
+                                aria-label={isInactive ? `Activer ${s.name}` : `Désactiver ${s.name}`}
+                                title={isInactive ? "Réactiver l’offre" : "Désactiver l’offre"}
+                              >
+                                {isInactive ? <Eye size={14} /> : <EyeOff size={14} />}
+                              </button>
+                              <button
+                                type="button"
+                                className="remove-manager"
+                                onClick={() => removeService(s.id)}
+                                aria-label={`Supprimer ${s.name}`}
+                                title="Supprimer"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
                         );
                       })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          )}
-
-          {tab === "services" && (isPrincipal || currentRole === "Catalogue") && (
-            <section className="panel service-manager-panel">
-              <div className="panel-heading">
-                <div><span className="eyebrow">VOTRE SAVOIR-FAIRE</span><h2>Prestations & photos associées</h2></div>
-                <span className="small-muted">{salon.services.length} prestations</span>
-              </div>
-              {salon.services.map(s => (
-                <div className="managed-service" key={s.id}>
-                  {s.photoUrl ? (
-                    <img src={s.photoUrl} alt={s.name} className="service-thumb" />
-                  ) : (
-                    <span className="service-icon"><Scissors size={17} /></span>
                   )}
-                  <div>
-                    <b>{s.name}</b>
-                    <small>{s.description} · {s.category === "maquillage" ? "Maquillage" : "Coiffure"}</small>
-                  </div>
-                  <span className="managed-duration"><Clock3 size={13} />{formatDuration(s.duration)}</span>
-                  <strong>{formatMoney(s.price)}</strong>
-                  <button type="button" className="remove-manager" onClick={() => removeService(s.id)} aria-label={`Supprimer ${s.name}`}>
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              ))}
 
-              <form className="invite-manager" onSubmit={addService}>
-                <div className="invite-title"><Plus size={16} /> Ajouter une prestation (coiffure ou maquillage)</div>
-                <div className="form-row">
-                  <label>Nom<input required value={newServiceName} onChange={e => setNewServiceName(e.target.value)} placeholder="Ex. Tresses boho, Maquillage soirée…" /></label>
-                  <label>Catégorie
-                    <select value={newServiceCategory} onChange={e => setNewServiceCategory(e.target.value as ServiceCategory)}>
-                      <option value="coiffure">Coiffure</option>
-                      <option value="maquillage">Maquillage</option>
-                    </select>
-                  </label>
-                </div>
-                <div className="form-row">
-                  <label>Tarif (FCFA)<input required type="number" min={0} step={500} value={newServicePrice} onChange={e => setNewServicePrice(e.target.value)} /></label>
-                  <label>Durée (minutes)<input required type="number" min={15} step={15} value={newServiceDuration} onChange={e => setNewServiceDuration(e.target.value)} /></label>
-                </div>
-                <label>Description<input value={newServiceDesc} onChange={e => setNewServiceDesc(e.target.value)} placeholder="Détails de la prestation" /></label>
-                <div className="service-photo-picker">
-                  <label className={`button button-secondary button-small ${servicePhotoBusy ? "upload-disabled" : ""}`} htmlFor="new-service-photo">
-                    <Upload size={14} /> {servicePhotoBusy ? "Traitement…" : newServicePhoto ? "Changer la photo" : "Ajouter la photo correspondante (optionnel)"}
-                    <input id="new-service-photo" type="file" accept="image/jpeg,image/png,image/webp" onChange={handleServicePhotoPick} disabled={servicePhotoBusy} style={{ display: "none" }} />
-                  </label>
-                  {newServicePhoto && (
-                    <div className="service-photo-preview">
-                      <img src={newServicePhoto} alt="Aperçu" />
-                      <button type="button" onClick={() => setNewServicePhoto("")} aria-label="Retirer l’aperçu"><X size={13} /></button>
+                  <form className="invite-manager" onSubmit={saveService}>
+                    <div className="invite-title" style={{ justifyContent: "space-between", width: "100%" }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        {editingServiceId ? <Pencil size={15} /> : <Plus size={16} />}
+                        {editingServiceId ? "Modifier la prestation" : `Ajouter une offre ${offersSubTab}`}
+                      </span>
+                      {editingServiceId && (
+                        <button type="button" className="button button-quiet button-small" onClick={() => resetServiceForm(offersSubTab)}>
+                          Annuler
+                        </button>
+                      )}
                     </div>
-                  )}
-                </div>
-                <button className="button button-primary button-small" type="submit" style={{ marginTop: 10 }}>
-                  <Plus size={14} /> Enregistrer la prestation
-                </button>
-              </form>
-            </section>
-          )}
-
-          {tab === "gallery" && (isPrincipal || currentRole === "Catalogue") && (
-            <GalleryManager salon={salon} setData={setData} />
+                    <div className="form-row">
+                      <label>Nom<input required value={newServiceName} onChange={e => setNewServiceName(e.target.value)} placeholder="Ex. Tresses boho, Maquillage soirée…" /></label>
+                      <label>Catégorie
+                        <select value={newServiceCategory} onChange={e => setNewServiceCategory(e.target.value as ServiceCategory)}>
+                          <option value="coiffure">Coiffure</option>
+                          <option value="maquillage">Maquillage</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="form-row">
+                      <label>Tarif (FCFA)<input required type="number" min={0} step={500} value={newServicePrice} onChange={e => setNewServicePrice(e.target.value)} /></label>
+                      <label>Durée (minutes)<input required type="number" min={15} step={15} value={newServiceDuration} onChange={e => setNewServiceDuration(e.target.value)} /></label>
+                    </div>
+                    <label>Description<input value={newServiceDesc} onChange={e => setNewServiceDesc(e.target.value)} placeholder="Détails de la prestation" /></label>
+                    <div className="service-photo-picker">
+                      <label className={`button button-secondary button-small ${servicePhotoBusy ? "upload-disabled" : ""}`} htmlFor="new-service-photo">
+                        <Upload size={14} /> {servicePhotoBusy ? "Traitement…" : newServicePhoto ? "Changer la photo" : "Ajouter une photo (optionnel)"}
+                        <input id="new-service-photo" type="file" accept="image/jpeg,image/png,image/webp" onChange={handleServicePhotoPick} disabled={servicePhotoBusy} style={{ display: "none" }} />
+                      </label>
+                      {newServicePhoto && (
+                        <div className="service-photo-preview">
+                          <img src={newServicePhoto} alt="Aperçu" />
+                          <button type="button" onClick={() => setNewServicePhoto("")} aria-label="Retirer l’aperçu"><X size={13} /></button>
+                        </div>
+                      )}
+                    </div>
+                    <button className="button button-primary button-small nalia-touch-btn" type="submit" style={{ marginTop: 10 }}>
+                      {editingServiceId ? <Check size={14} /> : <Plus size={14} />}
+                      {editingServiceId ? "Enregistrer les modifications" : "Enregistrer la prestation"}
+                    </button>
+                  </form>
+                </section>
+              )}
+            </div>
           )}
 
           {tab === "team" && isPrincipal && (
             <div className="team-layout">
               <section className="panel team-panel">
                 <div className="panel-heading">
-                  <div><span className="eyebrow">ÉQUIPE & ACCÈS PIN</span><h2>Gérants, rôles et disponibilités</h2></div>
-                  <span className="manager-limit">{managerSlotsUsed} / {managerLimit}</span>
+                  <div><span className="eyebrow">Gérantes & accès PIN</span><h2>Gérantes, rôles et créneaux</h2></div>
+                  <span className="manager-limit nalia-tabular">{managerSlotsUsed} / {managerLimit}</span>
                 </div>
                 <p className="team-intro">
-                  Seule la <b>Principale</b> a un accès complet. Chaque membre dispose d’une interface dédiée à son rôle protégée par code PIN.
+                  Seule la <b>Principale</b> a un accès complet. Chaque gérante dispose d’un espace dédié à son rôle, protégé par code PIN.
                 </p>
 
                 <div className="manager-list">
                   {salonManagers.map(m => {
                     const isActive = activeManager?.id === m.id;
+                    const isExpanded = expandedManagerId === m.id || (expandedManagerId === null && isActive);
                     return (
                       <div className="manager-card-expand" key={m.id}>
                         <div className="manager-row">
@@ -960,9 +1632,30 @@ function DashboardInner() {
                               {m.availableDays.length} jours · {m.availableSlots.length} créneaux · {m.pinHash ? "PIN actif" : "Sans PIN"}
                             </small>
                           </div>
-                          <span className={`role-pill role-${m.role.toLowerCase()}`}>
-                            {m.role === "Principale" && <Crown size={11} />} {m.role}
-                          </span>
+                          {m.role === "Principale" ? (
+                            <span className={`role-pill role-${m.role.toLowerCase()}`}>
+                              <Crown size={11} /> {m.role}
+                            </span>
+                          ) : (
+                            <select
+                              aria-label={`Rôle de ${m.name}`}
+                              value={m.role}
+                              onChange={e => updateManagerRole(m.id, e.target.value as Exclude<ManagerRole, "Principale">)}
+                              style={{ height: 34, fontSize: 12, padding: "0 8px", borderRadius: 6, border: "1px solid #dfd7d2", background: "#fff" }}
+                            >
+                              <option value="Planning">Planning</option>
+                              <option value="Accueil">Accueil</option>
+                              <option value="Clientèle">Clientèle</option>
+                              <option value="Catalogue">Catalogue</option>
+                            </select>
+                          )}
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => setExpandedManagerId(isExpanded ? "__none__" : m.id)}
+                          >
+                            <Clock3 size={12} /> Horaires
+                          </button>
                           <button
                             type="button"
                             className="button button-secondary button-small"
@@ -970,11 +1663,6 @@ function DashboardInner() {
                           >
                             <KeyRound size={12} /> PIN
                           </button>
-                          {!isActive && (
-                            <button type="button" className="button button-secondary button-small" onClick={() => setProfileSwitcherOpen(true)}>
-                              Ouvrir
-                            </button>
-                          )}
                           {m.role !== "Principale" && (
                             <button type="button" className="remove-manager" title="Retirer" onClick={() => removeManager(m.id)}>
                               <X size={15} />
@@ -982,7 +1670,7 @@ function DashboardInner() {
                           )}
                         </div>
 
-                        {isActive && (
+                        {isExpanded && (
                           <div className="schedule-editor">
                             <div>
                               <span className="picker-label">Jours de présence</span>
@@ -1056,7 +1744,7 @@ function DashboardInner() {
                   </form>
                 ) : (
                   <div className="limit-reached">
-                    <CheckCircle2 size={17} /> Plafond de {managerLimit} gérants atteint pour l’offre {PLAN_DETAILS[salon.plan].name}.
+                    <CheckCircle2 size={17} /> Plafond de {managerLimit} gérantes atteint pour la formule {PLAN_DETAILS[salon.plan].name}.
                   </div>
                 )}
               </section>
@@ -1075,26 +1763,41 @@ function DashboardInner() {
         </div>
       </main>
 
-      {/* Adaptive mobile bottom nav matching active role */}
+      {/* Single thumb-reach primary action bar above bottom nav for gérante */}
+      {showDashStickyCta && (
+        <div className="nalia-sticky-cta-bar nalia-dash-sticky-cta" role="region" aria-label="Action principale de la gérante">
+          <div className="nalia-sticky-cta-summary">
+            <b className="nalia-tabular">{sortedTodayBookings.length} ticket{sortedTodayBookings.length > 1 ? "s" : ""}</b>
+            <span className="nalia-tabular">{waitingToday} à accueillir</span>
+          </div>
+          <button type="button" className="button button-primary nalia-sticky-cta-btn" onClick={() => setScanOpen(true)}>
+            <ScanLine size={17} aria-hidden="true" />
+            <span>Scanner un ticket</span>
+          </button>
+        </div>
+      )}
+
+      {/* Exact 5-item mobile bottom nav for Principale: Accueil · Planning · Offres · Clients · Équipe */}
       <nav
         className="salon-bottom-nav"
-        aria-label="Navigation espace salon"
-        style={{ gridTemplateColumns: `repeat(${Math.max(2, visibleTabs.length + 1)}, minmax(0, 1fr))` }}
+        aria-label="Navigation espace gérante"
+        style={{
+          gridTemplateColumns: `repeat(${bottomNavTabs.length + (bottomNavTabs.length < 5 ? 1 : 0)}, minmax(0, 1fr))`,
+        }}
       >
-        {visibleTabs.map(item => {
+        {bottomNavTabs.map(item => {
           const Icon = item.icon;
           const active = tab === item.id;
-          const isOffersTab = item.id === "services";
           return (
             <button
               key={item.id}
               type="button"
-              className={`${isOffersTab ? "bottom-nav-featured-btn" : ""} ${active ? "bottom-nav-active" : ""}`}
+              className={active ? "bottom-nav-active" : ""}
               onClick={() => setTab(item.id)}
             >
               <span className="salon-nav-icon">
-                <Icon size={18} />
-                {(item.id === "appointments" || item.id === "checkin") && todayBookings.length > 0 && (
+                <Icon size={19} aria-hidden="true" />
+                {(item.id === "planning" || item.id === "checkin") && todayBookings.length > 0 && (
                   <em className="salon-nav-badge">{todayBookings.length}</em>
                 )}
               </span>
@@ -1102,11 +1805,126 @@ function DashboardInner() {
             </button>
           );
         })}
-        <button type="button" onClick={() => setProfileSwitcherOpen(true)}>
-          <span className="salon-nav-icon"><Lock size={17} /></span>
-          <span>Profil</span>
-        </button>
+        {bottomNavTabs.length < 5 && (
+          hasOverflowTabs ? (
+            <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="Plus d’options">
+              <span className="salon-nav-icon"><Menu size={19} aria-hidden="true" /></span>
+              <span>Menu</span>
+            </button>
+          ) : (
+            <button type="button" onClick={() => setProfileSwitcherOpen(true)}>
+              <span className="salon-nav-icon"><Lock size={18} aria-hidden="true" /></span>
+              <span>Profil</span>
+            </button>
+          )
+        )}
       </nav>
+
+      {addBookingOpen && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setAddBookingOpen(false)}>
+          <section className="scan-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="scan-modal-head">
+              <span className="eyebrow">AJOUTER UN RDV · {formatDateFr(planningDate)}</span>
+              <button type="button" onClick={() => setAddBookingOpen(false)} aria-label="Fermer"><X size={19} /></button>
+            </div>
+            <h3>Nouveau rendez-vous au salon</h3>
+            <form className="stacked-form" onSubmit={addManualBooking} style={{ marginTop: 12 }}>
+              <label>
+                Prestation
+                <select
+                  required
+                  value={manualServiceId || salon.services.find(s => s.active !== false)?.id || ""}
+                  onChange={e => setManualServiceId(e.target.value)}
+                >
+                  {salon.services
+                    .filter(s => s.active !== false)
+                    .map(s => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({formatDuration(s.duration)} · {formatMoney(s.price)})
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <div className="form-row">
+                <label>
+                  Heure
+                  <select value={manualTime} onChange={e => setManualTime(e.target.value)}>
+                    {DEFAULT_SLOTS.map(slot => (
+                      <option key={slot} value={slot}>{slot}</option>
+                    ))}
+                  </select>
+                </label>
+                {isPrincipal && (
+                  <label>
+                    Gérante
+                    <select value={manualStylist} onChange={e => setManualStylist(e.target.value)}>
+                      <option value="any">Première disponible</option>
+                      {salonManagers.map(m => (
+                        <option key={m.id} value={m.name}>{m.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+              <label>
+                Nom de la cliente
+                <input required value={manualClientName} onChange={e => setManualClientName(e.target.value)} placeholder="Prénom et nom" />
+              </label>
+              <label>
+                Téléphone
+                <input required type="tel" value={manualClientPhone} onChange={e => setManualClientPhone(e.target.value)} placeholder="+221 77 …" />
+              </label>
+              {manualBookingError && <p className="nalia-error-box" role="alert">{manualBookingError}</p>}
+              <button className="button button-primary button-wide nalia-touch-btn" type="submit">
+                Enregistrer le RDV
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {blockRangeOpen && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setBlockRangeOpen(false)}>
+          <section className="scan-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="scan-modal-head">
+              <span className="eyebrow">BLOQUER UNE PLAGE · {formatDateFr(planningDate)}</span>
+              <button type="button" onClick={() => setBlockRangeOpen(false)} aria-label="Fermer"><X size={19} /></button>
+            </div>
+            <h3>Rendre un créneau indisponible</h3>
+            <form className="stacked-form" onSubmit={addBlockedRange} style={{ marginTop: 12 }}>
+              {isPrincipal && (
+                <label>
+                  Concerne
+                  <select value={blockManager} onChange={e => setBlockManager(e.target.value)}>
+                    <option value="all">Tout le salon</option>
+                    {salonManagers.map(m => (
+                      <option key={m.id} value={m.name}>{m.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <div className="form-row">
+                <label>
+                  Début
+                  <input required type="time" value={blockStart} onChange={e => setBlockStart(e.target.value)} />
+                </label>
+                <label>
+                  Fin
+                  <input required type="time" value={blockEnd} onChange={e => setBlockEnd(e.target.value)} />
+                </label>
+              </div>
+              <label>
+                Motif (optionnel)
+                <input value={blockReason} onChange={e => setBlockReason(e.target.value)} placeholder="Ex. Pause déjeuner, formation…" />
+              </label>
+              {blockError && <p className="nalia-error-box" role="alert">{blockError}</p>}
+              <button className="button button-primary button-wide nalia-touch-btn" type="submit">
+                Bloquer cette plage
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
 
       {salon.plan === "free" && (
         <SubscriptionFloat
@@ -1273,7 +2091,7 @@ function UpgradePlanModal({
               >
                 <div>
                   <strong>{detail.name} {detail.badge ? `· ${detail.badge}` : ""}</strong>
-                  <small>{formatClientLimit(planId)} · {detail.managerLimit} gérants</small>
+                  <small>{formatClientLimit(planId)} · {detail.managerLimit} gérantes</small>
                 </div>
                 <span className="upgrade-plan-price">
                   {formatMoney(detail.price)}<small>{detail.period}</small>

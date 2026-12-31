@@ -169,7 +169,7 @@ function GuestProfileView() {
               </Link>
             </div>
             <p className="guest-pro-note">
-              Vous êtes gérant d’un salon ? <Link href="/inscrire">Inscrire mon salon</Link>
+              Vous êtes gérante d’un salon ? <Link href="/inscrire">Inscrire mon salon</Link>
             </p>
           </section>
 

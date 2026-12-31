@@ -189,7 +189,7 @@ export const appRouter = router({
     })),
   }),
   booking: router({
-    create: protectedProcedure.input(z.object({
+    create: publicProcedure.input(z.object({
       salonCode: publicCode,
       serviceId: z.number().int().positive(),
       date: bookingDate,
@@ -202,7 +202,7 @@ export const appRouter = router({
     })).mutation(async ({ input, ctx }) => {
       const rate = checkRateLimit(`booking:${getClientIp(ctx.req)}`, 15, 10 * 60 * 1000);
       if (!rate.allowed) {
-        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de réservations en peu de temps. Réessayez plus tard." });
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de réservations en peu de temps. Patientez quelques minutes avant de réessayer." });
       }
       try {
         const result = await createPublicBooking({
@@ -210,7 +210,7 @@ export const appRouter = router({
           serviceId: input.serviceId,
           clientName: input.clientName,
           clientPhone: input.clientPhone,
-          clientEmail: input.clientEmail || ctx.user.email || undefined,
+          clientEmail: input.clientEmail || ctx.user?.email || undefined,
           stylist: input.stylist,
           durationMinutes: input.durationMinutes,
           startsAt: parseStartsAt(input.date, input.time),
@@ -219,12 +219,12 @@ export const appRouter = router({
       } catch (error) {
         const code = error instanceof Error ? error.message : "UNKNOWN";
         const messages: Record<string, string> = {
-          SALON_NOT_FOUND: "Ce salon n’est plus disponible.",
-          SERVICE_NOT_FOUND: "Cette prestation n’est plus disponible.",
-          SLOT_UNAVAILABLE: "Ce créneau vient d’être réservé. Choisissez-en un autre.",
-          PHONE_INVALID: "Vérifiez le numéro de téléphone.",
-          NAME_INVALID: "Saisissez votre nom complet.",
-          DATE_IN_PAST: "Choisissez une date à venir.",
+          SALON_NOT_FOUND: "Ce salon n’est plus disponible. Choisissez un autre salon.",
+          SERVICE_NOT_FOUND: "Cette prestation n’est plus disponible. Choisissez-en une autre.",
+          SLOT_UNAVAILABLE: "Ce créneau vient d’être pris. Choisissez-en un autre.",
+          PHONE_INVALID: "Vérifiez votre numéro de téléphone (au moins 8 chiffres).",
+          NAME_INVALID: "Indiquez votre prénom ou votre nom pour préparer votre ticket.",
+          DATE_IN_PAST: "Ce créneau est déjà passé. Choisissez une heure à venir.",
         };
         if (messages[code]) throw new TRPCError({ code: "CONFLICT", message: messages[code] });
         throw error;

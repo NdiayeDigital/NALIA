@@ -1,14 +1,82 @@
 import { useMemo, useState } from "react";
 import { Link, useLocation, useRoute } from "wouter";
-import { ArrowLeft, ArrowRight, Check, Clock3, Heart, MapPin, Phone, QrCode, Scissors, Search, ShieldCheck, Sparkles, User } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Clock3,
+  Heart,
+  MapPin,
+  Phone,
+  QrCode,
+  Scissors,
+  Search,
+  Sparkles,
+  User,
+} from "lucide-react";
 import { Footer, Header } from "@/components/Site";
+import { OfflineBanner, ScreenStatePanel, useNetworkStatus } from "@/components/ScreenState";
 import { useAuthSession } from "@/contexts/AuthContext";
 import QrScannerModal, { extractSalonCodeFromQr } from "@/components/QrScannerModal";
 import { readClientProfile, toggleFavoriteSalon } from "@/lib/clientProfile";
-import { DEFAULT_SLOTS, formatDuration, formatMoney, LAST_TICKET_KEY, makeId, useDemo } from "@/lib/demoStore";
+import {
+  DEFAULT_SLOTS,
+  formatDuration,
+  formatMoney,
+  LAST_TICKET_KEY,
+  makeId,
+  useDemo,
+} from "@/lib/demoStore";
+import {
+  findFirstFreeManager,
+  getCandidateSlotsForDay,
+  getNextAvailableSlot,
+  isSlotBlocked as isSlotBlockedByRules,
+} from "@/lib/availability";
+import {
+  formatDateFr,
+  getUpcomingDakarDays,
+} from "@/lib/locale";
+
+const GUEST_FAVS_KEY = "nalia-guest-favorites";
+const GUEST_CONTACT_KEY = "nalia-guest-contact";
+
+function readGuestFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(GUEST_FAVS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveGuestContact(name: string, phone: string) {
+  try {
+    localStorage.setItem(GUEST_CONTACT_KEY, JSON.stringify({ name, phone }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readGuestContact(): { name: string; phone: string } {
+  try {
+    const raw = localStorage.getItem(GUEST_CONTACT_KEY);
+    if (!raw) return { name: "", phone: "" };
+    const parsed = JSON.parse(raw) as { name?: string; phone?: string };
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : "",
+      phone: typeof parsed.phone === "string" ? parsed.phone : "",
+    };
+  } catch {
+    return { name: "", phone: "" };
+  }
+}
 
 export function SalonSearch() {
-  const { data } = useDemo();
+  const { data, isReady, storageError } = useDemo();
+  const isOnline = useNetworkStatus();
   const [query, setQuery] = useState("");
   const [, navigate] = useLocation();
   const [scannerOpen, setScannerOpen] = useState(false);
@@ -54,31 +122,39 @@ export function SalonSearch() {
   return (
     <div className="page-frame">
       <Header active="find" />
-      <main className="search-page">
-        <Link href="/" className="back-link"><ArrowLeft size={15} /> Accueil</Link>
+      <main className="search-page nalia-mobile-main">
+        <OfflineBanner />
+        <Link href="/" className="back-link nalia-touch-link">
+          <ArrowLeft size={16} aria-hidden="true" /> Accueil
+        </Link>
 
         <section className="search-hero-box">
-          <span className="eyebrow">Trouver un salon ou un coiffeur</span>
-          <h1>Réservez en <em>3 secondes.</em></h1>
-          <p>Recherchez par nom, coiffeur, ville ou code — ou scannez directement le QR code affiché au salon.</p>
+          <span className="eyebrow">Trouver un salon</span>
+          <h1>Réservez sans créer de compte.</h1>
+          <p>
+            Entrez le nom, la ville, la gérante ou le code du salon pour choisir votre prestation et votre créneau.
+          </p>
 
           <form onSubmit={handleSubmit} className="smart-search-form">
             <div className="smart-search-input">
-              <Search size={19} />
+              <Search size={19} aria-hidden="true" />
               <input
                 aria-label="Rechercher un salon"
-                placeholder="Nom du salon, coiffeur, ville ou code"
+                placeholder="Nom, ville, gérante ou code"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
+                autoComplete="off"
               />
-              <button type="submit" className="button button-primary button-small">Chercher</button>
+              <button type="submit" className="button button-primary nalia-touch-btn">
+                Chercher
+              </button>
             </div>
             <button
               type="button"
-              className="button button-secondary scan-salon-btn"
+              className="button button-secondary scan-salon-btn nalia-touch-btn"
               onClick={() => setScannerOpen(true)}
             >
-              <QrCode size={18} /> Scanner le QR code du salon
+              <QrCode size={18} aria-hidden="true" /> Scanner le QR du salon
             </button>
           </form>
         </section>
@@ -86,23 +162,49 @@ export function SalonSearch() {
         <section className="salon-directory" aria-label="Salons disponibles">
           <div className="directory-head">
             <h2>{query.trim() ? `Résultats (${filteredSalons.length})` : "Salons disponibles"}</h2>
-            <span className="small-muted">Appuyez sur un salon pour réserver</span>
+            <span className="small-muted">Touchez un salon pour voir ses prestations</span>
           </div>
 
-          {filteredSalons.length === 0 ? (
-            <div className="admin-empty">
-              {approvedSalons.length === 0 ? (
-                <>
-                  <p>Aucun salon validé n’est encore publié.</p>
-                  <Link href="/inscrire" className="button button-primary button-small">Inscrire le premier salon</Link>
-                </>
-              ) : (
-                <>
-                  <p>Aucun salon trouvé pour « {query} ».</p>
-                  <button type="button" className="button button-secondary button-small" onClick={() => setQuery("")}>Voir tous les salons</button>
-                </>
-              )}
-            </div>
+          {!isReady ? (
+            <ScreenStatePanel
+              kind="loading"
+              title="Chargement des salons"
+              message="Nous récupérons les salons disponibles."
+            />
+          ) : storageError ? (
+            <ScreenStatePanel
+              kind="error"
+              title="Lecture impossible"
+              message={storageError}
+              actionLabel="Recharger la page"
+              onAction={() => window.location.reload()}
+            />
+          ) : !isOnline && approvedSalons.length === 0 ? (
+            <ScreenStatePanel
+              kind="offline"
+              title="Connexion absente"
+              message="Aucun salon n’est enregistré sur ce téléphone. Reconnectez-vous pour trouver un salon et réserver un créneau."
+              actionLabel="Réessayer"
+              onAction={() => window.location.reload()}
+            />
+          ) : filteredSalons.length === 0 ? (
+            approvedSalons.length === 0 ? (
+              <ScreenStatePanel
+                kind="empty"
+                title="Aucun salon disponible pour le moment"
+                message="Vous tenez un salon ? Inscrivez-le pour afficher vos prestations et recevoir vos tickets."
+                actionLabel="Inscrire mon salon"
+                onAction={() => navigate("/inscrire")}
+              />
+            ) : (
+              <ScreenStatePanel
+                kind="empty"
+                title={`Aucun résultat pour « ${query} »`}
+                message="Vérifiez l’orthographe ou essayez la ville ou le code indiqué au salon."
+                actionLabel="Voir tous les salons"
+                onAction={() => setQuery("")}
+              />
+            )
           ) : (
             <div className="directory-grid">
               {filteredSalons.map(salon => {
@@ -110,21 +212,55 @@ export function SalonSearch() {
                 const hasHair = salon.services.some(s => s.category === "coiffure");
                 const hasMakeup = salon.services.some(s => s.category === "maquillage");
                 const cover = salon.portfolioPhotos[0]?.imageUrl;
+                const nextSlot = getNextAvailableSlot({
+                  salon,
+                  managers: data.managers,
+                  bookings: data.bookings,
+                  blockedRanges: data.blockedRanges,
+                });
                 return (
-                  <Link key={salon.id} href={`/salon/${encodeURIComponent(salon.code)}`} className="directory-card">
+                  <Link
+                    key={salon.id}
+                    href={`/salon/${encodeURIComponent(salon.code)}`}
+                    className="directory-card"
+                  >
                     <div className="directory-photo">
-                      {cover ? <img src={cover} alt={salon.name} loading="lazy" /> : <Scissors size={28} />}
+                      {cover ? (
+                        <img
+                          src={cover}
+                          alt={salon.name}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <Scissors size={28} aria-hidden="true" />
+                      )}
                       <span className="directory-code">{salon.code}</span>
                     </div>
                     <div className="directory-body">
                       <h3>{salon.name}</h3>
-                      <p className="directory-loc"><MapPin size={13} /> {salon.address || salon.city}</p>
-                      <div className="directory-tags">
-                        {hasHair && <span>Coiffure</span>}
-                        {hasMakeup && <span>Maquillage</span>}
-                        {managers.length > 0 && <span>{managers.length} coiffeur{managers.length > 1 ? "s" : ""}</span>}
-                      </div>
-                      <span className="directory-cta">Réserver <ArrowRight size={14} /></span>
+                      <p className="directory-loc">
+                        <MapPin size={15} aria-hidden="true" /> {salon.city}{salon.address ? ` · ${salon.address}` : ""}
+                      </p>
+                      <p className="nalia-meta-line nalia-tabular">
+                        <Clock3 size={14} aria-hidden="true" style={{ display: "inline", verticalAlign: "-2px", marginRight: 4 }} />
+                        {nextSlot ? `Prochain créneau : ${nextSlot.label}` : "Complet sur 7 jours"}
+                      </p>
+                      <p className="nalia-meta-line" style={{ marginTop: -4 }}>
+                        {[
+                          hasHair ? "Coiffure" : null,
+                          hasMakeup ? "Maquillage" : null,
+                          managers.length > 0
+                            ? `${managers.length} gérante${managers.length > 1 ? "s" : ""}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || `${salon.services.filter(s => s.active !== false).length} prestation${salon.services.length > 1 ? "s" : ""}`}
+                      </p>
+                      <span className="directory-cta">
+                        Réserver <ArrowRight size={16} aria-hidden="true" />
+                      </span>
                     </div>
                   </Link>
                 );
@@ -132,7 +268,6 @@ export function SalonSearch() {
             </div>
           )}
         </section>
-
       </main>
       <Footer />
 
@@ -146,31 +281,13 @@ export function SalonSearch() {
   );
 }
 
-function nextDays() {
-  return Array.from({ length: 7 }, (_, i) => {
-    const date = new Date();
-    date.setDate(date.getDate() + i);
-    return {
-      date: date.toISOString().slice(0, 10),
-      dayOfWeek: date.getDay(),
-      weekday: new Intl.DateTimeFormat("fr-FR", { weekday: "short" }).format(date).replace(".", ""),
-      number: date.getDate(),
-      month: new Intl.DateTimeFormat("fr-FR", { month: "short" }).format(date).replace(".", ""),
-    };
-  });
-}
-
-function toMinutes(hhmm: string) {
-  const [h, m] = hhmm.split(":").map(Number);
-  return (h || 0) * 60 + (m || 0);
-}
-
 export function SalonPublic() {
   const [, params] = useRoute("/salon/:code");
   const code = decodeURIComponent(params?.code ?? "").toUpperCase();
   const [, navigate] = useLocation();
-  const { data, setData, addNotification } = useDemo();
-  const { isAuthenticated, user } = useAuthSession();
+  const { data, isReady, storageError, setData, addNotification } = useDemo();
+  const { user } = useAuthSession();
+  const isOnline = useNetworkStatus();
 
   const salon = useMemo(
     () => data.salons.find(item => item.code.toUpperCase() === code && item.status === "approved"),
@@ -181,39 +298,56 @@ export function SalonPublic() {
     [data.managers, code],
   );
 
-  const days = useMemo(() => nextDays(), []);
+  const days = useMemo(() => getUpcomingDakarDays(7), []);
   const [serviceId, setServiceId] = useState("");
   const [selectedHairstyle, setSelectedHairstyle] = useState<{ title: string; durationMinutes: number } | null>(null);
   const [selectedStylist, setSelectedStylist] = useState<string>("any");
   const [categoryFilter, setCategoryFilter] = useState<"all" | "coiffure" | "maquillage">("all");
   const [date, setDate] = useState(days[0].date);
   const [time, setTime] = useState("");
+
   const savedProfile = useMemo(() => readClientProfile(user?.openId), [user?.openId]);
-  const [name, setName] = useState(savedProfile?.fullName || user?.name || "");
-  const [phone, setPhone] = useState(savedProfile?.phone || user?.phone || "");
+  const guestContact = useMemo(() => readGuestContact(), []);
+  const [name, setName] = useState(savedProfile?.fullName || user?.name || guestContact.name);
+  const [phone, setPhone] = useState(savedProfile?.phone || user?.phone || guestContact.phone);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [galleryCategory, setGalleryCategory] = useState("Toutes");
-  const [favCodes, setFavCodes] = useState<string[]>(() => savedProfile?.favoriteSalonCodes ?? []);
+
+  const [favCodes, setFavCodes] = useState<string[]>(() =>
+    user ? savedProfile?.favoriteSalonCodes ?? [] : readGuestFavorites(),
+  );
   const isFavorite = favCodes.includes(code);
 
   const handleToggleFavorite = () => {
-    if (!user) {
-      navigate(`/connexion?next=${encodeURIComponent(`/salon/${code}`)}`);
+    if (user) {
+      const updated = toggleFavoriteSalon(user.openId, code);
+      setFavCodes(updated);
       return;
     }
-    const updated = toggleFavoriteSalon(user.openId, code);
-    setFavCodes(updated);
+    const next = favCodes.includes(code)
+      ? favCodes.filter(c => c !== code)
+      : [code, ...favCodes];
+    setFavCodes(next);
+    try {
+      localStorage.setItem(GUEST_FAVS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
   };
 
+  const activeServices = useMemo(
+    () => (salon ? salon.services.filter(item => item.active !== false) : []),
+    [salon],
+  );
+
   const visibleServices = useMemo(() => {
-    if (!salon) return [];
-    if (categoryFilter === "all") return salon.services;
-    return salon.services.filter(item => item.category === categoryFilter);
-  }, [salon, categoryFilter]);
+    if (categoryFilter === "all") return activeServices;
+    return activeServices.filter(item => item.category === categoryFilter);
+  }, [activeServices, categoryFilter]);
 
-  const service = salon?.services.find(s => s.id === serviceId) ?? salon?.services[0];
+  const service = activeServices.find(s => s.id === serviceId) ?? activeServices[0];
   const effectiveDuration = selectedHairstyle?.durationMinutes ?? service?.duration ?? 60;
-
   const selectedDayObj = days.find(d => d.date === date) ?? days[0];
 
   const salonBookingsForDate = useMemo(
@@ -221,65 +355,74 @@ export function SalonPublic() {
     [data.bookings, code, date],
   );
 
-  // Union of slots available for chosen manager (or any manager working that day)
-  const candidateSlots = useMemo(() => {
-    const activeManagers = selectedStylist === "any"
-      ? salonManagers.filter(m => m.availableDays.includes(selectedDayObj.dayOfWeek))
-      : salonManagers.filter(m => m.name === selectedStylist && m.availableDays.includes(selectedDayObj.dayOfWeek));
+  const candidateSlots = useMemo(
+    () => getCandidateSlotsForDay(salonManagers, selectedStylist, selectedDayObj.dayOfWeek),
+    [salonManagers, selectedStylist, selectedDayObj.dayOfWeek],
+  );
 
-    if (activeManagers.length === 0) {
-      return selectedStylist === "any" ? DEFAULT_SLOTS : [];
-    }
-    const slotSet = new Set<string>();
-    activeManagers.forEach(m => m.availableSlots.forEach(slot => slotSet.add(slot)));
-    return Array.from(slotSet).sort();
-  }, [salonManagers, selectedStylist, selectedDayObj.dayOfWeek]);
+  const isSlotBlocked = (slot: string) =>
+    isSlotBlockedByRules({
+      slot,
+      duration: effectiveDuration,
+      date,
+      selectedStylist,
+      salonCode: code,
+      salonManagers,
+      bookingsForDate: salonBookingsForDate,
+      blockedRanges: data.blockedRanges,
+    });
 
-  const isSlotBlocked = (slot: string) => {
-    const startMin = toMinutes(slot);
-    const endMin = startMin + effectiveDuration;
-
-    // Block past slots today
-    const now = new Date();
-    const todayIso = now.toISOString().slice(0, 10);
-    if (date === todayIso) {
-      const nowMin = now.getHours() * 60 + now.getMinutes();
-      if (startMin <= nowMin) return true;
-    }
-
-    const targets = selectedStylist === "any"
-      ? salonManagers.filter(m => m.availableDays.includes(selectedDayObj.dayOfWeek) && m.availableSlots.includes(slot))
-      : salonManagers.filter(m => m.name === selectedStylist);
-
-    if (targets.length === 0) {
-      return salonBookingsForDate.some(b => {
-        const bs = toMinutes(b.time);
-        const be = bs + b.duration;
-        return startMin < be && endMin > bs;
-      });
-    }
-
-    // Slot is blocked only if ALL candidate managers are busy during [startMin, endMin]
-    return targets.every(manager =>
-      salonBookingsForDate.some(b => {
-        if (b.stylist !== manager.name) return false;
-        const bs = toMinutes(b.time);
-        const be = bs + b.duration;
-        return startMin < be && endMin > bs;
-      }),
+  if (!isReady) {
+    return (
+      <div className="page-frame">
+        <Header active="find" />
+        <main className="salon-page nalia-mobile-main">
+          <ScreenStatePanel
+            kind="loading"
+            title="Chargement du salon"
+            message="Nous préparons les prestations et les créneaux disponibles."
+          />
+        </main>
+        <Footer />
+      </div>
     );
-  };
+  }
+
+  if (storageError) {
+    return (
+      <div className="page-frame">
+        <Header active="find" />
+        <main className="salon-page nalia-mobile-main">
+          <ScreenStatePanel
+            kind="error"
+            title="Impossible d’ouvrir ce salon"
+            message={storageError}
+            actionLabel="Recharger la page"
+            onAction={() => window.location.reload()}
+          />
+        </main>
+        <Footer />
+      </div>
+    );
+  }
 
   if (!salon) {
     return (
       <div className="page-frame">
         <Header active="find" />
-        <main className="not-found-salon">
-          <div className="empty-mark"><Search size={24} /></div>
-          <span className="eyebrow">Salon introuvable</span>
-          <h1>Ce code n’a pas encore de fauteuil.</h1>
-          <p>Le code peut être incorrect, ou le salon attend encore sa validation.</p>
-          <Link className="button button-primary" href="/salon">Voir les salons disponibles <ArrowRight size={16} /></Link>
+        <main className="not-found-salon nalia-mobile-main">
+          <OfflineBanner />
+          <ScreenStatePanel
+            kind={isOnline ? "empty" : "offline"}
+            title={isOnline ? `Code « ${code || "—"} » introuvable` : "Salon indisponible hors ligne"}
+            message={
+              isOnline
+                ? "Ce code est incorrect ou le salon n’est pas encore validé. Choisissez un autre salon dans la liste."
+                : "Ce salon n’est pas enregistré sur votre téléphone. Reconnectez-vous pour consulter ses créneaux."
+            }
+            actionLabel="Voir les salons disponibles"
+            onAction={() => navigate("/salon")}
+          />
         </main>
         <Footer />
       </div>
@@ -288,13 +431,23 @@ export function SalonPublic() {
 
   const photos = salon.portfolioPhotos;
   const categories = salon.portfolioCategories;
-  const visiblePhotos = galleryCategory === "Toutes" ? photos : photos.filter(photo => photo.category === galleryCategory);
+  const visiblePhotos =
+    galleryCategory === "Toutes" ? photos : photos.filter(photo => photo.category === galleryCategory);
 
-  const chooseHairstyle = (photo: { title: string; durationMinutes: number; category: string; serviceType?: "coiffure" | "maquillage"; linkedServiceId?: string }) => {
-    const linked = photo.linkedServiceId ? salon.services.find(s => s.id === photo.linkedServiceId) : undefined;
+  const chooseHairstyle = (photo: {
+    title: string;
+    durationMinutes: number;
+    category: string;
+    serviceType?: "coiffure" | "maquillage";
+    linkedServiceId?: string;
+  }) => {
+    const linked = photo.linkedServiceId
+      ? salon.services.find(s => s.id === photo.linkedServiceId)
+      : undefined;
     const effectiveMin = linked?.duration ?? photo.durationMinutes;
     setSelectedHairstyle({ title: photo.title, durationMinutes: effectiveMin });
     setTime("");
+    setError("");
     if (linked) {
       setServiceId(linked.id);
     } else {
@@ -305,33 +458,58 @@ export function SalonPublic() {
     document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const book = (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!isAuthenticated || !user) {
-      navigate(`/connexion?next=${encodeURIComponent(`/salon/${code}`)}`);
-      return;
-    }
-    if (!service || !time) {
-      setError("Choisissez une prestation et un créneau disponible.");
-      return;
-    }
-    if (name.trim().length < 2 || phone.trim().length < 8) {
-      setError("Indiquez votre nom et un numéro de téléphone valide.");
+  const confirmBooking = () => {
+    if (submitting) return;
+    setError("");
+
+    if (!isOnline) {
+      setError("Vous êtes hors ligne. Reconnectez-vous puis appuyez à nouveau pour réserver votre créneau.");
       return;
     }
 
-    // Resolve actual stylist when client chose "any"
-    let assignedStylist = selectedStylist;
-    if (assignedStylist === "any") {
-      const startMin = toMinutes(time);
-      const endMin = startMin + effectiveDuration;
-      const freeManager = salonManagers.find(m =>
-        m.availableDays.includes(selectedDayObj.dayOfWeek) &&
-        m.availableSlots.includes(time) &&
-        !salonBookingsForDate.some(b => b.stylist === m.name && startMin < toMinutes(b.time) + b.duration && endMin > toMinutes(b.time)),
-      );
-      assignedStylist = freeManager?.name ?? salonManagers[0]?.name ?? "Équipe du salon";
+    if (!service) {
+      setError("Choisissez d’abord une prestation.");
+      document.getElementById("services-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
     }
+    if (!time) {
+      setError("Choisissez un créneau libre pour continuer.");
+      document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (isSlotBlocked(time)) {
+      setTime("");
+      setError("Ce créneau vient d’être pris. Choisissez-en un autre.");
+      return;
+    }
+    const trimmedName = name.trim();
+    const digitsCount = phone.replace(/\D/g, "").length;
+    if (trimmedName.length < 2) {
+      setError("Indiquez votre prénom pour préparer votre ticket.");
+      document.getElementById("booking-name-input")?.focus();
+      return;
+    }
+    if (digitsCount < 8) {
+      setError("Indiquez un numéro de téléphone valide (au moins 8 chiffres).");
+      document.getElementById("booking-phone-input")?.focus();
+      return;
+    }
+
+    setSubmitting(true);
+
+    // Resolve actual gérante when client chose "Première libre"
+    const assignedStylist =
+      selectedStylist === "any"
+        ? findFirstFreeManager({
+            slot: time,
+            duration: effectiveDuration,
+            date,
+            salonCode: salon.code,
+            salonManagers,
+            bookingsForDate: salonBookingsForDate,
+            blockedRanges: data.blockedRanges,
+          })
+        : selectedStylist;
 
     const reference = `NL-${makeId()}`;
     const token = `${makeId().toLowerCase()}${makeId().toLowerCase()}${makeId().toLowerCase()}`;
@@ -349,196 +527,336 @@ export function SalonPublic() {
       stylist: assignedStylist,
       date,
       time,
-      clientName: name.trim(),
+      clientName: trimmedName,
       clientPhone: phone.trim(),
-      clientOpenId: user.openId,
+      clientOpenId: user?.openId,
       status: "confirmed" as const,
     };
 
     setData(prev => ({ ...prev, bookings: [newBooking, ...prev.bookings] }));
+    saveGuestContact(trimmedName, phone.trim());
     addNotification({
-      title: "Nouvelle réservation",
-      body: `${newBooking.clientName} · ${serviceLabel} avec ${assignedStylist} le ${date} à ${time}.`,
+      title: "Nouveau ticket confirmé",
+      body: `${newBooking.clientName} · ${serviceLabel} avec ${assignedStylist} le ${formatDateFr(date)} à ${time}.`,
       audience: "salon",
       salonCode: salon.code,
       kind: "booking_reminder",
       targetUrl: "/gestion",
     });
 
+    const startsAtIso = `${date}T${time}:00.000Z`;
+    const endsAtIso = new Date(new Date(startsAtIso).getTime() + effectiveDuration * 60_000).toISOString();
     try {
-      localStorage.setItem(LAST_TICKET_KEY, JSON.stringify({
-        reference,
-        token,
-        salonCode: salon.code,
-        salonName: salon.name,
-        salonAddress: salon.address || salon.city,
-        serviceName: serviceLabel,
-        duration: effectiveDuration,
-        price: service.price,
-        stylist: assignedStylist,
-        startsAt: `${date}T${time}:00.000Z`,
-        endsAt: new Date(new Date(`${date}T${time}:00.000Z`).getTime() + effectiveDuration * 60_000).toISOString(),
-        clientName: name.trim(),
-        clientPhone: phone.trim(),
-        status: "confirmed",
-        savedAt: new Date().toISOString(),
-      }));
+      localStorage.setItem(
+        LAST_TICKET_KEY,
+        JSON.stringify({
+          reference,
+          token,
+          salonCode: salon.code,
+          salonName: salon.name,
+          salonAddress: salon.address || salon.city,
+          serviceName: serviceLabel,
+          duration: effectiveDuration,
+          price: service.price,
+          stylist: assignedStylist,
+          startsAt: startsAtIso,
+          endsAt: endsAtIso,
+          clientName: trimmedName,
+          clientPhone: phone.trim(),
+          status: "confirmed",
+          savedAt: new Date().toISOString(),
+        }),
+      );
     } catch {
       // ignore storage errors
     }
 
+    setSubmitting(false);
     navigate(`/ticket/${encodeURIComponent(reference)}?token=${encodeURIComponent(token)}`);
   };
 
+  const handleFormSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    confirmBooking();
+  };
+
+  const handleStickyAction = () => {
+    if (!service) {
+      document.getElementById("services-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (!time) {
+      document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (name.trim().length < 2) {
+      document.getElementById("booking-name-input")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      document.getElementById("booking-name-input")?.focus();
+      return;
+    }
+    if (phone.replace(/\D/g, "").length < 8) {
+      document.getElementById("booking-phone-input")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      document.getElementById("booking-phone-input")?.focus();
+      return;
+    }
+    confirmBooking();
+  };
+
+  const canConfirmNow = Boolean(service && time && name.trim().length >= 2 && phone.replace(/\D/g, "").length >= 8 && isOnline);
+  const stickyLabel = !service
+    ? "Choisir prestation"
+    : !time
+      ? "Choisir créneau"
+      : !canConfirmNow && !isOnline
+        ? "Hors ligne"
+        : canConfirmNow
+          ? "Confirmer le ticket"
+          : "Mes coordonnées";
+
+  const availableSlotCount = candidateSlots.filter(slot => !isSlotBlocked(slot)).length;
+
   return (
-    <div className="page-frame">
+    <div className="page-frame nalia-has-sticky-cta">
       <Header active="find" />
-      <main className="salon-page">
-        <Link href="/salon" className="back-link"><ArrowLeft size={15} /> Tous les salons</Link>
+      <main className="salon-page nalia-mobile-main">
+        <OfflineBanner />
+        <Link href="/salon" className="back-link nalia-touch-link">
+          <ArrowLeft size={16} aria-hidden="true" /> Tous les salons
+        </Link>
+
         <section className="salon-cover">
-          <div className="salon-monogram">{salon.name.slice(0, 1)}</div>
+          <div className="salon-monogram" aria-hidden="true">
+            {salon.name.slice(0, 1)}
+          </div>
           <div className="salon-cover-copy">
-            <span className="eyebrow">SALON VALIDÉ · {salon.code}</span>
+            <span className="eyebrow">Salon validé · {salon.code}</span>
             <h1>{salon.name}</h1>
-            <p><MapPin size={15} />{salon.address || salon.city}</p>
+            <p>
+              <MapPin size={16} aria-hidden="true" /> {salon.address || salon.city}
+            </p>
           </div>
           <button
             type="button"
-            className={`salon-fav-btn ${isFavorite ? "salon-fav-active" : ""}`}
+            className={`salon-fav-btn nalia-touch-btn ${isFavorite ? "salon-fav-active" : ""}`}
             onClick={handleToggleFavorite}
             aria-pressed={isFavorite}
-            title={isFavorite ? "Retirer des favoris" : "Ajouter aux favoris"}
+            title={isFavorite ? "Retirer des favoris" : "Enregistrer ce salon"}
           >
-            <Heart size={16} fill={isFavorite ? "currentColor" : "none"} />
-            <span>{isFavorite ? "Favori" : "Enregistrer"}</span>
+            <Heart size={18} fill={isFavorite ? "currentColor" : "none"} aria-hidden="true" />
+            <span>{isFavorite ? "Favori" : "Garder"}</span>
           </button>
         </section>
 
-        {photos.length > 0 && (
-          <section className="hairstyle-gallery" aria-labelledby="hairstyle-gallery-title">
-            <div className="hairstyle-gallery-heading">
-              <div>
-                <span className="eyebrow">COIFFURES & DURÉES ESTIMÉES</span>
-                <h2 id="hairstyle-gallery-title">Choisissez un modèle pour ajuster le créneau.</h2>
-              </div>
-              <span className="small-muted">{photos.length} modèles</span>
-            </div>
-            <div className="public-gallery-filters" role="group" aria-label="Filtrer les coiffures par catégorie">
-              <button className={galleryCategory === "Toutes" ? "gallery-filter-active" : ""} onClick={() => setGalleryCategory("Toutes")}>Toutes</button>
-              {categories.map(category => (
-                <button key={category} className={galleryCategory === category ? "gallery-filter-active" : ""} onClick={() => setGalleryCategory(category)}>{category}</button>
-              ))}
-            </div>
-            <div className="public-photo-grid">
-              {visiblePhotos.map(photo => {
-                const linked = photo.linkedServiceId ? salon.services.find(s => s.id === photo.linkedServiceId) : undefined;
-                const displayDuration = linked?.duration ?? photo.durationMinutes;
-                return (
-                  <button
-                    type="button"
-                    key={photo.id}
-                    className={`public-photo-card photo-selectable ${selectedHairstyle?.title === photo.title ? "photo-selected" : ""}`}
-                    onClick={() => chooseHairstyle(photo)}
-                  >
-                    <img src={photo.imageUrl} alt={`${photo.title} — ${salon.name}`} loading="lazy" />
-                    <div>
-                      <span className="gallery-type-chip">{photo.serviceType === "maquillage" ? "Maquillage" : "Coiffure"}</span>
-                      <b>{photo.title}</b>
-                      <span className="duration-chip">
-                        <Clock3 size={11} /> {formatDuration(displayDuration)}
-                        {linked ? ` · ${formatMoney(linked.price)}` : ""}
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
         <div className="salon-content">
-          <section className="salon-services">
+          <section className="salon-services" id="services-section">
             <div className="section-heading">
-              <div><span className="eyebrow">Le menu du salon</span><h2>Une prestation pour vous.</h2></div>
-              <span className="small-muted">{visibleServices.length} prestations</span>
+              <div>
+                <span className="eyebrow">1. Prestation</span>
+                <h2>Choisissez votre prestation.</h2>
+              </div>
+              <span className="small-muted nalia-tabular">
+                {visibleServices.length} prestation{visibleServices.length > 1 ? "s" : ""}
+              </span>
             </div>
-            <p className="salon-desc">{salon.description}</p>
-            <div className="public-gallery-filters" role="group" aria-label="Filtrer les prestations" style={{ marginBottom: 14 }}>
-              <button type="button" className={categoryFilter === "all" ? "gallery-filter-active" : ""} onClick={() => setCategoryFilter("all")}>Toutes</button>
-              <button type="button" className={categoryFilter === "coiffure" ? "gallery-filter-active" : ""} onClick={() => setCategoryFilter("coiffure")}>Coiffure</button>
-              <button type="button" className={categoryFilter === "maquillage" ? "gallery-filter-active" : ""} onClick={() => setCategoryFilter("maquillage")}>Maquillage</button>
+            {salon.description && <p className="salon-desc">{salon.description}</p>}
+
+            <div className="public-gallery-filters" role="group" aria-label="Filtrer les prestations">
+              <button
+                type="button"
+                className={categoryFilter === "all" ? "gallery-filter-active" : ""}
+                onClick={() => setCategoryFilter("all")}
+              >
+                Toutes
+              </button>
+              <button
+                type="button"
+                className={categoryFilter === "coiffure" ? "gallery-filter-active" : ""}
+                onClick={() => setCategoryFilter("coiffure")}
+              >
+                Coiffure
+              </button>
+              <button
+                type="button"
+                className={categoryFilter === "maquillage" ? "gallery-filter-active" : ""}
+                onClick={() => setCategoryFilter("maquillage")}
+              >
+                Maquillage
+              </button>
             </div>
-            <div className="service-list">
-              {visibleServices.map(item => {
-                const isSelected = service?.id === item.id;
-                return (
+
+            {visibleServices.length === 0 ? (
+              <ScreenStatePanel
+                kind="empty"
+                title="Aucune prestation dans cette catégorie"
+                message="Affichez toutes les prestations pour choisir un créneau."
+                actionLabel="Tout afficher"
+                onAction={() => setCategoryFilter("all")}
+              />
+            ) : (
+              <div className="service-list">
+                {visibleServices.map(item => {
+                  const isSelected = service?.id === item.id;
+                  return (
+                    <button
+                      type="button"
+                      className={`service-card ${isSelected ? "service-selected" : ""}`}
+                      key={item.id}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setServiceId(item.id);
+                        setSelectedHairstyle(null);
+                        setTime("");
+                        setError("");
+                      }}
+                    >
+                      <span className="service-select" aria-hidden="true">
+                        {isSelected ? <Check size={16} /> : <span />}
+                      </span>
+                      <span className="service-copy">
+                        <b>{item.name}</b>
+                        {item.description && <small>{item.description}</small>}
+                        <small className="service-duration nalia-tabular">
+                          <Clock3 size={14} aria-hidden="true" /> {formatDuration(item.duration)} ·{" "}
+                          {item.category === "maquillage" ? "Maquillage" : "Coiffure"}
+                        </small>
+                      </span>
+                      <span className="service-price nalia-tabular">{formatMoney(item.price)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {photos.length > 0 && (
+              <section className="hairstyle-gallery" aria-labelledby="hairstyle-gallery-title">
+                <div className="hairstyle-gallery-heading">
+                  <div>
+                    <span className="eyebrow">Modèles & durées</span>
+                    <h2 id="hairstyle-gallery-title">Touchez un modèle pour ajuster la durée.</h2>
+                  </div>
+                  <span className="small-muted nalia-tabular">{photos.length} modèles</span>
+                </div>
+                <div className="public-gallery-filters" role="group" aria-label="Filtrer les modèles par catégorie">
                   <button
                     type="button"
-                    className={`service-card ${isSelected ? "service-selected" : ""}`}
-                    key={item.id}
-                    onClick={() => {
-                      setServiceId(item.id);
-                      setSelectedHairstyle(null);
-                      setTime("");
-                      setError("");
-                    }}
+                    className={galleryCategory === "Toutes" ? "gallery-filter-active" : ""}
+                    onClick={() => setGalleryCategory("Toutes")}
                   >
-                    <span className="service-select">{isSelected ? <Check size={14} /> : <span />}</span>
-                    <span className="service-copy">
-                      <b>{item.name}</b>
-                      <small>{item.description}</small>
-                      <small className="service-duration"><Clock3 size={12} /> {formatDuration(item.duration)} · {item.category === "maquillage" ? "Maquillage" : "Coiffure"}</small>
-                    </span>
-                    <span className="service-price">{formatMoney(item.price)}</span>
+                    Toutes
                   </button>
-                );
-              })}
-            </div>
-            <div className="salon-contact">
-              <Phone size={15} />
-              <span>Une question avant de réserver ?</span>
-              <a href={`tel:${salon.phone}`}>{salon.phone || "Contacter le salon"}</a>
-            </div>
+                  {categories.map(category => (
+                    <button
+                      type="button"
+                      key={category}
+                      className={galleryCategory === category ? "gallery-filter-active" : ""}
+                      onClick={() => setGalleryCategory(category)}
+                    >
+                      {category}
+                    </button>
+                  ))}
+                </div>
+                <div className="public-photo-grid">
+                  {visiblePhotos.map(photo => {
+                    const linked = photo.linkedServiceId
+                      ? salon.services.find(s => s.id === photo.linkedServiceId)
+                      : undefined;
+                    const displayDuration = linked?.duration ?? photo.durationMinutes;
+                    return (
+                      <button
+                        type="button"
+                        key={photo.id}
+                        className={`public-photo-card photo-selectable ${selectedHairstyle?.title === photo.title ? "photo-selected" : ""}`}
+                        onClick={() => chooseHairstyle(photo)}
+                      >
+                        <img
+                          src={photo.imageUrl}
+                          alt={`${photo.title} — ${salon.name}`}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                        />
+                        <div>
+                          <span className="gallery-type-text">
+                            {photo.serviceType === "maquillage" ? "Maquillage" : "Coiffure"}
+                          </span>
+                          <b>{photo.title}</b>
+                          <span className="duration-text nalia-tabular">
+                            <Clock3 size={13} aria-hidden="true" /> {formatDuration(displayDuration)}
+                            {linked ? ` · ${formatMoney(linked.price)}` : ""}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {salon.phone && (
+              <div className="salon-contact">
+                <Phone size={16} aria-hidden="true" />
+                <span>Une question avant de venir ?</span>
+                <a className="nalia-touch-link" href={`tel:${salon.phone}`}>
+                  {salon.phone}
+                </a>
+              </div>
+            )}
           </section>
 
           <aside className="booking-panel" id="booking-panel-section">
             <div className="booking-panel-head">
-              <span className="eyebrow">Réservation</span>
-              <span className="step-counter">{formatDuration(effectiveDuration)}</span>
+              <span className="eyebrow">2. Créneau & ticket</span>
+              <span className="step-counter nalia-tabular">{formatDuration(effectiveDuration)}</span>
             </div>
-            <h2>Choisissez votre moment.</h2>
+            <h2>Choisissez votre créneau.</h2>
+            <p className="nalia-tz-note">Heure locale : Dakar (Africa/Dakar)</p>
 
             {service && (
               <div className="selected-service">
-                <Scissors size={15} />
+                <Scissors size={16} aria-hidden="true" />
                 <span>{selectedHairstyle ? `${service.name} (${selectedHairstyle.title})` : service.name}</span>
-                <b>{formatMoney(service.price)}</b>
+                <b className="nalia-tabular">{formatMoney(service.price)}</b>
               </div>
             )}
 
             {selectedHairstyle && (
-              <button type="button" className="clear-style-chip" onClick={() => setSelectedHairstyle(null)}>
-                <Sparkles size={12} /> Modèle : {selectedHairstyle.title} ({formatDuration(selectedHairstyle.durationMinutes)}) ×
+              <button
+                type="button"
+                className="clear-style-chip nalia-touch-btn"
+                onClick={() => setSelectedHairstyle(null)}
+              >
+                <Sparkles size={14} aria-hidden="true" /> Modèle : {selectedHairstyle.title} (
+                {formatDuration(selectedHairstyle.durationMinutes)}) ×
               </button>
             )}
 
             {salonManagers.length > 0 && (
               <div className="stylist-picker">
-                <span className="picker-label"><User size={13} /> Votre coiffeur / gérant</span>
+                <span className="picker-label">
+                  <User size={15} aria-hidden="true" /> Gérante souhaitée
+                </span>
                 <div className="stylist-chips">
                   <button
                     type="button"
                     className={selectedStylist === "any" ? "stylist-chip-active" : ""}
-                    onClick={() => { setSelectedStylist("any"); setTime(""); }}
+                    onClick={() => {
+                      setSelectedStylist("any");
+                      setTime("");
+                      setError("");
+                    }}
                   >
-                    Première disponible
+                    Première libre
                   </button>
                   {salonManagers.map(manager => (
                     <button
                       type="button"
                       key={manager.id}
                       className={selectedStylist === manager.name ? "stylist-chip-active" : ""}
-                      onClick={() => { setSelectedStylist(manager.name); setTime(""); }}
+                      onClick={() => {
+                        setSelectedStylist(manager.name);
+                        setTime("");
+                        setError("");
+                      }}
                     >
                       {manager.name.split(" ")[0]}
                     </button>
@@ -547,25 +865,36 @@ export function SalonPublic() {
               </div>
             )}
 
-            <div className="date-strip">
+            <div className="date-strip" role="group" aria-label="Choisir une date">
               {days.slice(0, 5).map(day => (
                 <button
                   type="button"
                   className={date === day.date ? "date-active" : ""}
                   key={day.date}
-                  onClick={() => { setDate(day.date); setTime(""); }}
+                  aria-pressed={date === day.date}
+                  onClick={() => {
+                    setDate(day.date);
+                    setTime("");
+                    setError("");
+                  }}
                 >
-                  <small>{day.weekday}</small>
-                  <b>{day.number}</b>
+                  <small>{day.isToday ? "Auj." : day.isTomorrow ? "Dem." : day.weekday}</small>
+                  <b className="nalia-tabular">{day.number}</b>
                   <small>{day.month}</small>
                 </button>
               ))}
             </div>
 
             {candidateSlots.length === 0 ? (
-              <div className="select-prompt">Aucun créneau ouvert ce jour pour ce coiffeur. Choisissez un autre jour ou « Première disponible ».</div>
+              <div className="select-prompt" role="status">
+                Aucun créneau ouvert ce jour pour cette gérante. Choisissez un autre jour ou « Première libre ».
+              </div>
+            ) : availableSlotCount === 0 ? (
+              <div className="select-prompt" role="status">
+                Tous les créneaux du {formatDateFr(date)} sont pris. Choisissez un autre jour.
+              </div>
             ) : (
-              <div className="time-grid">
+              <div className="time-grid" role="group" aria-label="Choisir un créneau horaire">
                 {candidateSlots.map(timeOption => {
                   const unavailable = isSlotBlocked(timeOption);
                   return (
@@ -573,8 +902,12 @@ export function SalonPublic() {
                       type="button"
                       key={timeOption}
                       disabled={unavailable}
-                      className={time === timeOption ? "time-active" : ""}
-                      onClick={() => { setTime(timeOption); setError(""); }}
+                      aria-pressed={time === timeOption}
+                      className={`nalia-tabular ${time === timeOption ? "time-active" : ""}`}
+                      onClick={() => {
+                        setTime(timeOption);
+                        setError("");
+                      }}
                     >
                       {timeOption}
                     </button>
@@ -583,32 +916,95 @@ export function SalonPublic() {
               </div>
             )}
 
-            {!isAuthenticated ? (
-              <div className="inline-otp-gate">
-                <ShieldCheck size={18} />
-                <div>
-                  <b>Compte vérifié requis</b>
-                  <p>Connectez-vous ou inscrivez-vous par OTP (e-mail ou téléphone) pour confirmer ce rendez-vous.</p>
+            <form className="booking-form" onSubmit={handleFormSubmit} noValidate>
+              <label htmlFor="booking-name-input">
+                Votre prénom
+                <input
+                  id="booking-name-input"
+                  required
+                  autoComplete="given-name"
+                  placeholder="Ex. Aminata"
+                  value={name}
+                  onChange={event => {
+                    setName(event.target.value);
+                    if (error) setError("");
+                  }}
+                />
+              </label>
+              <label htmlFor="booking-phone-input">
+                Votre téléphone
+                <input
+                  id="booking-phone-input"
+                  required
+                  type="tel"
+                  inputMode="tel"
+                  autoComplete="tel"
+                  placeholder="77 000 00 00"
+                  value={phone}
+                  onChange={event => {
+                    setPhone(event.target.value);
+                    if (error) setError("");
+                  }}
+                />
+              </label>
+              {error && (
+                <p className="form-message nalia-error-box" role="alert">
+                  {error}
+                </p>
+              )}
+              {service && time && (
+                <div className="nalia-recap-box" aria-label="Récapitulatif">
+                  <span className="eyebrow">Récapitulatif</span>
+                  <div>
+                    <span>{service.name}</span>
+                    <b className="nalia-tabular">{formatMoney(service.price)}</b>
+                  </div>
+                  <small className="nalia-tabular">
+                    {formatDateFr(date)} à {time} · {formatDuration(effectiveDuration)} ·{" "}
+                    {selectedStylist === "any" ? "Première gérante libre" : selectedStylist}
+                  </small>
                 </div>
-                <Link href={`/connexion?next=${encodeURIComponent(`/salon/${salon.code}`)}`} className="button button-primary button-wide">
-                  Vérifier mon compte (OTP) <ArrowRight size={16} />
-                </Link>
-              </div>
-            ) : (
-              <form className="booking-form" onSubmit={book}>
-                <label>Votre nom<input required placeholder="Prénom et nom" value={name} onChange={event => setName(event.target.value)} /></label>
-                <label>Votre téléphone<input required type="tel" placeholder="+221 77 000 00 00" value={phone} onChange={event => setPhone(event.target.value)} /></label>
-                {error && <span className="form-message">{error}</span>}
-                <button className="button button-primary button-wide" type="submit" disabled={!service || !time}>
-                  Confirmer mon rendez-vous <ArrowRight size={16} />
-                </button>
-                <p className="privacy-note">Votre ticket QR sera enregistré immédiatement sur votre téléphone.</p>
-              </form>
-            )}
+              )}
+              <button
+                className="button button-primary button-wide nalia-desktop-confirm"
+                type="submit"
+                disabled={submitting || !service}
+              >
+                {submitting ? "Création du ticket…" : "Confirmer"}
+                <ArrowRight size={17} aria-hidden="true" />
+              </button>
+              <p className="privacy-note">
+                Aucun compte requis · Paiement sur place au salon · Votre ticket QR reste disponible hors ligne.
+              </p>
+            </form>
           </aside>
         </div>
       </main>
-      <Footer />
+
+      {/* Single thumb-reach primary CTA bar for mobile screens */}
+      <div className="nalia-sticky-cta-bar" role="region" aria-label="Action principale de réservation">
+        <div className="nalia-sticky-cta-summary">
+          <b>{service ? formatMoney(service.price) : "Réservation"}</b>
+          <span>
+            {time
+              ? `${formatDateFr(date, { weekday: "short", day: "numeric", month: "short" })} · ${time}`
+              : service
+                ? formatDuration(effectiveDuration)
+                : "Sans compte"}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="button button-primary nalia-sticky-cta-btn"
+          onClick={handleStickyAction}
+          disabled={submitting}
+        >
+          <span>{submitting ? "Création…" : stickyLabel}</span>
+          <ArrowRight size={18} aria-hidden="true" />
+        </button>
+      </div>
+
+      <Footer hideMobileNav />
     </div>
   );
 }

@@ -16,13 +16,41 @@ import {
   Users,
 } from "lucide-react";
 import { Footer, Header } from "@/components/Site";
-import { formatDuration, getLastTicketUrl, PLAN_DETAILS, useDemo } from "@/lib/demoStore";
+import { OfflineBanner } from "@/components/ScreenState";
+import QrScannerModal, { extractSalonCodeFromQr } from "@/components/QrScannerModal";
+import { formatDuration, getLastTicketUrl, LAST_TICKET_KEY, PLAN_DETAILS, useDemo } from "@/lib/demoStore";
+import { formatDateFr, formatTimeFr } from "@/lib/locale";
+
+type SavedTicketPreview = {
+  reference: string;
+  token?: string;
+  salonName: string;
+  serviceName: string;
+  startsAt: string;
+  status?: string;
+};
+
+function readNextAppointment(): SavedTicketPreview | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(LAST_TICKET_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedTicketPreview;
+    if (!parsed.reference || !parsed.salonName || parsed.status === "cancelled") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
 
 export default function Home() {
   const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState("");
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [, navigate] = useLocation();
   const { data } = useDemo();
   const ticketUrl = getLastTicketUrl() ?? "/ticket";
+  const nextAppt = readNextAppointment();
 
   const approvedSalons = data.salons.filter(salon => salon.status === "approved");
   const featuredSalons = approvedSalons
@@ -55,15 +83,31 @@ export default function Home() {
 
   const findSalon = (event: React.FormEvent) => {
     event.preventDefault();
-    if (code.trim())
-      navigate(`/salon/${encodeURIComponent(code.trim().toUpperCase())}`);
-    else navigate("/salon");
+    setCodeError("");
+    const cleaned = code.trim().toUpperCase();
+    if (!cleaned) {
+      navigate("/salon");
+      return;
+    }
+    const found = approvedSalons.find(s => s.code.toUpperCase() === cleaned);
+    if (!found) {
+      setCodeError(`Code « ${cleaned} » introuvable. Vérifiez le code du salon ou scannez son QR code.`);
+      return;
+    }
+    navigate(`/salon/${encodeURIComponent(found.code)}`);
+  };
+
+  const handleQrDetected = (raw: string) => {
+    const parsed = extractSalonCodeFromQr(raw);
+    setScannerOpen(false);
+    if (parsed) navigate(`/salon/${encodeURIComponent(parsed)}`);
   };
 
   return (
     <div className="page-frame">
       <Header />
       <main>
+        <OfflineBanner />
         {/* Flagship Editorial Split Hero */}
         <section className="hero-section hero-editorial">
           <div className="hero-copy">
@@ -71,37 +115,66 @@ export default function Home() {
             <h1>
               Le bon salon.
               <br />
-              <em>Le bon moment.</em>
+              <em>Le bon créneau.</em>
             </h1>
             <p className="hero-lead">
-              Réservez votre prochain rendez-vous en quelques instants avec ticket QR sécurisé.
-              Ou pilotez votre salon, votre galerie et votre équipe depuis un espace épuré.
+              Choisissez une prestation et réservez votre créneau sans créer de compte. Recevez votre ticket QR aussitôt, lisible même hors ligne.
             </p>
             <form className="code-search" onSubmit={findSalon}>
               <span className="search-icon">
-                <QrCode size={18} />
+                <QrCode size={18} aria-hidden="true" />
               </span>
               <input
                 value={code}
-                onChange={e => setCode(e.target.value)}
-                placeholder="Entrez le code de votre salon"
-                aria-label="Code du salon"
+                onChange={e => {
+                  setCode(e.target.value);
+                  if (codeError) setCodeError("");
+                }}
+                placeholder="Code salon"
+                aria-label="Code salon"
               />
-              <button type="submit" aria-label="Rechercher le salon">
-                <ArrowRight size={19} />
+              <button type="submit" aria-label="Ouvrir le salon">
+                <ArrowRight size={20} aria-hidden="true" />
               </button>
             </form>
+            {codeError && (
+              <p className="nalia-error-box" role="alert" style={{ marginTop: 10 }}>
+                {codeError}
+              </p>
+            )}
             <p className="hero-micro-meta">
-              Accès libre pour les clientes · Ticket QR hors-ligne · Connexion OTP sécurisée
+              Sans création de compte · Ticket QR hors ligne · Prix en FCFA
             </p>
             <div className="hero-actions">
-              <Link className="button button-primary" href="/salon">
-                Trouver un salon <ArrowRight size={16} />
-              </Link>
-              <Link className="text-link" href="/inscrire">
-                Inscrire mon salon <ArrowUpRight size={15} />
+              <button
+                type="button"
+                className="button button-primary nalia-touch-btn"
+                onClick={() => setScannerOpen(true)}
+              >
+                <QrCode size={18} aria-hidden="true" /> Scanner QR
+              </button>
+              <Link className="button button-secondary nalia-touch-btn" href="/salon">
+                Chercher un salon <ArrowRight size={17} aria-hidden="true" />
               </Link>
             </div>
+            {nextAppt && (
+              <Link
+                href={ticketUrl}
+                className="nalia-next-rdv-card"
+                aria-label="Ouvrir mon prochain rendez-vous"
+              >
+                <div>
+                  <span className="eyebrow">Prochain RDV</span>
+                  <strong>{nextAppt.salonName}</strong>
+                  <small className="nalia-tabular">
+                    {nextAppt.serviceName} · {formatDateFr(nextAppt.startsAt)} à {formatTimeFr(nextAppt.startsAt)}
+                  </small>
+                </div>
+                <span className="nalia-status-text">
+                  <Ticket size={14} aria-hidden="true" /> Voir
+                </span>
+              </Link>
+            )}
 
             {/* Clean, client-focused quick-access buttons */}
             <nav className="home-quick-buttons home-quick-buttons-4" aria-label="Accès rapides">
@@ -129,6 +202,8 @@ export default function Home() {
               <img
                 src="/editorial/hero-salon.jpg"
                 alt="Intérieur lumineux d’un salon de coiffure moderne"
+                fetchPriority="high"
+                decoding="async"
                 referrerPolicy="no-referrer"
               />
               <div className="hero-photo-scrim" aria-hidden="true" />
@@ -408,6 +483,15 @@ export default function Home() {
         </section>
       </main>
       <Footer />
+      {scannerOpen && (
+        <QrScannerModal
+          title="Scanner le QR du salon"
+          subtitle="Scannez l’affiche QR du salon ou saisissez son code pour réserver."
+          placeholder="Ex. NL-4821"
+          onDetected={handleQrDetected}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
     </div>
   );
 }

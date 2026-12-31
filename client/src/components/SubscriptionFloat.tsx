@@ -83,7 +83,7 @@ export default function SubscriptionFloat({
           <div>
             <strong>Débloquez tout NALIA sans limite</strong>
             <p>
-              Clients illimités et 10 gérants avec l’offre annuelle à{" "}
+              Clients illimités et 10 gérantes avec la formule annuelle à{" "}
               <b>{formatMoney(PLAN_DETAILS.annual.price)}/an</b> ou mensuelle à{" "}
               <b>{formatMoney(PLAN_DETAILS.monthly.price)}/mois</b>.
             </p>
