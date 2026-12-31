@@ -59,6 +59,7 @@ type AdminStatus = {
   envPasswordConfigured: boolean;
   ownerEmailConfigured: boolean;
   supabaseConfigured: boolean;
+  emailOtpConfigured?: boolean;
   setupRequired: boolean;
 };
 
@@ -199,6 +200,18 @@ export default function AdminPage() {
         email: email.trim(),
         password,
       });
+      if (!res.otpRequired) {
+        // Direct server-verified admin session (memory-only JWT) when email OTP provider is not configured
+        setAuthToken(res.token);
+        setAdminUser({
+          email: res.user.email || email.trim(),
+          verifiedAt: res.user.verifiedAt,
+        });
+        setPassword("");
+        setChallenge(null);
+        setPhase("unlocked");
+        return;
+      }
       setChallenge(res);
       setPassword("");
       setOtpCode("");
@@ -279,14 +292,16 @@ export default function AdminPage() {
             </div>
           </div>
 
-          <div className="admin-mfa-steps" aria-hidden="true">
-            <span className={phase === "password" || phase === "setup" ? "admin-step-active" : "admin-step-done"}>
-              1. Mot de passe
-            </span>
-            <span className={phase === "otp" ? "admin-step-active" : ""}>
-              2. OTP e-mail
-            </span>
-          </div>
+          {status?.emailOtpConfigured !== false ? (
+            <div className="admin-mfa-steps" aria-hidden="true">
+              <span className={phase === "password" || phase === "setup" ? "admin-step-active" : "admin-step-done"}>
+                1. Mot de passe
+              </span>
+              <span className={phase === "otp" ? "admin-step-active" : ""}>
+                2. OTP e-mail
+              </span>
+            </div>
+          ) : null}
 
           {errorMsg && (
             <div className="admin-mfa-alert admin-mfa-error" role="alert">
@@ -392,7 +407,11 @@ export default function AdminPage() {
               </label>
               <button className="button button-primary" type="submit" disabled={busy}>
                 <Lock size={15} />
-                {busy ? "Vérification…" : "Continuer vers le code OTP"}
+                {busy
+                  ? "Vérification…"
+                  : status?.emailOtpConfigured === false
+                    ? "Accéder à la console"
+                    : "Continuer vers le code OTP"}
               </button>
             </form>
           )}
@@ -643,7 +662,11 @@ function AdminConsole({
     try {
       const updated = await trpcClient.admin.setAccountStatus.mutate({ openId, status });
       setAccounts(prev => prev.map(item => (item.openId === openId ? updated : item)));
-      setSentNotice(status === "active" ? `Compte validé pour ${updated.name}.` : `Demande refusée pour ${updated.name}.`);
+      setSentNotice(
+        status === "active"
+          ? `Paiement et accès validés pour ${updated.name}.`
+          : `Demande refusée pour ${updated.name}.`,
+      );
     } catch (error) {
       setAccountsError(extractTrpcMessage(error, "Impossible de mettre à jour le statut."));
     } finally {

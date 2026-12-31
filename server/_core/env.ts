@@ -55,6 +55,15 @@ export const ENV = {
   get isWhatsappConfigured() {
     return Boolean(this.whatsappAccessToken && this.whatsappPhoneNumberId);
   },
+  get resendApiKey() {
+    return (process.env.RESEND_API_KEY ?? "").trim();
+  },
+  get emailFrom() {
+    return (process.env.EMAIL_FROM ?? "NALIA <onboarding@resend.dev>").trim() || "NALIA <onboarding@resend.dev>";
+  },
+  get isEmailOtpConfigured() {
+    return Boolean(this.resendApiKey);
+  },
   get isProduction() {
     return process.env.NODE_ENV === "production";
   },

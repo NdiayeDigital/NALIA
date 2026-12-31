@@ -1,5 +1,8 @@
 import crypto from "node:crypto";
+import { eq, lt } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
+import { adminAuthChallenges } from "../drizzle/schema";
+import { getDb } from "./db";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
 import { normalizeEmail, type OtpSessionUser } from "./otpAuth";
@@ -11,6 +14,7 @@ const MAX_OTP_ATTEMPTS = 5;
 type PasswordHash = { salt: string; derived: string };
 
 type AdminChallenge = {
+  challengeId: string;
   email: string;
   otpSalt: string;
   otpHash: string;
@@ -56,6 +60,145 @@ function safeEqualHex(a: string, b: string) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+async function signAdminSessionToken(email: string, mfaVerified: boolean): Promise<{ token: string; user: OtpSessionUser }> {
+  const user: OtpSessionUser = {
+    id: 0,
+    openId: `admin:${email}`,
+    name: "Administrateur NALIA",
+    email,
+    phone: null,
+    role: "admin",
+    loginMethod: "email",
+    verifiedAt: new Date().toISOString(),
+  };
+
+  const token = await new SignJWT({
+    sub: user.openId,
+    uid: 0,
+    name: user.name,
+    email: user.email,
+    phone: null,
+    role: "admin",
+    mfa: mfaVerified,
+    adminSession: true,
+    method: "email",
+    verifiedAt: user.verifiedAt,
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(ADMIN_SESSION_TTL)
+    .sign(getSecretKey());
+
+  return { token, user };
+}
+
+async function sendAdminOtpEmail(toEmail: string, code: string): Promise<boolean> {
+  if (!ENV.resendApiKey) return false;
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${ENV.resendApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: ENV.emailFrom,
+        to: [toEmail],
+        subject: "Votre code de connexion administrateur NALIA",
+        text: `Bonjour,\n\nVotre code de vérification à usage unique pour la console administrateur NALIA est : ${code}\n\nCe code expire dans 5 minutes.\nSi vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail.`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!response.ok) {
+      const errText = await response.text().catch(() => "");
+      console.warn(`[NALIA Admin OTP] Envoi Resend échoué (${response.status}):`, errText.slice(0, 180));
+      return false;
+    }
+    return true;
+  } catch (error) {
+    console.warn("[NALIA Admin OTP] Erreur réseau Resend:", error instanceof Error ? error.message : "UNKNOWN");
+    return false;
+  }
+}
+
+async function saveChallenge(entry: AdminChallenge) {
+  adminChallenges.set(entry.challengeId, entry);
+  const db = await getDb();
+  if (!db) return;
+  try {
+    const now = new Date();
+    await db.delete(adminAuthChallenges).where(lt(adminAuthChallenges.expiresAt, now));
+    await db.insert(adminAuthChallenges).values({
+      challengeId: entry.challengeId,
+      email: entry.email,
+      otpSalt: entry.otpSalt,
+      otpHash: entry.otpHash,
+      attempts: entry.attempts,
+      expiresAt: new Date(entry.expiresAt),
+      createdAt: now,
+    });
+  } catch (error) {
+    console.warn(
+      "[NALIA Admin OTP] Persistance challenge ignorée (exécutez migration 0004):",
+      error instanceof Error ? error.message : "UNKNOWN",
+    );
+  }
+}
+
+async function loadChallenge(challengeId: string): Promise<AdminChallenge | null> {
+  const db = await getDb();
+  if (db) {
+    try {
+      const rows = await db
+        .select()
+        .from(adminAuthChallenges)
+        .where(eq(adminAuthChallenges.challengeId, challengeId))
+        .limit(1);
+      if (rows[0]) {
+        return {
+          challengeId: rows[0].challengeId,
+          email: rows[0].email,
+          otpSalt: rows[0].otpSalt,
+          otpHash: rows[0].otpHash,
+          attempts: rows[0].attempts,
+          expiresAt: rows[0].expiresAt.getTime(),
+        };
+      }
+    } catch {
+      // Fall back to in-memory map
+    }
+  }
+  return adminChallenges.get(challengeId) ?? null;
+}
+
+async function updateChallengeAttempts(challengeId: string, attempts: number) {
+  const local = adminChallenges.get(challengeId);
+  if (local) local.attempts = attempts;
+  const db = await getDb();
+  if (!db) return;
+  try {
+    await db
+      .update(adminAuthChallenges)
+      .set({ attempts })
+      .where(eq(adminAuthChallenges.challengeId, challengeId));
+  } catch {
+    // ignore fallback error
+  }
+}
+
+async function deleteChallenge(challengeId: string) {
+  adminChallenges.delete(challengeId);
+  const db = await getDb();
+  if (!db) return;
+  try {
+    await db
+      .delete(adminAuthChallenges)
+      .where(eq(adminAuthChallenges.challengeId, challengeId));
+  } catch {
+    // ignore fallback error
+  }
+}
+
 export function getAdminAuthStatus() {
   const envPasswordConfigured = Boolean(ENV.adminPassword.trim());
   const setupRequired = !envPasswordConfigured && !claimedPasswordHash;
@@ -63,6 +206,7 @@ export function getAdminAuthStatus() {
     envPasswordConfigured,
     ownerEmailConfigured: Boolean(ENV.ownerEmail),
     supabaseConfigured: ENV.isSupabaseConfigured,
+    emailOtpConfigured: ENV.isEmailOtpConfigured,
     setupRequired,
   };
 }
@@ -101,17 +245,27 @@ export function setupInitialAdminPassword(input: {
   return { ok: true } as const;
 }
 
-export function verifyAdminPasswordAndSendOtp(input: {
+export type AdminPasswordVerifyResult =
+  | {
+      otpRequired: false;
+      token: string;
+      user: OtpSessionUser;
+    }
+  | {
+      otpRequired: true;
+      challengeId: string;
+      maskedEmail: string;
+      expiresInSeconds: number;
+      supabaseMode: boolean;
+      emailSent: boolean;
+      previewCode?: string;
+    };
+
+export async function verifyAdminPasswordAndSendOtp(input: {
   email: string;
   password: string;
   ip: string;
-}): {
-  challengeId: string;
-  maskedEmail: string;
-  expiresInSeconds: number;
-  supabaseMode: boolean;
-  previewCode?: string;
-} {
+}): Promise<AdminPasswordVerifyResult> {
   const ipRate = checkRateLimit(`admin-pwd-ip:${input.ip}`, 8, 15 * 60 * 1000);
   if (!ipRate.allowed) throw new Error(`RATE_LIMITED:${ipRate.retryAfterSeconds}`);
 
@@ -142,7 +296,14 @@ export function verifyAdminPasswordAndSendOtp(input: {
     throw new Error("INVALID_CREDENTIALS");
   }
 
-  // Prune expired challenges
+  // When no email provider (RESEND_API_KEY) is configured yet, sign in directly
+  // using the strong server-side OWNER_EMAIL + ADMIN_PASSWORD check instead of
+  // locking the administrator out behind an undelivered OTP.
+  if (!ENV.isEmailOtpConfigured) {
+    const { token, user } = await signAdminSessionToken(cleanEmail, false);
+    return { otpRequired: false, token, user };
+  }
+
   const now = Date.now();
   for (const [id, entry] of adminChallenges) {
     if (entry.expiresAt <= now) adminChallenges.delete(id);
@@ -152,7 +313,8 @@ export function verifyAdminPasswordAndSendOtp(input: {
   const otpSalt = crypto.randomBytes(16).toString("hex");
   const code = String(crypto.randomInt(100000, 1_000_000));
 
-  adminChallenges.set(challengeId, {
+  await saveChallenge({
+    challengeId,
     email: cleanEmail,
     otpSalt,
     otpHash: hashOtp(code, otpSalt),
@@ -160,17 +322,25 @@ export function verifyAdminPasswordAndSendOtp(input: {
     attempts: 0,
   });
 
+  const emailSent = await sendAdminOtpEmail(cleanEmail, code);
+  if (!emailSent && ENV.isProduction) {
+    await deleteChallenge(challengeId);
+    throw new Error("EMAIL_DELIVERY_FAILED");
+  }
+
   const maskedEmail = cleanEmail.replace(/(^.).+(@.*$)/, "$1***$2");
-  const canReturnPreview = !ENV.isProduction && !ENV.isSupabaseConfigured;
+  const canReturnPreview = !ENV.isProduction && !emailSent;
   if (canReturnPreview) {
     console.info(`[NALIA ADMIN OTP dev] ${maskedEmail} -> ${code}`);
   }
 
   return {
+    otpRequired: true,
     challengeId,
     maskedEmail,
     expiresInSeconds: Math.round(CHALLENGE_TTL_MS / 1000),
     supabaseMode: ENV.isSupabaseConfigured,
+    emailSent,
     ...(canReturnPreview ? { previewCode: code } : {}),
   };
 }
@@ -183,58 +353,33 @@ export async function verifyAdminMfaOtp(input: {
   const rate = checkRateLimit(`admin-otp-ip:${input.ip}`, 15, 15 * 60 * 1000);
   if (!rate.allowed) throw new Error(`RATE_LIMITED:${rate.retryAfterSeconds}`);
 
-  const challenge = adminChallenges.get(input.challengeId);
+  const challenge = await loadChallenge(input.challengeId);
   if (!challenge || challenge.expiresAt <= Date.now()) {
-    adminChallenges.delete(input.challengeId);
+    await deleteChallenge(input.challengeId);
     throw new Error("OTP_EXPIRED");
   }
 
   if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
-    adminChallenges.delete(input.challengeId);
+    await deleteChallenge(input.challengeId);
     throw new Error("OTP_LOCKED");
   }
 
   const cleanCode = input.code.replace(/\D/g, "");
   if (cleanCode.length !== 6) throw new Error("INVALID_CODE");
 
-  challenge.attempts += 1;
+  const nextAttempts = challenge.attempts + 1;
+  await updateChallengeAttempts(input.challengeId, nextAttempts);
+
   const candidateHash = hashOtp(cleanCode, challenge.otpSalt);
   if (!safeEqualHex(candidateHash, challenge.otpHash)) {
-    if (challenge.attempts >= MAX_OTP_ATTEMPTS) adminChallenges.delete(input.challengeId);
+    if (nextAttempts >= MAX_OTP_ATTEMPTS) await deleteChallenge(input.challengeId);
     throw new Error("OTP_MISMATCH");
   }
 
   // One-time use: destroy challenge immediately
-  adminChallenges.delete(input.challengeId);
+  await deleteChallenge(input.challengeId);
 
-  const user: OtpSessionUser = {
-    id: 0,
-    openId: `admin:${challenge.email}`,
-    name: "Administrateur NALIA",
-    email: challenge.email,
-    phone: null,
-    role: "admin",
-    loginMethod: "email",
-    verifiedAt: new Date().toISOString(),
-  };
-
-  const token = await new SignJWT({
-    sub: user.openId,
-    uid: 0,
-    name: user.name,
-    email: user.email,
-    phone: null,
-    role: "admin",
-    mfa: true,
-    method: "email",
-    verifiedAt: user.verifiedAt,
-  })
-    .setProtectedHeader({ alg: "HS256" })
-    .setIssuedAt()
-    .setExpirationTime(ADMIN_SESSION_TTL)
-    .sign(getSecretKey());
-
-  return { token, user };
+  return signAdminSessionToken(challenge.email, true);
 }
 
 export async function verifyAdminMfaToken(rawHeader: string | undefined): Promise<OtpSessionUser | null> {
@@ -245,7 +390,8 @@ export async function verifyAdminMfaToken(rawHeader: string | undefined): Promis
     const { payload } = await jwtVerify(token, getSecretKey(), {
       algorithms: ["HS256"],
     });
-    if (payload.role !== "admin" || payload.mfa !== true) return null;
+    const isAdminSession = payload.mfa === true || payload.adminSession === true;
+    if (payload.role !== "admin" || !isAdminSession) return null;
     const openId = typeof payload.sub === "string" ? payload.sub : "";
     const email = typeof payload.email === "string" ? payload.email : null;
     if (!openId || !email) return null;

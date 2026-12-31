@@ -332,7 +332,7 @@ export default function LoginPage() {
                 <span className="confirmed-icon" style={{ margin: "0 auto" }}><CheckCircle2 size={24} /></span>
                 <h3 style={{ margin: "8px 0 4px" }}>Demande envoyée</h3>
                 <p className="small-muted" style={{ margin: 0 }}>
-                  Votre compte est en attente de validation par l’administrateur. Une fois validé,
+                  Votre compte est en attente de validation du paiement par l’administrateur. Une fois validé,
                   vous pourrez vous connecter avec votre numéro et votre code secret à 6 chiffres.
                 </p>
                 <button type="button" className="button button-primary button-wide nalia-touch-btn" onClick={() => switchMode("login")}>

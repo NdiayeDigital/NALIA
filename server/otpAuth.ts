@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
-import { salons, users } from "../drizzle/schema";
+import { bookings, salonMembers, salons, users } from "../drizzle/schema";
 import { getDb } from "./db";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
+import { createBroadcastNotification } from "./notificationsHub";
 
 export type AuthChannel = "email" | "phone";
 export type AccountType = "user" | "salon";
@@ -305,6 +306,69 @@ function generateSalonPublicCode() {
   return `NL-${digits}`;
 }
 
+const VALID_ACCOUNT_STATUSES = new Set<AccountStatus>(["active", "pending_approval", "rejected"]);
+
+function normalizeAccountStatus(raw: unknown): AccountStatus {
+  return typeof raw === "string" && VALID_ACCOUNT_STATUSES.has(raw as AccountStatus)
+    ? (raw as AccountStatus)
+    : "active";
+}
+
+function accountStatusToSalonStatus(status: AccountStatus): "approved" | "pending" | "rejected" {
+  if (status === "active") return "approved";
+  if (status === "rejected") return "rejected";
+  return "pending";
+}
+
+async function loadAccountFromDbByOpenId(openId: string): Promise<AccountRecord | null> {
+  const db = await getDb();
+  if (!db) return null;
+  try {
+    const rows = await db
+      .select()
+      .from(users)
+      .where(eq(users.openId, openId))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+
+    let salonCode: string | null = null;
+    if (row.accountType === "salon") {
+      const salonRows = await db
+        .select({ publicCode: salons.publicCode })
+        .from(salons)
+        .where(eq(salons.ownerUserId, row.id))
+        .limit(1);
+      salonCode = salonRows[0]?.publicCode ?? null;
+    }
+
+    const record: AccountRecord = {
+      id: row.id,
+      openId: row.openId,
+      name: row.name || "Utilisateur",
+      email: row.email ?? null,
+      phone: row.phone ?? null,
+      pinSalt: row.pinSalt ?? null,
+      pinHash: row.pinHash ?? null,
+      accountType: row.accountType === "salon" ? "salon" : "user",
+      status: normalizeAccountStatus(row.accountStatus),
+      salonCode,
+      role: row.role === "admin" ? "admin" : "user",
+      loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
+      createdAt: row.createdAt.toISOString(),
+      lastSignedIn: row.lastSignedIn.toISOString(),
+    };
+    accountsByOpenId.set(record.openId, record);
+    return record;
+  } catch (error) {
+    console.warn(
+      "[Auth] Lecture compte DB ignorée (vérifiez migration 0004):",
+      error instanceof Error ? error.message : "UNKNOWN",
+    );
+    return null;
+  }
+}
+
 async function syncAccountToDb(
   account: AccountRecord,
   salonDetails?: { salonName: string; city: string; plan: "free" | "monthly" | "annual" },
@@ -328,6 +392,7 @@ async function syncAccountToDb(
           pinSalt: account.pinSalt,
           pinHash: account.pinHash,
           accountType: account.accountType,
+          accountStatus: account.status,
           loginMethod: account.loginMethod,
           lastSignedIn: new Date(),
         })
@@ -343,6 +408,7 @@ async function syncAccountToDb(
           pinSalt: account.pinSalt,
           pinHash: account.pinHash,
           accountType: account.accountType,
+          accountStatus: account.status,
           loginMethod: account.loginMethod,
           role: "user",
           lastSignedIn: new Date(),
@@ -355,16 +421,21 @@ async function syncAccountToDb(
       account.id = dbUserId;
     }
 
-    if (account.accountType === "salon" && dbUserId && salonDetails) {
+    if (account.accountType === "salon" && dbUserId) {
       const existingSalon = await db
-        .select({ publicCode: salons.publicCode })
+        .select({ id: salons.id, publicCode: salons.publicCode })
         .from(salons)
         .where(eq(salons.ownerUserId, dbUserId))
         .limit(1);
 
+      const targetSalonStatus = accountStatusToSalonStatus(account.status);
       if (existingSalon[0]) {
         account.salonCode = existingSalon[0].publicCode;
-      } else {
+        await db
+          .update(salons)
+          .set({ status: targetSalonStatus, updatedAt: new Date() })
+          .where(eq(salons.id, existingSalon[0].id));
+      } else if (salonDetails) {
         const publicCode = account.salonCode || generateSalonPublicCode();
         await db.insert(salons).values({
           ownerUserId: dbUserId,
@@ -372,18 +443,65 @@ async function syncAccountToDb(
           publicCode,
           city: salonDetails.city,
           phone: account.phone,
-          status: "approved",
+          status: targetSalonStatus,
           plan: salonDetails.plan,
         });
         account.salonCode = publicCode;
       }
     }
   } catch (error) {
-    console.warn("[Auth] DB sync skipped (run migration 0002 if using Postgres):", error instanceof Error ? error.message : "UNKNOWN");
+    console.warn(
+      "[Auth] DB sync skipped (run migrations 0002 & 0004 if using Postgres):",
+      error instanceof Error ? error.message : "UNKNOWN",
+    );
   }
 }
 
-export function listAccountsForAdmin(): AdminAccountView[] {
+export async function listAccountsForAdmin(): Promise<AdminAccountView[]> {
+  const db = await getDb();
+  if (db) {
+    try {
+      const rows = await db.select().from(users);
+      const salonRows = await db
+        .select({ ownerUserId: salons.ownerUserId, publicCode: salons.publicCode })
+        .from(salons);
+      const salonCodeByOwner = new Map<number, string>();
+      for (const s of salonRows) {
+        if (!salonCodeByOwner.has(s.ownerUserId)) {
+          salonCodeByOwner.set(s.ownerUserId, s.publicCode);
+        }
+      }
+
+      const views: AdminAccountView[] = rows.map(row => {
+        const salonCode = salonCodeByOwner.get(row.id) ?? null;
+        const record: AccountRecord = {
+          id: row.id,
+          openId: row.openId,
+          name: row.name || "Utilisateur",
+          email: row.email ?? null,
+          phone: row.phone ?? null,
+          pinSalt: row.pinSalt ?? null,
+          pinHash: row.pinHash ?? null,
+          accountType: row.accountType === "salon" ? "salon" : "user",
+          status: normalizeAccountStatus(row.accountStatus),
+          salonCode,
+          role: row.role === "admin" ? "admin" : "user",
+          loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
+          createdAt: row.createdAt.toISOString(),
+          lastSignedIn: row.lastSignedIn.toISOString(),
+        };
+        accountsByOpenId.set(record.openId, record);
+        return toAdminAccountView(record);
+      });
+
+      return views.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    } catch (error) {
+      console.warn(
+        "[Auth] Liste comptes DB ignorée (vérifiez migration 0004):",
+        error instanceof Error ? error.message : "UNKNOWN",
+      );
+    }
+  }
   return Array.from(accountsByOpenId.values())
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(toAdminAccountView);
@@ -412,7 +530,8 @@ export async function createAccountByAdmin(input: {
   }
 
   const openId = `phone:${normalized}`;
-  if (accountsByOpenId.has(openId)) {
+  const existingDb = await loadAccountFromDbByOpenId(openId);
+  if (existingDb || accountsByOpenId.has(openId)) {
     throw new Error("ACCOUNT_EXISTS");
   }
 
@@ -482,7 +601,8 @@ export async function registerPendingAccount(input: {
   }
 
   const openId = `phone:${normalized}`;
-  if (accountsByOpenId.has(openId)) {
+  const existingDb = await loadAccountFromDbByOpenId(openId);
+  if (existingDb || accountsByOpenId.has(openId)) {
     throw new Error("ACCOUNT_EXISTS");
   }
 
@@ -518,6 +638,16 @@ export async function registerPendingAccount(input: {
       : undefined;
 
   await syncAccountToDb(account, salonDetails);
+
+  await createBroadcastNotification({
+    title: input.accountType === "salon" ? "Nouveau salon à valider (paiement)" : "Nouvelle cliente à valider",
+    body: `${cleanName} (${normalized})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / accès.`,
+    audience: "salons",
+    salonCode: account.salonCode ?? undefined,
+    kind: "system",
+    targetUrl: "/#admin",
+  }).catch(() => undefined);
+
   return { ok: true, status: "pending_approval" };
 }
 
@@ -525,13 +655,25 @@ export async function setAccountStatusByAdmin(input: {
   openId: string;
   status: AccountStatus;
 }): Promise<AdminAccountView> {
-  const account = accountsByOpenId.get(input.openId);
+  const account = (await loadAccountFromDbByOpenId(input.openId)) ?? accountsByOpenId.get(input.openId);
   if (!account) throw new Error("ACCOUNT_NOT_FOUND");
   account.status = input.status;
   if (input.status === "active") {
     pinFailures.delete(input.openId);
   }
   await syncAccountToDb(account);
+
+  if (input.status === "active") {
+    await createBroadcastNotification({
+      title: "Accès validé par l’administrateur",
+      body: `Le compte ${account.name} est désormais actif. Vous pouvez vous connecter avec votre numéro et code secret.`,
+      audience: account.accountType === "salon" ? "salons" : "clients",
+      salonCode: account.salonCode ?? undefined,
+      kind: "system",
+      targetUrl: "/connexion",
+    }).catch(() => undefined);
+  }
+
   return toAdminAccountView(account);
 }
 
@@ -539,7 +681,7 @@ export async function resetAccountPinByAdmin(input: {
   openId: string;
   pin: string;
 }): Promise<AdminAccountView> {
-  const account = accountsByOpenId.get(input.openId);
+  const account = (await loadAccountFromDbByOpenId(input.openId)) ?? accountsByOpenId.get(input.openId);
   if (!account) throw new Error("ACCOUNT_NOT_FOUND");
   const cleanPin = input.pin.replace(/\D/g, "");
   if (!isValidSecretPin(cleanPin)) {
@@ -554,8 +696,42 @@ export async function resetAccountPinByAdmin(input: {
 }
 
 export async function deleteAccountByAdmin(input: { openId: string }): Promise<void> {
-  const account = accountsByOpenId.get(input.openId);
+  const account = (await loadAccountFromDbByOpenId(input.openId)) ?? accountsByOpenId.get(input.openId);
   if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+
+  const db = await getDb();
+  if (db) {
+    try {
+      const ownedSalons = await db
+        .select({ id: salons.id })
+        .from(salons)
+        .where(eq(salons.ownerUserId, account.id));
+      const salonIds = ownedSalons.map(s => s.id);
+      if (salonIds.length > 0) {
+        const linkedBookings = await db
+          .select({ id: bookings.id })
+          .from(bookings)
+          .where(inArray(bookings.salonId, salonIds))
+          .limit(1);
+        if (linkedBookings.length > 0) {
+          throw new Error("HAS_LINKED_DATA");
+        }
+        await db.delete(salonMembers).where(inArray(salonMembers.salonId, salonIds));
+        await db.delete(salons).where(inArray(salons.id, salonIds));
+      }
+      await db.delete(salonMembers).where(eq(salonMembers.userId, account.id));
+      await db.delete(users).where(eq(users.id, account.id));
+    } catch (error) {
+      if (error instanceof Error && error.message === "HAS_LINKED_DATA") {
+        throw error;
+      }
+      console.warn(
+        "[Auth] Suppression DB ignorée:",
+        error instanceof Error ? error.message : "UNKNOWN",
+      );
+    }
+  }
+
   accountsByOpenId.delete(input.openId);
   pinFailures.delete(input.openId);
 }
@@ -903,7 +1079,7 @@ export async function loginWithPhonePin(input: {
     throw new Error(`RATE_LIMITED:${secs}`);
   }
 
-  const account = accountsByOpenId.get(openId);
+  const account = (await loadAccountFromDbByOpenId(openId)) ?? accountsByOpenId.get(openId);
   if (!account || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
     const nextCount = (failure && failure.lockedUntil <= Date.now() ? 0 : failure?.count ?? 0) + 1;
     if (nextCount >= PIN_LOCK_MAX_ATTEMPTS) {
@@ -953,16 +1129,21 @@ export async function verifyBearerToken(rawHeader: string | undefined): Promise<
     if (!openId) return null;
     const email = typeof payload.email === "string" ? payload.email : null;
     const phone = typeof payload.phone === "string" ? payload.phone : null;
-    const stored = accountsByOpenId.get(openId);
+    const stored = (await loadAccountFromDbByOpenId(openId)) ?? accountsByOpenId.get(openId);
+    // Block access immediately when an account is pending payment validation or rejected
+    if (stored && stored.status !== "active") {
+      return null;
+    }
     const role: "user" | "admin" = "user";
 
     return {
-      id: typeof payload.uid === "number" ? payload.uid : stored?.id ?? 1,
+      id: stored?.id ?? (typeof payload.uid === "number" ? payload.uid : 1),
       openId,
       name: typeof payload.name === "string" ? payload.name : stored?.name ?? "Utilisateur",
       email,
       phone,
       role,
+      accountType: stored?.accountType ?? (payload.accountType === "salon" ? "salon" : "user"),
       loginMethod: (payload.method === "email" || payload.method === "phone" ? payload.method : "supabase"),
       verifiedAt: typeof payload.verifiedAt === "string" ? payload.verifiedAt : new Date().toISOString(),
     };

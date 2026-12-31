@@ -57,6 +57,7 @@ export const users = pgTable("users", {
   pinSalt: varchar("pinSalt", { length: 64 }),
   pinHash: varchar("pinHash", { length: 128 }),
   accountType: varchar("accountType", { length: 16 }).default("user").notNull(),
+  accountStatus: varchar("accountStatus", { length: 24 }).default("active").notNull(),
   loginMethod: varchar("loginMethod", { length: 64 }),
   teamRole: varchar("teamRole", { length: 64 }),
   role: userRoleEnum("role").default("user").notNull(),
@@ -282,6 +283,18 @@ export const notificationSettings = pgTable("notification_settings", {
     .notNull(),
 });
 
+export const adminAuthChallenges = pgTable("admin_auth_challenges", {
+  challengeId: varchar("challengeId", { length: 96 }).primaryKey(),
+  email: varchar("email", { length: 320 }).notNull(),
+  otpSalt: varchar("otpSalt", { length: 64 }).notNull(),
+  otpHash: varchar("otpHash", { length: 128 }).notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Salon = typeof salons.$inferSelect;
@@ -292,3 +305,4 @@ export type PushSubscription = typeof pushSubscriptions.$inferSelect;
 export type AppNotificationRow = typeof appNotifications.$inferSelect;
 export type BookingReminderRow = typeof bookingReminders.$inferSelect;
 export type NotificationSettingsRow = typeof notificationSettings.$inferSelect;
+export type AdminAuthChallengeRow = typeof adminAuthChallenges.$inferSelect;

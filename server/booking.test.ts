@@ -17,6 +17,13 @@ import {
   scheduleBookingReminder,
   updateReminderPolicy,
 } from "./notificationsHub";
+import {
+  loginWithPhonePin,
+  registerPendingAccount,
+  setAccountStatusByAdmin,
+  verifyBearerToken,
+} from "./otpAuth";
+import { verifyAdminMfaToken, verifyAdminPasswordAndSendOtp } from "./adminAuth";
 
 describe("booking helpers", () => {
   it("normalise les numéros sénégalais avec indicatif 00 ou espaces", () => {
@@ -129,5 +136,78 @@ describe("notificationsHub persistence fallback", () => {
     expect(afterCancel?.status).toBe("cancelled");
 
     expect(await runDueRemindersTick()).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("manual payment validation & admin auth", () => {
+  beforeEach(() => resetRateLimitsForTest());
+
+  it("bloque la connexion tant que l’admin n’a pas validé le paiement puis autorise et révoque le JWT", async () => {
+    const phone = "+221779990011";
+    const reg = await registerPendingAccount({
+      phone,
+      pin: "482913",
+      name: "Salon Test Validation",
+      accountType: "salon",
+      salonName: "Salon Validation",
+      city: "Dakar",
+      plan: "monthly",
+      ip: "127.0.0.1",
+    });
+    expect(reg.status).toBe("pending_approval");
+
+    await expect(
+      loginWithPhonePin({ phone, pin: "482913", ip: "127.0.0.1" }),
+    ).rejects.toThrow("ACCOUNT_PENDING");
+
+    await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "active" });
+    const session = await loginWithPhonePin({ phone, pin: "482913", ip: "127.0.0.1" });
+    expect(await verifyBearerToken(`Bearer ${session.token}`)).not.toBeNull();
+
+    // Revoking access immediately blocks existing Bearer JWTs
+    await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "rejected" });
+    expect(await verifyBearerToken(`Bearer ${session.token}`)).toBeNull();
+  });
+
+  it("connecte l’admin avec OWNER_EMAIL + ADMIN_PASSWORD sans blocage OTP quand RESEND_API_KEY est absent", async () => {
+    const prevEmail = process.env.OWNER_EMAIL;
+    const prevPwd = process.env.ADMIN_PASSWORD;
+    const prevResend = process.env.RESEND_API_KEY;
+    const prevEnv = process.env.NODE_ENV;
+    try {
+      process.env.OWNER_EMAIL = "owner@nalia.sn";
+      process.env.ADMIN_PASSWORD = "SuperStrongPassword123!";
+      delete process.env.RESEND_API_KEY;
+      process.env.NODE_ENV = "production";
+
+      await expect(
+        verifyAdminPasswordAndSendOtp({
+          email: "owner@nalia.sn",
+          password: "WrongPassword!",
+          ip: "127.0.0.1",
+        }),
+      ).rejects.toThrow("INVALID_CREDENTIALS");
+
+      const ok = await verifyAdminPasswordAndSendOtp({
+        email: "owner@nalia.sn",
+        password: "SuperStrongPassword123!",
+        ip: "127.0.0.1",
+      });
+      expect(ok.otpRequired).toBe(false);
+      if (!ok.otpRequired) {
+        const verified = await verifyAdminMfaToken(`Bearer ${ok.token}`);
+        expect(verified?.role).toBe("admin");
+        expect(verified?.email).toBe("owner@nalia.sn");
+      }
+    } finally {
+      if (prevEmail === undefined) delete process.env.OWNER_EMAIL;
+      else process.env.OWNER_EMAIL = prevEmail;
+      if (prevPwd === undefined) delete process.env.ADMIN_PASSWORD;
+      else process.env.ADMIN_PASSWORD = prevPwd;
+      if (prevResend === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = prevResend;
+      if (prevEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevEnv;
+    }
   });
 });

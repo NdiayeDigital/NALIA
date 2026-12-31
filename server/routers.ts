@@ -285,7 +285,7 @@ export const appRouter = router({
           if (msg === "ACCOUNT_PENDING") {
             throw new TRPCError({
               code: "FORBIDDEN",
-              message: "Votre compte est en attente de validation par l’administrateur.",
+              message: "Votre compte est en attente de validation du paiement par l’administrateur.",
             });
           }
           if (msg === "INVALID_CREDENTIALS") {
@@ -595,9 +595,9 @@ export const appRouter = router({
         email: z.string().trim().email().max(254),
         password: z.string().min(1).max(160),
       }))
-      .mutation(({ input, ctx }) => {
+      .mutation(async ({ input, ctx }) => {
         try {
-          return verifyAdminPasswordAndSendOtp({
+          return await verifyAdminPasswordAndSendOtp({
             email: input.email,
             password: input.password,
             ip: getClientIp(ctx.req),
@@ -606,6 +606,9 @@ export const appRouter = router({
           const msg = error instanceof Error ? error.message : "UNKNOWN";
           if (msg === "SETUP_REQUIRED") {
             throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Configurez d’abord le mot de passe administrateur." });
+          }
+          if (msg === "EMAIL_DELIVERY_FAILED") {
+            throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Échec de l’envoi du code OTP par e-mail. Vérifiez RESEND_API_KEY et EMAIL_FROM." });
           }
           if (msg.startsWith("RATE_LIMITED:")) {
             throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
@@ -654,7 +657,7 @@ export const appRouter = router({
       await db.update(salons).set({ status: input.status, updatedAt: new Date() }).where(eq(salons.id, input.id));
       return { success: true } as const;
     }),
-    listAccounts: adminProcedure.query(() => listAccountsForAdmin()),
+    listAccounts: adminProcedure.query(async () => listAccountsForAdmin()),
     createAccount: adminProcedure
       .input(z.object({
         phone: z.string().trim().min(8).max(24),
@@ -732,6 +735,9 @@ export const appRouter = router({
           const msg = error instanceof Error ? error.message : "UNKNOWN";
           if (msg === "ACCOUNT_NOT_FOUND") {
             throw new TRPCError({ code: "NOT_FOUND", message: "Compte introuvable." });
+          }
+          if (msg === "HAS_LINKED_DATA") {
+            throw new TRPCError({ code: "CONFLICT", message: "Ce compte possède des réservations liées : refusez l’accès au lieu de supprimer." });
           }
           throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de supprimer le compte." });
         }
