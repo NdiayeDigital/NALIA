@@ -226,6 +226,91 @@ function DashboardInner() {
   }, [allowedTabIds, tab]);
 
   useEffect(() => {
+    if (!user?.openId) return;
+    let active = true;
+    trpcClient.salonDashboard.summary
+      .query()
+      .then(summary => {
+        if (!active || !summary?.salon) return;
+        const dbId = Number(summary.salon.id);
+        setData(prev => {
+          const existing = prev.salons.find(
+            s => s.code.toUpperCase() === summary.salon.code.toUpperCase(),
+          );
+          const mergedSalon = {
+            id: existing?.id ?? `salon-${summary.salon.id}`,
+            dbId: Number.isFinite(dbId) ? dbId : existing?.dbId,
+            name: summary.salon.name,
+            code: summary.salon.code,
+            city: summary.salon.city,
+            address: summary.salon.address,
+            phone: summary.salon.phone,
+            ownerOpenId: user.openId,
+            status: summary.salon.status,
+            submittedAt: summary.salon.submittedAt,
+            subscriptionExpiresAt: existing?.subscriptionExpiresAt,
+            description: summary.salon.description || existing?.description || "",
+            plan: summary.salon.plan,
+            portfolioCategories: existing?.portfolioCategories ?? [],
+            portfolioPhotos: existing?.portfolioPhotos ?? [],
+            services: summary.salon.services.map(srv => {
+              const localSrv = existing?.services.find(ls => ls.id === srv.id);
+              return {
+                id: srv.id,
+                name: srv.name,
+                description: srv.description || "Prestation réalisée sur rendez-vous.",
+                duration: srv.duration,
+                price: srv.price,
+                category: srv.category,
+                photoUrl: localSrv?.photoUrl,
+                active: true,
+              };
+            }),
+          };
+          const otherSalons = prev.salons.filter(
+            s => s.code.toUpperCase() !== summary.salon.code.toUpperCase(),
+          );
+          const remoteBookingIds = new Set(summary.bookings.map(b => b.id.toUpperCase()));
+          const mergedBookings: Booking[] = [
+            ...summary.bookings.map(b => {
+              const localBooking = prev.bookings.find(lb => lb.id.toUpperCase() === b.id.toUpperCase());
+              return {
+                ...localBooking,
+                id: b.id,
+                ticketToken: localBooking?.ticketToken ?? b.ticketToken,
+                salonCode: b.salonCode,
+                salonName: b.salonName,
+                serviceId: b.serviceId,
+                serviceName: b.serviceName,
+                duration: b.duration,
+                price: b.price,
+                stylist: localBooking?.stylist ?? b.stylist,
+                date: b.date,
+                time: b.time,
+                clientName: b.clientName,
+                clientPhone: b.clientPhone,
+                status: b.status,
+              };
+            }),
+            ...prev.bookings.filter(b => !remoteBookingIds.has(b.id.toUpperCase())),
+          ];
+          return {
+            ...prev,
+            salons: [mergedSalon, ...otherSalons],
+            bookings: mergedBookings,
+            activeSalonCode: prev.activeSalonCode ?? summary.salon.code,
+          };
+        });
+      })
+      .catch(() => {
+        // DB not configured or no salon owned yet: stay on local store
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.openId, setData]);
+
+  useEffect(() => {
     if (!salon?.code) return;
     let active = true;
     trpcClient.notifications.listReminders
@@ -449,6 +534,13 @@ function DashboardInner() {
 
   const confirmCheckIn = (bookingId: string) => {
     if (!canScan && currentRole !== "Planning") return;
+    if (bookingId.toUpperCase().startsWith("NL-")) {
+      void trpcClient.salonDashboard.checkIn
+        .mutate({ reference: bookingId })
+        .catch(() => {
+          // Offline or non-DB booking fallback
+        });
+    }
     setData(prev => ({
       ...prev,
       bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, status: "checked_in" } : b)),
@@ -749,7 +841,7 @@ function DashboardInner() {
     showToast("Rôle de la gérante mis à jour.");
   };
 
-  const saveService = (event: React.FormEvent) => {
+  const saveService = async (event: React.FormEvent) => {
     event.preventDefault();
     if ((!isPrincipal && currentRole !== "Catalogue") || !newServiceName.trim()) return;
     const duration = Math.max(15, Number(newServiceDuration) || 45);
@@ -758,6 +850,20 @@ function DashboardInner() {
       offersSubTab === "maquillage" ? "maquillage" : offersSubTab === "coiffure" ? "coiffure" : newServiceCategory;
 
     if (editingServiceId) {
+      if (/^\d+$/.test(editingServiceId)) {
+        try {
+          await trpcClient.salonDashboard.updateService.mutate({
+            id: Number(editingServiceId),
+            name: newServiceName.trim(),
+            description: newServiceDesc.trim() || "Prestation réalisée sur rendez-vous.",
+            priceXof: price,
+            durationMinutes: duration,
+            active: true,
+          });
+        } catch {
+          // Offline / preview fallback: still update locally
+        }
+      }
       setData(prev => ({
         ...prev,
         salons: prev.salons.map(item =>
@@ -786,7 +892,22 @@ function DashboardInner() {
       return;
     }
 
-    const serviceId = `srv-${makeId().toLowerCase()}`;
+    let serviceId = `srv-${makeId().toLowerCase()}`;
+    if (salon.dbId) {
+      try {
+        const created = await trpcClient.salonDashboard.createService.mutate({
+          salonId: salon.dbId,
+          name: newServiceName.trim(),
+          description: newServiceDesc.trim() || "Prestation réalisée sur rendez-vous.",
+          category: targetCategory,
+          priceXof: price,
+          durationMinutes: duration,
+        });
+        serviceId = String(created.id);
+      } catch {
+        // Offline / preview fallback
+      }
+    }
     const srv: Service = {
       id: serviceId,
       name: newServiceName.trim(),

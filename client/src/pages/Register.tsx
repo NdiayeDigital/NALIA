@@ -5,6 +5,7 @@ import { Footer, Header } from "@/components/Site";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { hashPin } from "@/lib/pinSecurity";
 import { DEFAULT_SLOTS, formatClientLimit, formatMoney, makeId, PLAN_DETAILS, useDemo, type SalonPlan } from "@/lib/demoStore";
+import { trpcClient } from "@/lib/trpcClient";
 
 const plans: SalonPlan[] = ["monthly", "annual"];
 
@@ -53,13 +54,42 @@ export default function Register() {
     setPinError("");
     const pinHash = await hashPin(cleanPin);
 
-    const salonCode = makeId();
+    let salonCode = makeId();
+    let dbId: number | undefined;
+    let initialServices: Array<{ id: string; name: string; description: string; duration: number; price: number; category: "coiffure" | "maquillage" }> = [
+      { id: `srv-${makeId().toLowerCase()}`, name: "Coupe & coiffage", description: "Prestation personnalisée.", duration: 45, price: 10000, category: "coiffure" },
+    ];
     const managerId = `m-${makeId().toLowerCase()}`;
     const cleanName = name.trim();
     const cleanOwner = ownerName.trim() || user.name || "Responsable salon";
 
+    try {
+      const created = await trpcClient.publicSalon.register.mutate({
+        name: cleanName,
+        city: city.trim(),
+        address: address.trim(),
+        phone: phone.trim(),
+        plan: selectedPlan,
+      });
+      dbId = created.id;
+      salonCode = created.code;
+      if (created.services.length > 0) {
+        initialServices = created.services.map(s => ({
+          id: String(s.id),
+          name: s.name,
+          description: s.description || "Prestation personnalisée.",
+          duration: s.duration,
+          price: s.price,
+          category: s.category === "maquillage" ? ("maquillage" as const) : ("coiffure" as const),
+        }));
+      }
+    } catch {
+      // Offline or DB not configured in local preview: continue with local store
+    }
+
     const salon = {
-      id: `salon-${makeId().toLowerCase()}`,
+      id: dbId ? `salon-${dbId}` : `salon-${makeId().toLowerCase()}`,
+      dbId,
       name: cleanName,
       code: salonCode,
       city: city.trim(),
@@ -69,9 +99,7 @@ export default function Register() {
       status: "pending" as const,
       submittedAt: new Date().toISOString().slice(0, 10),
       description: "Votre prochain rendez-vous, dans un espace pensé pour vous.",
-      services: [
-        { id: `srv-${makeId().toLowerCase()}`, name: "Coupe & coiffage", description: "Prestation personnalisée.", duration: 45, price: 10000, category: "coiffure" as const },
-      ],
+      services: initialServices,
       plan: selectedPlan,
       portfolioCategories: ["Tresses", "Maquillage"],
       portfolioPhotos: [],

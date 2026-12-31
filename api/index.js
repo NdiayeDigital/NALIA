@@ -327,7 +327,7 @@ async function getDb() {
 
 // server/booking.ts
 import crypto3 from "node:crypto";
-import { and as and3, eq as eq3, gt, lt } from "drizzle-orm";
+import { and as and3, desc as desc2, eq as eq3, gt, lt } from "drizzle-orm";
 
 // server/notificationsHub.ts
 import crypto2 from "node:crypto";
@@ -900,13 +900,262 @@ var mockSalons = [];
 var mockServices = [];
 var mockClients = [];
 var mockBookings = [];
+var nextMockSalonId = 1;
+var nextMockServiceId = 1;
 var nextMockClientId = 1;
 var nextMockBookingId = 1;
+function makeSalonCode() {
+  return `NL-${crypto3.randomBytes(3).toString("hex").toUpperCase()}`;
+}
+function filterNotificationsForViewer(list, viewer) {
+  if (viewer?.role === "admin") return list;
+  const isAdminUrl = (url) => Boolean(url && url.startsWith("/#admin"));
+  if (!viewer) {
+    return list.filter(
+      (item) => item.kind === "announcement" && (item.audience === "all" || item.audience === "clients") && !isAdminUrl(item.targetUrl)
+    );
+  }
+  return list.filter((item) => {
+    if (isAdminUrl(item.targetUrl)) return false;
+    if (item.kind === "announcement") {
+      if (viewer.accountType === "salon") {
+        return item.audience === "all" || item.audience === "salons" || item.audience === "salon";
+      }
+      return item.audience === "all" || item.audience === "clients";
+    }
+    if (item.kind === "booking_reminder" && viewer.accountType === "salon") {
+      return item.audience === "salon";
+    }
+    return false;
+  });
+}
 function listMockNotifications() {
   return listBroadcastNotifications();
 }
 function pushInAppNotification(input) {
   return createBroadcastNotification(input);
+}
+async function listAllSalonsForAdmin() {
+  const db = await getDb();
+  if (!db) {
+    return [...mockSalons].reverse().map((salon) => ({
+      id: salon.id,
+      ownerUserId: salon.ownerUserId ?? 0,
+      name: salon.name,
+      code: salon.publicCode,
+      description: salon.description ?? "",
+      city: salon.city,
+      address: salon.address ?? "",
+      phone: salon.phone ?? "",
+      status: salon.status,
+      plan: salon.plan,
+      submittedAt: (salon.createdAt ?? /* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      services: mockServices.filter((service) => service.salonId === salon.id).map((service) => ({
+        id: service.id,
+        name: service.name,
+        description: service.description ?? "",
+        category: service.category,
+        duration: service.durationMinutes,
+        price: service.priceXof,
+        active: service.active
+      }))
+    }));
+  }
+  const allSalons = await db.select().from(salons).orderBy(desc2(salons.createdAt));
+  const allServices = await db.select().from(services);
+  return allSalons.map((salon) => ({
+    id: salon.id,
+    ownerUserId: salon.ownerUserId,
+    name: salon.name,
+    code: salon.publicCode,
+    description: salon.description ?? "",
+    city: salon.city,
+    address: salon.address ?? "",
+    phone: salon.phone ?? "",
+    status: salon.status,
+    plan: salon.plan,
+    submittedAt: salon.createdAt.toISOString().slice(0, 10),
+    services: allServices.filter((service) => service.salonId === salon.id).map((service) => ({
+      id: service.id,
+      name: service.name,
+      description: service.description ?? "",
+      category: service.category,
+      duration: service.durationMinutes,
+      price: service.priceXof,
+      active: service.active
+    }))
+  }));
+}
+async function registerSalonInDb(input) {
+  const cleanName = input.name.trim();
+  const cleanCity = input.city.trim();
+  const cleanAddress = input.address.trim();
+  const cleanPhone = input.phone.trim();
+  const cleanDescription = input.description?.trim() || "Votre prochain rendez-vous, dans un espace pens\xE9 pour vous.";
+  if (cleanName.length < 2) throw new Error("NAME_INVALID");
+  if (cleanCity.length < 2) throw new Error("CITY_INVALID");
+  const db = await getDb();
+  if (!db) {
+    let publicCode3 = makeSalonCode();
+    while (mockSalons.some((item) => item.publicCode === publicCode3)) {
+      publicCode3 = makeSalonCode();
+    }
+    const salon = {
+      id: nextMockSalonId++,
+      ownerUserId: input.ownerUserId,
+      name: cleanName,
+      publicCode: publicCode3,
+      description: cleanDescription,
+      city: cleanCity,
+      address: cleanAddress,
+      phone: cleanPhone,
+      status: "pending",
+      plan: input.plan,
+      stylists: [],
+      createdAt: /* @__PURE__ */ new Date()
+    };
+    mockSalons.push(salon);
+    const defaultService = {
+      id: nextMockServiceId++,
+      salonId: salon.id,
+      name: "Coupe & coiffage",
+      description: "Prestation personnalis\xE9e.",
+      category: "coiffure",
+      durationMinutes: 45,
+      priceXof: 1e4,
+      active: true
+    };
+    mockServices.push(defaultService);
+    await pushInAppNotification({
+      title: "Nouveau salon en attente",
+      body: `${cleanName} (${cleanCity} \xB7 ${publicCode3}) attend la validation du paiement.`,
+      audience: "all",
+      kind: "system",
+      targetUrl: "/#admin"
+    });
+    return {
+      id: salon.id,
+      ownerUserId: input.ownerUserId,
+      name: salon.name,
+      code: salon.publicCode,
+      city: salon.city,
+      address: salon.address ?? "",
+      phone: salon.phone ?? "",
+      description: salon.description ?? "",
+      status: salon.status,
+      plan: salon.plan,
+      submittedAt: (salon.createdAt ?? /* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      services: [
+        {
+          id: defaultService.id,
+          name: defaultService.name,
+          description: defaultService.description ?? "",
+          category: defaultService.category,
+          duration: defaultService.durationMinutes,
+          price: defaultService.priceXof,
+          active: defaultService.active
+        }
+      ]
+    };
+  }
+  let publicCode2 = makeSalonCode();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const existing = await db.select({ id: salons.id }).from(salons).where(eq3(salons.publicCode, publicCode2)).limit(1);
+    if (!existing.length) break;
+    publicCode2 = makeSalonCode();
+  }
+  const created = await db.transaction(async (tx) => {
+    const insertedSalons = await tx.insert(salons).values({
+      ownerUserId: input.ownerUserId,
+      name: cleanName,
+      publicCode: publicCode2,
+      description: cleanDescription,
+      city: cleanCity,
+      address: cleanAddress || null,
+      phone: cleanPhone || null,
+      status: "pending",
+      plan: input.plan
+    }).returning();
+    const salon = insertedSalons[0];
+    await tx.insert(salonMembers).values({
+      salonId: salon.id,
+      userId: input.ownerUserId,
+      role: "principal",
+      active: true
+    }).onConflictDoNothing();
+    const insertedServices = await tx.insert(services).values({
+      salonId: salon.id,
+      name: "Coupe & coiffage",
+      description: "Prestation personnalis\xE9e.",
+      category: "coiffure",
+      durationMinutes: 45,
+      priceXof: 1e4,
+      active: true
+    }).returning();
+    return { salon, service: insertedServices[0] };
+  });
+  await pushInAppNotification({
+    title: "Nouveau salon en attente",
+    body: `${cleanName} (${cleanCity} \xB7 ${publicCode2}) attend la validation du paiement.`,
+    audience: "all",
+    kind: "system",
+    targetUrl: "/#admin"
+  });
+  return {
+    id: created.salon.id,
+    ownerUserId: created.salon.ownerUserId,
+    name: created.salon.name,
+    code: created.salon.publicCode,
+    city: created.salon.city,
+    address: created.salon.address ?? "",
+    phone: created.salon.phone ?? "",
+    description: created.salon.description ?? "",
+    status: created.salon.status,
+    plan: created.salon.plan,
+    submittedAt: created.salon.createdAt.toISOString().slice(0, 10),
+    services: [
+      {
+        id: created.service.id,
+        name: created.service.name,
+        description: created.service.description ?? "",
+        category: created.service.category,
+        duration: created.service.durationMinutes,
+        price: created.service.priceXof,
+        active: created.service.active
+      }
+    ]
+  };
+}
+async function decideSalonInDb(id, status) {
+  const mappedAccountStatus = status === "approved" ? "active" : "rejected";
+  const db = await getDb();
+  if (!db) {
+    const salon2 = mockSalons.find((item) => item.id === id);
+    if (!salon2) throw new Error("SALON_NOT_FOUND");
+    salon2.status = status;
+    await pushInAppNotification({
+      title: status === "approved" ? "Salon valid\xE9 !" : status === "rejected" ? "Demande refus\xE9e" : "Salon suspendu",
+      body: status === "approved" ? `${salon2.name} (${salon2.publicCode}) est maintenant visible et ouvert aux r\xE9servations.` : `Le statut de ${salon2.name} (${salon2.publicCode}) est pass\xE9 \xE0 \xAB ${status === "rejected" ? "refus\xE9" : "suspendu"} \xBB.`,
+      audience: "salon",
+      salonCode: salon2.publicCode,
+      kind: "system",
+      targetUrl: "/gestion"
+    });
+    return { success: true, id: salon2.id, code: salon2.publicCode, status };
+  }
+  const updated = await db.update(salons).set({ status, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(salons.id, id)).returning();
+  const salon = updated[0];
+  if (!salon) throw new Error("SALON_NOT_FOUND");
+  await db.update(users).set({ accountStatus: mappedAccountStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(users.id, salon.ownerUserId));
+  await pushInAppNotification({
+    title: status === "approved" ? "Salon valid\xE9 !" : status === "rejected" ? "Demande refus\xE9e" : "Salon suspendu",
+    body: status === "approved" ? `${salon.name} (${salon.publicCode}) est maintenant visible et ouvert aux r\xE9servations.` : `Le statut de ${salon.name} (${salon.publicCode}) est pass\xE9 \xE0 \xAB ${status === "rejected" ? "refus\xE9" : "suspendu"} \xBB.`,
+    audience: "salon",
+    salonCode: salon.publicCode,
+    kind: "system",
+    targetUrl: "/gestion"
+  });
+  return { success: true, id: salon.id, code: salon.publicCode, status };
 }
 async function listPublicSalons() {
   const db = await getDb();
@@ -1626,9 +1875,10 @@ async function registerPendingAccount(input) {
     plan: input.plan ?? "free"
   } : void 0;
   await syncAccountToDb(account, salonDetails);
+  const maskedPhone = `${normalized.slice(0, 4)}****${normalized.slice(-2)}`;
   await createBroadcastNotification({
     title: input.accountType === "salon" ? "Nouveau salon \xE0 valider (paiement)" : "Nouvelle cliente \xE0 valider",
-    body: `${cleanName} (${normalized})${salonDetails ? ` \xB7 ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / acc\xE8s.`,
+    body: `${cleanName} (${maskedPhone})${salonDetails ? ` \xB7 ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / acc\xE8s.`,
     audience: "salons",
     salonCode: account.salonCode ?? void 0,
     kind: "system",
@@ -2735,7 +2985,37 @@ var appRouter = router({
     reservedIntervals: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime(), stylist: z2.string().optional() })).query(({ input }) => getPublicSalon(input.code).then(async (value) => {
       if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
       return getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
-    }))
+    })),
+    register: protectedProcedure.input(z2.object({
+      name: z2.string().trim().min(2).max(160),
+      city: z2.string().trim().min(2).max(100),
+      address: z2.string().trim().max(255).default(""),
+      phone: z2.string().trim().min(8).max(32),
+      plan: z2.enum(["free", "monthly", "annual"]),
+      description: z2.string().trim().max(1e3).optional()
+    })).mutation(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`salon-reg:${ctx.user.id}`, 5, 60 * 60 * 1e3);
+      if (!rate.allowed) {
+        throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de demandes d\u2019inscription salon. Patientez avant de r\xE9essayer." });
+      }
+      try {
+        return await registerSalonInDb({
+          ownerUserId: Number(ctx.user.id),
+          name: input.name,
+          city: input.city,
+          address: input.address,
+          phone: input.phone,
+          plan: input.plan,
+          description: input.description
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "NAME_INVALID" || msg === "CITY_INVALID") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Renseignez le nom et la ville du salon." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019enregistrer ce salon." });
+      }
+    })
   }),
   booking: router({
     create: publicProcedure.input(z2.object({
@@ -2790,7 +3070,10 @@ var appRouter = router({
     })
   }),
   notifications: router({
-    list: publicProcedure.query(async () => listMockNotifications()),
+    list: publicProcedure.query(async ({ ctx }) => {
+      const all = await listMockNotifications();
+      return filterNotificationsForViewer(all, ctx.user);
+    }),
     capabilities: publicProcedure.query(async () => getNotificationCapabilities()),
     listReminders: protectedProcedure.input(z2.object({ salonCode: z2.string().trim().max(32).optional() }).optional()).query(async ({ input, ctx }) => {
       const all = await listScheduledReminders();
@@ -2890,6 +3173,40 @@ var appRouter = router({
         services: serviceRows,
         bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "\xC9quipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
         managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] }))
+      };
+    }),
+    createService: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      name: z2.string().trim().min(2).max(160),
+      description: z2.string().max(2e3).default(""),
+      category: z2.enum(["coiffure", "maquillage"]),
+      priceXof: z2.number().int().nonnegative(),
+      durationMinutes: z2.number().int().min(5).max(720)
+    })).mutation(async ({ input, ctx }) => {
+      const db = await getDb();
+      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
+      const owned = await db.select({ id: salons.id }).from(salons).where(and4(eq6(salons.id, input.salonId), eq6(salons.ownerUserId, Number(ctx.user.id)))).limit(1);
+      if (!owned[0]) {
+        throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier ce salon." });
+      }
+      const inserted = await db.insert(services).values({
+        salonId: input.salonId,
+        name: input.name,
+        description: input.description || "Prestation r\xE9alis\xE9e sur rendez-vous.",
+        category: input.category,
+        durationMinutes: input.durationMinutes,
+        priceXof: input.priceXof,
+        active: true
+      }).returning();
+      const created = inserted[0];
+      return {
+        id: created.id,
+        name: created.name,
+        description: created.description ?? "",
+        category: created.category,
+        duration: created.durationMinutes,
+        price: created.priceXof,
+        active: created.active
       };
     }),
     updateService: protectedProcedure.input(z2.object({ id: z2.number().int().positive(), name: z2.string().trim().min(2).max(160), description: z2.string().max(2e3), priceXof: z2.number().int().nonnegative(), durationMinutes: z2.number().int().min(5).max(720), active: z2.boolean() })).mutation(async ({ input, ctx }) => {
@@ -2994,17 +3311,31 @@ var appRouter = router({
     })
   }),
   admin: router({
+    listSalons: adminProcedure.query(async () => listAllSalonsForAdmin()),
     pendingSalons: adminProcedure.query(async () => {
-      const db = await getDb();
-      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
-      const rows = await db.select().from(salons).where(eq6(salons.status, "pending"));
-      return rows.map((salon) => ({ id: String(salon.id), dbId: salon.id, name: salon.name, code: salon.publicCode, city: salon.city, address: salon.address ?? "", phone: salon.phone ?? "", submittedAt: salon.createdAt.toISOString().slice(0, 10), status: salon.status }));
+      const all = await listAllSalonsForAdmin();
+      return all.filter((salon) => salon.status === "pending").map((salon) => ({
+        id: String(salon.id),
+        dbId: salon.id,
+        name: salon.name,
+        code: salon.code,
+        city: salon.city,
+        address: salon.address,
+        phone: salon.phone,
+        submittedAt: salon.submittedAt,
+        status: salon.status
+      }));
     }),
     decideSalon: adminProcedure.input(z2.object({ id: z2.number().int().positive(), status: z2.enum(["approved", "rejected", "suspended"]) })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
-      await db.update(salons).set({ status: input.status, updatedAt: /* @__PURE__ */ new Date() }).where(eq6(salons.id, input.id));
-      return { success: true };
+      try {
+        return await decideSalonInDb(input.id, input.status);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "SALON_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable." });
+        }
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour ce salon." });
+      }
     }),
     listAccounts: adminProcedure.query(async () => listAccountsForAdmin()),
     createAccount: adminProcedure.input(z2.object({

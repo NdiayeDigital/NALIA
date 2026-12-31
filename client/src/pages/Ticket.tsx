@@ -94,6 +94,47 @@ export default function TicketPage() {
     return data.bookings.find(b => b.id.toUpperCase() === targetRef.toUpperCase()) ?? null;
   }, [data.bookings, routeRef, stored?.reference]);
 
+  useEffect(() => {
+    if (bookingFromStore || !routeRef || !token || token.length < 20) return;
+    let active = true;
+    trpcClient.booking.byTicket
+      .query({ reference: routeRef, token })
+      .then(remote => {
+        if (!active || !remote) return;
+        const startsAtIso =
+          remote.startsAt instanceof Date
+            ? remote.startsAt.toISOString()
+            : String(remote.startsAt);
+        const endsAtIso =
+          remote.endsAt instanceof Date
+            ? remote.endsAt.toISOString()
+            : String(remote.endsAt);
+        setStored({
+          reference: remote.reference,
+          token,
+          salonCode: remote.salonCode,
+          salonName: remote.salonName,
+          salonAddress: remote.salonAddress,
+          serviceName: remote.serviceName,
+          duration: remote.duration,
+          price: remote.price,
+          stylist: remote.stylist,
+          startsAt: startsAtIso,
+          endsAt: endsAtIso,
+          clientName: remote.clientName,
+          clientPhone: remote.clientPhone,
+          status: remote.status,
+          savedAt: new Date().toISOString(),
+        });
+      })
+      .catch(() => {
+        // Ignore invalid/offline ticket lookups
+      });
+    return () => {
+      active = false;
+    };
+  }, [bookingFromStore, routeRef, token]);
+
   const display = useMemo(() => {
     if (bookingFromStore) {
       const salon = data.salons.find(s => s.code === bookingFromStore.salonCode);

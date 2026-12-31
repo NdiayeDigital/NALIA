@@ -460,7 +460,7 @@ export function SalonPublic() {
     document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
-  const confirmBooking = () => {
+  const confirmBooking = async () => {
     if (submitting) return;
     setError("");
 
@@ -513,11 +513,41 @@ export function SalonPublic() {
           })
         : selectedStylist;
 
-    const reference = `NL-${makeId()}`;
-    const token = `${makeId().toLowerCase()}${makeId().toLowerCase()}${makeId().toLowerCase()}`;
     const serviceLabel = selectedHairstyle ? `${service.name} · ${selectedHairstyle.title}` : service.name;
-
     const defaultMinutesBefore = data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
+
+    let reference = `NL-${makeId()}`;
+    let token = `${makeId().toLowerCase()}${makeId().toLowerCase()}${makeId().toLowerCase()}`;
+    let persistedOnServer = false;
+
+    if (/^\d+$/.test(service.id)) {
+      try {
+        const created = await trpcClient.booking.create.mutate({
+          salonCode: salon.code,
+          serviceId: Number(service.id),
+          date,
+          time,
+          clientName: trimmedName,
+          clientPhone: phone.trim(),
+          stylist: assignedStylist,
+          durationMinutes: effectiveDuration,
+          whatsappOptIn,
+          reminderMinutesBefore: defaultMinutesBefore,
+        });
+        reference = created.reference;
+        token = created.ticketToken;
+        persistedOnServer = true;
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : "Ce créneau n’est plus disponible. Choisissez-en un autre.";
+        setError(message);
+        setSubmitting(false);
+        return;
+      }
+    }
+
     const newBooking = {
       id: reference,
       ticketToken: token,
@@ -554,7 +584,7 @@ export function SalonPublic() {
     const startsAtIso = `${date}T${time}:00.000Z`;
     const endsAtIso = new Date(new Date(startsAtIso).getTime() + effectiveDuration * 60_000).toISOString();
 
-    if (whatsappOptIn) {
+    if (whatsappOptIn && !persistedOnServer) {
       void trpcClient.notifications.scheduleReminder
         .mutate({
           reference,

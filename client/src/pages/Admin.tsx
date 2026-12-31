@@ -565,13 +565,59 @@ function AdminConsole({
     }
   }, []);
 
+  const loadSalons = useCallback(async () => {
+    try {
+      const remote = await trpcClient.admin.listSalons.query();
+      if (!Array.isArray(remote)) return;
+      setData(prev => {
+        const localByCode = new Map(prev.salons.map(s => [s.code.toUpperCase(), s]));
+        const remoteCodes = new Set(remote.map(s => s.code.toUpperCase()));
+        const mergedRemote: Salon[] = remote.map(r => {
+          const existing = localByCode.get(r.code.toUpperCase());
+          return {
+            id: existing?.id ?? `salon-${r.id}`,
+            dbId: r.id,
+            name: r.name,
+            code: r.code,
+            city: r.city,
+            address: r.address,
+            phone: r.phone,
+            ownerOpenId: existing?.ownerOpenId,
+            status: r.status,
+            submittedAt: r.submittedAt,
+            subscriptionExpiresAt: existing?.subscriptionExpiresAt,
+            description: r.description || existing?.description || "",
+            plan: r.plan,
+            portfolioCategories: existing?.portfolioCategories ?? [],
+            portfolioPhotos: existing?.portfolioPhotos ?? [],
+            services: r.services.map(srv => ({
+              id: String(srv.id),
+              name: srv.name,
+              description: srv.description || "Prestation réalisée sur rendez-vous.",
+              duration: srv.duration,
+              price: srv.price,
+              category: srv.category,
+              active: srv.active,
+            })),
+          };
+        });
+        const keptLocal = prev.salons.filter(s => !remoteCodes.has(s.code.toUpperCase()));
+        return { ...prev, salons: [...mergedRemote, ...keptLocal] };
+      });
+    } catch {
+      // Keep local data if offline or DB unset
+    }
+  }, [setData]);
+
   useEffect(() => {
     if (adminTab === "accounts") {
       loadAccounts();
+    } else if (adminTab === "salons" || adminTab === "dashboard") {
+      void loadSalons();
     } else if (adminTab === "notifications") {
       void loadNotifMeta();
     }
-  }, [adminTab, loadAccounts, loadNotifMeta]);
+  }, [adminTab, loadAccounts, loadSalons, loadNotifMeta]);
 
   const handleCreateAccount = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -763,9 +809,18 @@ function AdminConsole({
   };
 
   // A2: Change status, publish salon, set expiration date, validate pending payment
-  const decide = (salonId: string, status: Salon["status"]) => {
+  const decide = async (salonId: string, status: Salon["status"]) => {
     const target = data.salons.find(s => s.id === salonId);
     if (!target) return;
+
+    if (target.dbId && (status === "approved" || status === "rejected" || status === "suspended")) {
+      try {
+        await trpcClient.admin.decideSalon.mutate({ id: target.dbId, status });
+      } catch (error) {
+        setSendError(extractTrpcMessage(error, "Impossible de mettre à jour ce salon sur le serveur."));
+        return;
+      }
+    }
 
     const nextExpiresAt =
       status === "approved"

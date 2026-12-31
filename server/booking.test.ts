@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  createPublicBooking,
+  decideSalonInDb,
+  filterNotificationsForViewer,
+  getPublicBooking,
   hasSalonPermission,
   hashToken,
   isSlotOverlapping,
+  listAllSalonsForAdmin,
+  listPublicSalons,
   normalizePhone,
+  registerSalonInDb,
   timingSafeHashEquals,
 } from "./booking";
 import { checkRateLimit, resetRateLimitsForTest } from "./_core/rateLimit";
@@ -211,3 +218,63 @@ describe("manual payment validation & admin auth", () => {
     }
   });
 });
+
+describe("salons & bookings lifecycle + notification filtering", () => {
+  it("crée un salon en attente, le valide via admin, le publie et accepte une réservation", async () => {
+    const created = await registerSalonInDb({
+      ownerUserId: 42,
+      name: "Atelier Dakar Test",
+      city: "Dakar",
+      address: "Plateau",
+      phone: "+221770001122",
+      plan: "monthly",
+    });
+    expect(created.status).toBe("pending");
+    expect(created.services.length).toBeGreaterThan(0);
+
+    // Pending salons must NOT appear in public list
+    const publicBefore = await listPublicSalons();
+    expect(publicBefore.some(s => s.code === created.code)).toBe(false);
+
+    // Admin list MUST see the pending salon
+    const adminList = await listAllSalonsForAdmin();
+    expect(adminList.some(s => s.code === created.code && s.status === "pending")).toBe(true);
+
+    // Approve salon
+    const decided = await decideSalonInDb(created.id, "approved");
+    expect(decided.status).toBe("approved");
+
+    const publicAfter = await listPublicSalons();
+    expect(publicAfter.some(s => s.code === created.code)).toBe(true);
+
+    // Create a public booking for tomorrow
+    const startsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const booked = await createPublicBooking({
+      publicCode: created.code,
+      serviceId: created.services[0]!.id,
+      startsAt,
+      clientName: "Fatou Ndiaye",
+      clientPhone: "+221771112233",
+      whatsappOptIn: true,
+    });
+    expect(booked.reference.startsWith("NL-")).toBe(true);
+
+    // Ticket lookup works with exact token and rejects wrong token
+    expect(await getPublicBooking(booked.reference, booked.rawToken)).not.toBeNull();
+    expect(await getPublicBooking(booked.reference, "wrong-token")).toBeNull();
+  });
+
+  it("filtre les notifications internes et admin pour les visiteurs publics", () => {
+    const sample = [
+      { id: "1", title: "Promo", body: "Ouvert !", audience: "all" as const, kind: "announcement" as const, createdAt: "2026-12-31T10:00:00Z" },
+      { id: "2", title: "Admin alert", body: "Nouveau salon", audience: "all" as const, kind: "system" as const, targetUrl: "/#admin", createdAt: "2026-12-31T10:01:00Z" },
+      { id: "3", title: "RDV", body: "Awa 14h", audience: "salon" as const, kind: "booking_reminder" as const, targetUrl: "/gestion", createdAt: "2026-12-31T10:02:00Z" },
+    ];
+
+    expect(filterNotificationsForViewer(sample, null).map(n => n.id)).toEqual(["1"]);
+    expect(filterNotificationsForViewer(sample, { role: "user", accountType: "user" }).map(n => n.id)).toEqual(["1"]);
+    expect(filterNotificationsForViewer(sample, { role: "user", accountType: "salon" }).map(n => n.id)).toEqual(["1", "3"]);
+    expect(filterNotificationsForViewer(sample, { role: "admin", accountType: "user" }).map(n => n.id)).toEqual(["1", "2", "3"]);
+  });
+});
+

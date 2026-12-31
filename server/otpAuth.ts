@@ -639,9 +639,10 @@ export async function registerPendingAccount(input: {
 
   await syncAccountToDb(account, salonDetails);
 
+  const maskedPhone = `${normalized.slice(0, 4)}****${normalized.slice(-2)}`;
   await createBroadcastNotification({
     title: input.accountType === "salon" ? "Nouveau salon à valider (paiement)" : "Nouvelle cliente à valider",
-    body: `${cleanName} (${normalized})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / accès.`,
+    body: `${cleanName} (${maskedPhone})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""} attend la validation de son paiement / accès.`,
     audience: "salons",
     salonCode: account.salonCode ?? undefined,
     kind: "system",

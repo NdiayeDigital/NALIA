@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { formatDateFr, formatDuration as formatDurationLocale, formatMoney as formatMoneyLocale } from "./locale";
+import { trpcClient } from "./trpcClient";
 
 export type ServiceCategory = "coiffure" | "maquillage";
 export type Service = { id: string; name: string; description: string; duration: number; price: number; category: ServiceCategory; photoUrl?: string; active?: boolean };
@@ -77,6 +78,7 @@ export type PortfolioPhoto = {
 
 export type Salon = {
   id: string;
+  dbId?: number;
   name: string;
   code: string;
   city: string;
@@ -338,6 +340,7 @@ type Store = {
   storageError: string | null;
   setData: (updater: AppData | ((prev: AppData) => AppData)) => void;
   reset: () => void;
+  refreshPublicSalons: () => Promise<void>;
   addNotification: (item: Omit<PlatformNotification, "id" | "createdAt" | "read"> & { id?: string; createdAt?: string }) => PlatformNotification;
   markAllNotificationsRead: () => void;
 };
@@ -349,9 +352,62 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [isReady, setIsReady] = useState(false);
   const [storageError, setStorageError] = useState<string | null>(null);
 
+  const refreshPublicSalons = useCallback(async () => {
+    try {
+      const remote = await trpcClient.publicSalon.list.query();
+      if (!Array.isArray(remote) || remote.length === 0) return;
+      setDataState(prev => {
+        const localByCode = new Map(prev.salons.map(s => [s.code.toUpperCase(), s]));
+        const remoteCodes = new Set(remote.map(s => s.code.toUpperCase()));
+        const mergedRemote: Salon[] = remote.map(r => {
+          const existing = localByCode.get(r.code.toUpperCase());
+          return {
+            id: existing?.id ?? `salon-${r.id}`,
+            dbId: r.id,
+            name: r.name,
+            code: r.code,
+            city: r.city,
+            address: r.address,
+            phone: r.phone,
+            ownerOpenId: existing?.ownerOpenId,
+            status: "approved",
+            submittedAt: existing?.submittedAt ?? new Date().toISOString().slice(0, 10),
+            subscriptionExpiresAt: existing?.subscriptionExpiresAt,
+            description: r.description || existing?.description || "",
+            plan: isSalonPlan(r.plan) ? r.plan : (existing?.plan ?? "free"),
+            portfolioCategories: existing?.portfolioCategories ?? [],
+            portfolioPhotos: existing?.portfolioPhotos ?? [],
+            services: r.services.map(srv => {
+              const localSrv = existing?.services.find(ls => ls.id === String(srv.id));
+              return {
+                id: String(srv.id),
+                name: srv.name,
+                description: srv.description || "Prestation réalisée sur rendez-vous.",
+                duration: srv.duration,
+                price: srv.price,
+                category: normalizeServiceCategory(srv.category),
+                photoUrl: localSrv?.photoUrl,
+                active: true,
+              };
+            }),
+          };
+        });
+        const keptLocal = prev.salons.filter(s => !remoteCodes.has(s.code.toUpperCase()));
+        return {
+          ...prev,
+          salons: [...mergedRemote, ...keptLocal],
+          activeSalonCode: prev.activeSalonCode ?? mergedRemote[0]?.code,
+        };
+      });
+    } catch {
+      // Offline or DB not configured in local preview — keep local cache
+    }
+  }, []);
+
   useEffect(() => {
     setIsReady(true);
-  }, []);
+    void refreshPublicSalons();
+  }, [refreshPublicSalons]);
 
   useEffect(() => {
     try {
@@ -390,6 +446,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       }
       setDataState(emptyData);
     },
+    refreshPublicSalons,
     addNotification: item => {
       const targetId = item.id || `notif-${makeId().toLowerCase()}-${Date.now().toString(36)}`;
       const created: PlatformNotification = {
@@ -413,7 +470,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         notifications: prev.notifications.map(n => ({ ...n, read: true })),
       }));
     },
-  }), [data, isReady, storageError]);
+  }), [data, isReady, storageError, refreshPublicSalons]);
 
   return <AppDataContext.Provider value={value}>{children}</AppDataContext.Provider>;
 }

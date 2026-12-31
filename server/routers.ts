@@ -5,13 +5,17 @@ import { bookings, clients, salonMembers, salons, services, users } from "../dri
 import { getDb } from "./db";
 import {
   createPublicBooking,
+  decideSalonInDb,
+  filterNotificationsForViewer,
   getPublicBooking,
   getPublicSalon,
   getReservedIntervals,
   getReservedStarts,
+  listAllSalonsForAdmin,
   listMockNotifications,
   listPublicSalons,
   pushInAppNotification,
+  registerSalonInDb,
 } from "./booking";
 import {
   cancelBookingReminder,
@@ -378,6 +382,38 @@ export const appRouter = router({
       if (!value) throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable ou non validé." });
       return getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
     })),
+    register: protectedProcedure
+      .input(z.object({
+        name: z.string().trim().min(2).max(160),
+        city: z.string().trim().min(2).max(100),
+        address: z.string().trim().max(255).default(""),
+        phone: z.string().trim().min(8).max(32),
+        plan: z.enum(["free", "monthly", "annual"]),
+        description: z.string().trim().max(1000).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const rate = checkRateLimit(`salon-reg:${ctx.user.id}`, 5, 60 * 60 * 1000);
+        if (!rate.allowed) {
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de demandes d’inscription salon. Patientez avant de réessayer." });
+        }
+        try {
+          return await registerSalonInDb({
+            ownerUserId: Number(ctx.user.id),
+            name: input.name,
+            city: input.city,
+            address: input.address,
+            phone: input.phone,
+            plan: input.plan,
+            description: input.description,
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "NAME_INVALID" || msg === "CITY_INVALID") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Renseignez le nom et la ville du salon." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d’enregistrer ce salon." });
+        }
+      }),
   }),
   booking: router({
     create: publicProcedure.input(z.object({
@@ -432,7 +468,10 @@ export const appRouter = router({
     }),
   }),
   notifications: router({
-    list: publicProcedure.query(async () => listMockNotifications()),
+    list: publicProcedure.query(async ({ ctx }) => {
+      const all = await listMockNotifications();
+      return filterNotificationsForViewer(all, ctx.user);
+    }),
     capabilities: publicProcedure.query(async () => getNotificationCapabilities()),
     listReminders: protectedProcedure.input(z.object({ salonCode: z.string().trim().max(32).optional() }).optional()).query(async ({ input, ctx }) => {
       const all = await listScheduledReminders();
@@ -537,6 +576,49 @@ export const appRouter = router({
         managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] })),
       };
     }),
+    createService: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        name: z.string().trim().min(2).max(160),
+        description: z.string().max(2000).default(""),
+        category: z.enum(["coiffure", "maquillage"]),
+        priceXof: z.number().int().nonnegative(),
+        durationMinutes: z.number().int().min(5).max(720),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const db = await getDb();
+        if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "La base de données n’est pas disponible." });
+        const owned = await db
+          .select({ id: salons.id })
+          .from(salons)
+          .where(and(eq(salons.id, input.salonId), eq(salons.ownerUserId, Number(ctx.user.id))))
+          .limit(1);
+        if (!owned[0]) {
+          throw new TRPCError({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier ce salon." });
+        }
+        const inserted = await db
+          .insert(services)
+          .values({
+            salonId: input.salonId,
+            name: input.name,
+            description: input.description || "Prestation réalisée sur rendez-vous.",
+            category: input.category,
+            durationMinutes: input.durationMinutes,
+            priceXof: input.priceXof,
+            active: true,
+          })
+          .returning();
+        const created = inserted[0]!;
+        return {
+          id: created.id,
+          name: created.name,
+          description: created.description ?? "",
+          category: created.category,
+          duration: created.durationMinutes,
+          price: created.priceXof,
+          active: created.active,
+        };
+      }),
     updateService: protectedProcedure.input(z.object({ id: z.number().int().positive(), name: z.string().trim().min(2).max(160), description: z.string().max(2000), priceXof: z.number().int().nonnegative(), durationMinutes: z.number().int().min(5).max(720), active: z.boolean() })).mutation(async ({ input, ctx }) => {
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "La base de données n’est pas disponible." });
@@ -645,17 +727,33 @@ export const appRouter = router({
       }),
   }),
   admin: router({
+    listSalons: adminProcedure.query(async () => listAllSalonsForAdmin()),
     pendingSalons: adminProcedure.query(async () => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "La base de données n’est pas disponible." });
-      const rows = await db.select().from(salons).where(eq(salons.status, "pending"));
-      return rows.map(salon => ({ id: String(salon.id), dbId: salon.id, name: salon.name, code: salon.publicCode, city: salon.city, address: salon.address ?? "", phone: salon.phone ?? "", submittedAt: salon.createdAt.toISOString().slice(0, 10), status: salon.status }));
+      const all = await listAllSalonsForAdmin();
+      return all
+        .filter(salon => salon.status === "pending")
+        .map(salon => ({
+          id: String(salon.id),
+          dbId: salon.id,
+          name: salon.name,
+          code: salon.code,
+          city: salon.city,
+          address: salon.address,
+          phone: salon.phone,
+          submittedAt: salon.submittedAt,
+          status: salon.status,
+        }));
     }),
     decideSalon: adminProcedure.input(z.object({ id: z.number().int().positive(), status: z.enum(["approved", "rejected", "suspended"]) })).mutation(async ({ input }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "La base de données n’est pas disponible." });
-      await db.update(salons).set({ status: input.status, updatedAt: new Date() }).where(eq(salons.id, input.id));
-      return { success: true } as const;
+      try {
+        return await decideSalonInDb(input.id, input.status);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "SALON_NOT_FOUND") {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable." });
+        }
+        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre à jour ce salon." });
+      }
     }),
     listAccounts: adminProcedure.query(async () => listAccountsForAdmin()),
     createAccount: adminProcedure
