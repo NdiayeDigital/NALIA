@@ -16,6 +16,7 @@ export type SalonPlanDetails = {
   managerLimit: number;
   featured: boolean;
   badge?: string;
+  paymentUrl?: string;
 };
 
 export const PLAN_DETAILS: Record<SalonPlan, SalonPlanDetails> = {
@@ -38,6 +39,7 @@ export const PLAN_DETAILS: Record<SalonPlan, SalonPlanDetails> = {
     managerLimit: 5,
     featured: true,
     badge: "Populaire",
+    paymentUrl: "https://link.saspay.me/tvlyb8mcu8y",
   },
   annual: {
     id: "annual",
@@ -48,6 +50,7 @@ export const PLAN_DETAILS: Record<SalonPlan, SalonPlanDetails> = {
     managerLimit: 10,
     featured: true,
     badge: "Clients illimités",
+    paymentUrl: "https://link.saspay.me/3oyokesxbg0",
   },
 };
 

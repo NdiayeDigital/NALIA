@@ -16,8 +16,6 @@ export type AuthUser = {
 
 type AuthConfig = {
   supabaseConfigured: boolean;
-  ownerEmailConfigured: boolean;
-  hasAdminConfigured: boolean;
 };
 
 type RequestOtpResult = {
@@ -36,6 +34,19 @@ type AuthContextValue = {
   isAuthenticated: boolean;
   requestOtp: (channel: AuthChannel, identifier: string) => Promise<RequestOtpResult>;
   verifyOtp: (channel: AuthChannel, identifier: string, code: string, name?: string) => Promise<AuthUser>;
+  requestSignupOtp: (phone: string, purpose?: "signup" | "reset") => Promise<RequestOtpResult>;
+  verifyPhoneOtp: (phone: string, code: string, purpose?: "signup" | "reset") => Promise<{ setupToken: string; phone: string }>;
+  setSecretPin: (setupToken: string, pin: string, name?: string) => Promise<AuthUser>;
+  loginWithPin: (phone: string, pin: string) => Promise<AuthUser>;
+  registerPending: (input: {
+    phone: string;
+    pin: string;
+    name: string;
+    accountType: "user" | "salon";
+    salonName?: string;
+    city?: string;
+    plan?: "free" | "monthly" | "annual";
+  }) => Promise<{ ok: true; status: "pending_approval" }>;
   claimAdmin: () => Promise<AuthUser>;
   logout: () => Promise<void>;
 };
@@ -64,8 +75,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setTokenState] = useState<string | null>(() => getAuthToken());
   const [authConfig, setAuthConfig] = useState<AuthConfig>({
     supabaseConfigured: HAS_CLIENT_SUPABASE,
-    ownerEmailConfigured: false,
-    hasAdminConfigured: false,
   });
 
   useEffect(() => {
@@ -74,8 +83,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then(cfg =>
         setAuthConfig({
           supabaseConfigured: cfg.supabaseConfigured || HAS_CLIENT_SUPABASE,
-          ownerEmailConfigured: cfg.ownerEmailConfigured,
-          hasAdminConfigured: cfg.hasAdminConfigured,
         }),
       )
       .catch(() => {
@@ -179,6 +186,71 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result.user;
   }, [persistMemorySession]);
 
+  const requestSignupOtp = useCallback(async (
+    phone: string,
+    purpose: "signup" | "reset" = "signup",
+  ): Promise<RequestOtpResult> => {
+    const cleanPhone = normalizePhone(phone);
+    return trpcClient.auth.requestSignupOtp.mutate({ phone: cleanPhone, purpose });
+  }, []);
+
+  const verifyPhoneOtp = useCallback(async (
+    phone: string,
+    code: string,
+    purpose: "signup" | "reset" = "signup",
+  ): Promise<{ setupToken: string; phone: string }> => {
+    const cleanPhone = normalizePhone(phone);
+    const cleanCode = code.replace(/\D/g, "");
+    return trpcClient.auth.verifyPhoneOtp.mutate({ phone: cleanPhone, code: cleanCode, purpose });
+  }, []);
+
+  const setSecretPin = useCallback(async (
+    setupToken: string,
+    pin: string,
+    name?: string,
+  ): Promise<AuthUser> => {
+    const cleanPin = pin.replace(/\D/g, "");
+    const result = await trpcClient.auth.setSecretPin.mutate({
+      setupToken,
+      pin: cleanPin,
+      name: name?.trim() || undefined,
+    });
+    persistMemorySession(result.token, result.user);
+    return result.user;
+  }, [persistMemorySession]);
+
+  const loginWithPin = useCallback(async (
+    phone: string,
+    pin: string,
+  ): Promise<AuthUser> => {
+    const cleanPhone = normalizePhone(phone);
+    const cleanPin = pin.replace(/\D/g, "");
+    const result = await trpcClient.auth.loginWithPin.mutate({
+      phone: cleanPhone,
+      pin: cleanPin,
+    });
+    persistMemorySession(result.token, result.user);
+    return result.user;
+  }, [persistMemorySession]);
+
+  const registerPending = useCallback(async (input: {
+    phone: string;
+    pin: string;
+    name: string;
+    accountType: "user" | "salon";
+    salonName?: string;
+    city?: string;
+    plan?: "free" | "monthly" | "annual";
+  }): Promise<{ ok: true; status: "pending_approval" }> => {
+    const cleanPhone = normalizePhone(input.phone);
+    const cleanPin = input.pin.replace(/\D/g, "");
+    return trpcClient.auth.registerPending.mutate({
+      ...input,
+      phone: cleanPhone,
+      pin: cleanPin,
+    });
+  }, []);
+
   const claimAdmin = useCallback(async (): Promise<AuthUser> => {
     await trpcClient.auth.claimAdmin.mutate();
     throw new Error("L’accès administrateur exige la double authentification via /#admin.");
@@ -200,9 +272,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isAuthenticated: Boolean(user && token),
     requestOtp,
     verifyOtp,
+    requestSignupOtp,
+    verifyPhoneOtp,
+    setSecretPin,
+    loginWithPin,
+    registerPending,
     claimAdmin,
     logout,
-  }), [authConfig, claimAdmin, logout, requestOtp, token, user, verifyOtp]);
+  }), [
+    authConfig,
+    claimAdmin,
+    loginWithPin,
+    logout,
+    registerPending,
+    requestOtp,
+    requestSignupOtp,
+    setSecretPin,
+    token,
+    user,
+    verifyOtp,
+    verifyPhoneOtp,
+  ]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

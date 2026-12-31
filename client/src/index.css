@@ -83,7 +83,7 @@ button:disabled {
   flex: 1;
 }
 .site-header {
-  height: 76px;
+  height: 88px;
   border-bottom: 1px solid rgba(65, 49, 56, 0.08);
   background: rgba(248, 247, 243, 0.92);
   position: relative;
@@ -4793,14 +4793,14 @@ td small {
 /* Identité visuelle NALIA */
 .brand-logo {
   display: block;
-  height: 54px;
+  height: 72px;
   width: auto;
-  max-width: 58px;
+  max-width: 78px;
   object-fit: contain;
 }
 .site-footer .brand-logo {
-  height: 48px;
-  max-width: 52px;
+  height: 68px;
+  max-width: 72px;
 }
 .brand-mark .brand-icon {
   display: block;
@@ -4810,9 +4810,9 @@ td small {
   border-radius: inherit;
 }
 .loader-brand-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 7px;
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
   object-fit: cover;
 }
 .mini-brand-icon,
@@ -6542,9 +6542,9 @@ main {
 }
 
 .admin-mfa-brand img {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
+  width: 54px;
+  height: 54px;
+  border-radius: 13px;
   object-fit: cover;
 }
 
@@ -6742,9 +6742,9 @@ main {
 }
 
 .admin-console-brand img {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
   flex-shrink: 0;
 }
 
@@ -8730,12 +8730,13 @@ body,
 @media (max-width: 767px) {
   /* Header compactness & touch safety */
   .site-header .header-inner {
-    height: 60px;
+    height: 68px;
     padding: 0 12px !important;
     gap: 8px !important;
   }
   .site-header .brand-logo {
-    height: 24px !important;
+    height: 48px !important;
+    max-width: 52px !important;
     width: auto !important;
   }
   .site-header .header-actions {
@@ -9716,9 +9717,9 @@ textarea {
     min-width: 0;
   }
   .site-header .brand-logo {
-    height: 22px !important;
+    height: 46px !important;
     width: auto !important;
-    max-width: 112px;
+    max-width: 52px !important;
     object-fit: contain;
   }
   .site-header .header-actions {
@@ -10098,8 +10099,8 @@ textarea {
     gap: 6px !important;
   }
   .site-header .brand-logo {
-    height: 20px !important;
-    max-width: 98px;
+    height: 42px !important;
+    max-width: 48px !important;
   }
   .site-header .install-button {
     display: none !important;
@@ -10508,4 +10509,71 @@ textarea {
   }
 }
 
+/* Mobile header height for enlarged logo */
+@media (max-width: 767px) {
+  .site-header {
+    height: 68px;
+  }
+}
 
+/* Super Admin accounts management */
+.admin-two-col {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  align-items: start;
+}
+@media (min-width: 960px) {
+  .admin-two-col {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+.admin-account-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.admin-account-badge.badge-user {
+  background: rgba(59, 36, 56, 0.09);
+  color: #3b2438;
+}
+.admin-account-badge.badge-salon {
+  background: rgba(163, 110, 101, 0.16);
+  color: #7c4239;
+}
+.admin-account-badge.badge-active {
+  background: rgba(34, 128, 76, 0.14);
+  color: #1c6b3f;
+}
+.admin-account-badge.badge-pending {
+  background: rgba(201, 130, 18, 0.16);
+  color: #8c5a06;
+}
+.admin-account-badge.badge-rejected {
+  background: rgba(185, 56, 56, 0.14);
+  color: #8e2424;
+}
+.admin-account-row {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.admin-inline-pin-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.admin-inline-pin-form input {
+  width: 155px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(59, 36, 56, 0.2);
+  font-size: 14px;
+}

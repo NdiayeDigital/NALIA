@@ -1,9 +1,13 @@
 import crypto from "node:crypto";
+import { eq } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
+import { salons, users } from "../drizzle/schema";
+import { getDb } from "./db";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
 
 export type AuthChannel = "email" | "phone";
+export type AccountType = "user" | "salon";
 
 export type OtpSessionUser = {
   id: number;
@@ -12,8 +16,25 @@ export type OtpSessionUser = {
   email: string | null;
   phone: string | null;
   role: "user" | "admin";
+  accountType?: AccountType;
   loginMethod: AuthChannel | "supabase";
   verifiedAt: string;
+};
+
+export type AccountStatus = "active" | "pending_approval" | "rejected";
+
+export type AdminAccountView = {
+  id: number;
+  openId: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  accountType: AccountType;
+  status: AccountStatus;
+  salonCode: string | null;
+  createdAt: string;
+  lastSignedIn: string;
+  hasPin: boolean;
 };
 
 type OtpEntry = {
@@ -31,6 +52,11 @@ type AccountRecord = {
   name: string;
   email: string | null;
   phone: string | null;
+  pinSalt: string | null;
+  pinHash: string | null;
+  accountType: AccountType;
+  status: AccountStatus;
+  salonCode: string | null;
   role: "user" | "admin";
   loginMethod: AuthChannel | "supabase";
   createdAt: string;
@@ -39,10 +65,14 @@ type AccountRecord = {
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
+const PIN_LOCK_MAX_ATTEMPTS = 5;
+const PIN_LOCK_MS = 15 * 60 * 1000;
 const SESSION_TTL = "7d";
+const PIN_SETUP_TTL = "10m";
 
 const otpStore = new Map<string, OtpEntry>();
 const accountsByOpenId = new Map<string, AccountRecord>();
+const pinFailures = new Map<string, { count: number; lockedUntil: number }>();
 let nextAccountId = 1;
 
 function getSecretKey() {
@@ -61,6 +91,22 @@ function safeEqualHex(a: string, b: string) {
   const bufB = Buffer.from(b, "hex");
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function hashSecretPin(pin: string, existingSalt?: string): { salt: string; hash: string } {
+  const salt = existingSalt ?? crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(`nalia-secret-pin-v1:${pin}`, salt, 64);
+  return { salt, hash: derived.toString("hex") };
+}
+
+function verifySecretPin(pin: string, salt: string | null, expectedHash: string | null): boolean {
+  if (!salt || !expectedHash) return false;
+  const { hash } = hashSecretPin(pin, salt);
+  return safeEqualHex(hash, expectedHash);
+}
+
+function isValidSecretPin(pin: string): boolean {
+  return /^\d{6}$/.test(pin);
 }
 
 export function normalizeEmail(value: string) {
@@ -223,6 +269,11 @@ function upsertAccount(params: {
     name: defaultName,
     email: params.email,
     phone: params.phone,
+    pinSalt: null,
+    pinHash: null,
+    accountType: "user",
+    status: "active",
+    salonCode: null,
     // Standard OTP accounts NEVER hold admin privileges; admin requires /#admin 2FA.
     role: "user",
     loginMethod: params.channel,
@@ -232,6 +283,334 @@ function upsertAccount(params: {
   accountsByOpenId.set(params.openId, account);
   return account;
 }
+
+function toAdminAccountView(account: AccountRecord): AdminAccountView {
+  return {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    phone: account.phone,
+    email: account.email,
+    accountType: account.accountType,
+    status: account.status,
+    salonCode: account.salonCode,
+    createdAt: account.createdAt,
+    lastSignedIn: account.lastSignedIn,
+    hasPin: Boolean(account.pinHash),
+  };
+}
+
+function generateSalonPublicCode() {
+  const digits = crypto.randomInt(1000, 10000);
+  return `NL-${digits}`;
+}
+
+async function syncAccountToDb(
+  account: AccountRecord,
+  salonDetails?: { salonName: string; city: string; plan: "free" | "monthly" | "annual" },
+) {
+  const db = await getDb();
+  if (!db) return;
+  try {
+    const existingRows = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.openId, account.openId))
+      .limit(1);
+
+    let dbUserId = existingRows[0]?.id;
+    if (dbUserId) {
+      await db
+        .update(users)
+        .set({
+          name: account.name,
+          phone: account.phone,
+          pinSalt: account.pinSalt,
+          pinHash: account.pinHash,
+          accountType: account.accountType,
+          loginMethod: account.loginMethod,
+          lastSignedIn: new Date(),
+        })
+        .where(eq(users.id, dbUserId));
+    } else {
+      const inserted = await db
+        .insert(users)
+        .values({
+          openId: account.openId,
+          name: account.name,
+          email: account.email,
+          phone: account.phone,
+          pinSalt: account.pinSalt,
+          pinHash: account.pinHash,
+          accountType: account.accountType,
+          loginMethod: account.loginMethod,
+          role: "user",
+          lastSignedIn: new Date(),
+        })
+        .returning({ id: users.id });
+      dbUserId = inserted[0]?.id;
+    }
+
+    if (dbUserId) {
+      account.id = dbUserId;
+    }
+
+    if (account.accountType === "salon" && dbUserId && salonDetails) {
+      const existingSalon = await db
+        .select({ publicCode: salons.publicCode })
+        .from(salons)
+        .where(eq(salons.ownerUserId, dbUserId))
+        .limit(1);
+
+      if (existingSalon[0]) {
+        account.salonCode = existingSalon[0].publicCode;
+      } else {
+        const publicCode = account.salonCode || generateSalonPublicCode();
+        await db.insert(salons).values({
+          ownerUserId: dbUserId,
+          name: salonDetails.salonName,
+          publicCode,
+          city: salonDetails.city,
+          phone: account.phone,
+          status: "approved",
+          plan: salonDetails.plan,
+        });
+        account.salonCode = publicCode;
+      }
+    }
+  } catch (error) {
+    console.warn("[Auth] DB sync skipped (run migration 0002 if using Postgres):", error instanceof Error ? error.message : "UNKNOWN");
+  }
+}
+
+export function listAccountsForAdmin(): AdminAccountView[] {
+  return Array.from(accountsByOpenId.values())
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(toAdminAccountView);
+}
+
+export async function createAccountByAdmin(input: {
+  phone: string;
+  pin: string;
+  name: string;
+  accountType: AccountType;
+  salonName?: string;
+  city?: string;
+  plan?: "free" | "monthly" | "annual";
+}): Promise<AdminAccountView> {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const cleanName = input.name.trim().slice(0, 120);
+  if (cleanName.length < 2) {
+    throw new Error("INVALID_NAME");
+  }
+
+  const openId = `phone:${normalized}`;
+  if (accountsByOpenId.has(openId)) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+
+  const nowIso = new Date().toISOString();
+  const { salt, hash } = hashSecretPin(cleanPin);
+  const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
+
+  const account: AccountRecord = {
+    id: nextAccountId++,
+    openId,
+    name: cleanName,
+    email: null,
+    phone: normalized,
+    pinSalt: salt,
+    pinHash: hash,
+    accountType: input.accountType,
+    status: "active",
+    salonCode,
+    role: "user",
+    loginMethod: "phone",
+    createdAt: nowIso,
+    lastSignedIn: nowIso,
+  };
+  accountsByOpenId.set(openId, account);
+
+  const salonDetails =
+    input.accountType === "salon"
+      ? {
+          salonName: (input.salonName?.trim() || cleanName).slice(0, 160),
+          city: (input.city?.trim() || "Dakar").slice(0, 100),
+          plan: input.plan ?? "monthly",
+        }
+      : undefined;
+
+  await syncAccountToDb(account, salonDetails);
+  return toAdminAccountView(account);
+}
+
+/**
+ * Self-service registration awaiting manual Super Admin validation
+ * (used while SMS/SMTP OTP delivery is not configured yet).
+ */
+export async function registerPendingAccount(input: {
+  phone: string;
+  pin: string;
+  name: string;
+  accountType: AccountType;
+  salonName?: string;
+  city?: string;
+  plan?: "free" | "monthly" | "annual";
+  ip: string;
+}): Promise<{ ok: true; status: "pending_approval" }> {
+  const ipLimit = checkRateLimit(`signup-pending-ip:${input.ip}`, 10, 15 * 60 * 1000);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const cleanName = input.name.trim().slice(0, 120);
+  if (cleanName.length < 2) {
+    throw new Error("INVALID_NAME");
+  }
+
+  const openId = `phone:${normalized}`;
+  if (accountsByOpenId.has(openId)) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+
+  const nowIso = new Date().toISOString();
+  const { salt, hash } = hashSecretPin(cleanPin);
+  const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
+
+  const account: AccountRecord = {
+    id: nextAccountId++,
+    openId,
+    name: cleanName,
+    email: null,
+    phone: normalized,
+    pinSalt: salt,
+    pinHash: hash,
+    accountType: input.accountType,
+    status: "pending_approval",
+    salonCode,
+    role: "user",
+    loginMethod: "phone",
+    createdAt: nowIso,
+    lastSignedIn: nowIso,
+  };
+  accountsByOpenId.set(openId, account);
+
+  const salonDetails =
+    input.accountType === "salon"
+      ? {
+          salonName: (input.salonName?.trim() || cleanName).slice(0, 160),
+          city: (input.city?.trim() || "Dakar").slice(0, 100),
+          plan: input.plan ?? "free",
+        }
+      : undefined;
+
+  await syncAccountToDb(account, salonDetails);
+  return { ok: true, status: "pending_approval" };
+}
+
+export async function setAccountStatusByAdmin(input: {
+  openId: string;
+  status: AccountStatus;
+}): Promise<AdminAccountView> {
+  const account = accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  account.status = input.status;
+  if (input.status === "active") {
+    pinFailures.delete(input.openId);
+  }
+  await syncAccountToDb(account);
+  return toAdminAccountView(account);
+}
+
+export async function resetAccountPinByAdmin(input: {
+  openId: string;
+  pin: string;
+}): Promise<AdminAccountView> {
+  const account = accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const { salt, hash } = hashSecretPin(cleanPin);
+  account.pinSalt = salt;
+  account.pinHash = hash;
+  pinFailures.delete(input.openId);
+  await syncAccountToDb(account);
+  return toAdminAccountView(account);
+}
+
+export async function deleteAccountByAdmin(input: { openId: string }): Promise<void> {
+  const account = accountsByOpenId.get(input.openId);
+  if (!account) throw new Error("ACCOUNT_NOT_FOUND");
+  accountsByOpenId.delete(input.openId);
+  pinFailures.delete(input.openId);
+}
+
+// Seed 2 ready-to-test accounts strictly outside production (hashing PINs via scrypt).
+function seedDevTestAccounts() {
+  if (ENV.isProduction || process.env.SEED_TEST_ACCOUNTS === "false") return;
+  const nowIso = new Date().toISOString();
+  const defaults: Array<{
+    phone: string;
+    name: string;
+    accountType: AccountType;
+    salonCode: string | null;
+    pin: string;
+  }> = [
+    {
+      phone: "+221770000001",
+      name: "Awa Diop (Test Cliente)",
+      accountType: "user",
+      salonCode: null,
+      pin: process.env.TEST_USER_PIN?.trim() || "123456",
+    },
+    {
+      phone: "+221770000002",
+      name: "Maison NALIA (Test Salon)",
+      accountType: "salon",
+      salonCode: "NL-4821",
+      pin: process.env.TEST_SALON_PIN?.trim() || "654321",
+    },
+  ];
+  for (const item of defaults) {
+    const openId = `phone:${item.phone}`;
+    if (accountsByOpenId.has(openId)) continue;
+    if (!isValidSecretPin(item.pin)) continue;
+    const { salt, hash } = hashSecretPin(item.pin);
+    accountsByOpenId.set(openId, {
+      id: nextAccountId++,
+      openId,
+      name: item.name,
+      email: null,
+      phone: item.phone,
+      pinSalt: salt,
+      pinHash: hash,
+      accountType: item.accountType,
+      status: "active",
+      salonCode: item.salonCode,
+      role: "user",
+      loginMethod: "phone",
+      createdAt: nowIso,
+      lastSignedIn: nowIso,
+    });
+  }
+}
+
+seedDevTestAccounts();
 
 export async function signSessionToken(user: OtpSessionUser): Promise<string> {
   return new SignJWT({
@@ -371,6 +750,183 @@ export async function verifyOtpCode(input: {
     verifiedAt: new Date().toISOString(),
   };
 
+  const token = await signSessionToken(user);
+  return { token, user };
+}
+
+export async function requestPhonePinOtp(input: {
+  phone: string;
+  purpose: "signup" | "reset";
+  ip: string;
+}) {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const existing = accountsByOpenId.get(`phone:${normalized}`);
+  if (input.purpose === "signup" && existing?.pinHash) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+  if (input.purpose === "reset" && !existing) {
+    throw new Error("ACCOUNT_NOT_FOUND");
+  }
+  return requestOtpCode({
+    channel: "phone",
+    identifier: normalized,
+    ip: input.ip,
+  });
+}
+
+export async function verifyPhonePinOtp(input: {
+  phone: string;
+  code: string;
+  purpose: "signup" | "reset";
+  ip: string;
+}): Promise<{ setupToken: string; phone: string }> {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  // Verify the OTP once (throws on invalid/expired/locked code)
+  await verifyOtpCode({
+    channel: "phone",
+    identifier: normalized,
+    code: input.code,
+    ip: input.ip,
+  });
+  const setupToken = await new SignJWT({
+    sub: normalized,
+    purpose: input.purpose,
+    kind: "nalia_pin_setup",
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(PIN_SETUP_TTL)
+    .sign(getSecretKey());
+
+  return { setupToken, phone: normalized };
+}
+
+export async function completePhonePinSetup(input: {
+  setupToken: string;
+  pin: string;
+  name?: string;
+  ip: string;
+}): Promise<{ token: string; user: OtpSessionUser }> {
+  const ipLimit = checkRateLimit(`pin-setup-ip:${input.ip}`, 20, 15 * 60 * 1000);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+
+  let phone = "";
+  let purpose = "";
+  try {
+    const { payload } = await jwtVerify(input.setupToken, getSecretKey(), {
+      algorithms: ["HS256"],
+    });
+    if (payload.kind !== "nalia_pin_setup") throw new Error("INVALID_SETUP_TOKEN");
+    phone = typeof payload.sub === "string" ? payload.sub : "";
+    purpose = typeof payload.purpose === "string" ? payload.purpose : "";
+  } catch {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+  if (!isValidIdentifier("phone", phone) || (purpose !== "signup" && purpose !== "reset")) {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+
+  const openId = `phone:${phone}`;
+  const existing = accountsByOpenId.get(openId);
+  if (purpose === "signup" && existing?.pinHash) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+
+  const account = upsertAccount({
+    openId,
+    channel: "phone",
+    email: null,
+    phone,
+    name: input.name,
+  });
+  const { salt, hash } = hashSecretPin(cleanPin);
+  account.pinSalt = salt;
+  account.pinHash = hash;
+  pinFailures.delete(openId);
+  await syncAccountToDb(account);
+
+  const user: OtpSessionUser = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: account.email,
+    phone: account.phone,
+    role: "user",
+    accountType: account.accountType,
+    loginMethod: "phone",
+    verifiedAt: new Date().toISOString(),
+  };
+  const token = await signSessionToken(user);
+  return { token, user };
+}
+
+export async function loginWithPhonePin(input: {
+  phone: string;
+  pin: string;
+  ip: string;
+}): Promise<{ token: string; user: OtpSessionUser }> {
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidSecretPin(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+
+  const ipLimit = checkRateLimit(`pin-login-ip:${input.ip}`, 30, 15 * 60 * 1000);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+
+  const openId = `phone:${normalized}`;
+  const failure = pinFailures.get(openId);
+  if (failure && failure.lockedUntil > Date.now()) {
+    const secs = Math.max(1, Math.ceil((failure.lockedUntil - Date.now()) / 1000));
+    throw new Error(`RATE_LIMITED:${secs}`);
+  }
+
+  const account = accountsByOpenId.get(openId);
+  if (!account || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
+    const nextCount = (failure && failure.lockedUntil <= Date.now() ? 0 : failure?.count ?? 0) + 1;
+    if (nextCount >= PIN_LOCK_MAX_ATTEMPTS) {
+      pinFailures.set(openId, { count: 0, lockedUntil: Date.now() + PIN_LOCK_MS });
+      throw new Error("PIN_LOCKED");
+    }
+    pinFailures.set(openId, { count: nextCount, lockedUntil: 0 });
+    throw new Error("INVALID_CREDENTIALS");
+  }
+
+  if (account.status === "pending_approval") {
+    throw new Error("ACCOUNT_PENDING");
+  }
+  if (account.status === "rejected") {
+    throw new Error("INVALID_CREDENTIALS");
+  }
+
+  pinFailures.delete(openId);
+  account.lastSignedIn = new Date().toISOString();
+
+  const user: OtpSessionUser = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: account.email,
+    phone: account.phone,
+    role: "user",
+    accountType: account.accountType,
+    loginMethod: "phone",
+    verifiedAt: new Date().toISOString(),
+  };
   const token = await signSessionToken(user);
   return { token, user };
 }

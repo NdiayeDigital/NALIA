@@ -40,8 +40,8 @@ function SeoManager() {
 
     if (path === "/connexion") {
       metadata = {
-        title: "Connexion sécurisée OTP | NALIA",
-        description: "Connectez-vous ou créez votre compte NALIA par code OTP envoyé par e-mail ou téléphone.",
+        title: "Connexion | NALIA",
+        description: "Connectez-vous ou créez votre compte NALIA pour gérer vos rendez-vous et votre salon.",
         noindex: true,
       };
     } else if (path === "/inscrire") {
@@ -65,7 +65,7 @@ function SeoManager() {
     } else if (path === "/equipe") {
       metadata = {
         title: "Équipe & rôles salon | NALIA",
-        description: "Découvrez les équipes des salons et les 5 rôles protégés par code PIN sur NALIA.",
+        description: "Découvrez les équipes des salons et les 5 rôles de gestion sur NALIA.",
         noindex: false,
       };
     } else if (path.startsWith("/salon/")) {

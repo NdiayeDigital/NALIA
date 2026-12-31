@@ -17,6 +17,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Store,
+  Trash2,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
@@ -35,9 +37,23 @@ import { formatDate, formatMoney, makeId, PLAN_DETAILS, useDemo, type Salon } fr
 import { showBrowserNotification } from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
 
-type AdminTab = "dashboard" | "salons" | "notifications";
+type AdminTab = "dashboard" | "salons" | "accounts" | "notifications";
 type StatusFilter = "all" | Salon["status"];
 type AuthPhase = "loading" | "setup" | "password" | "otp" | "unlocked";
+
+type AdminAccountRow = {
+  id: number;
+  openId: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  accountType: "user" | "salon";
+  status: "active" | "pending_approval" | "rejected";
+  salonCode: string | null;
+  createdAt: string;
+  lastSignedIn: string;
+  hasPin: boolean;
+};
 
 type AdminStatus = {
   envPasswordConfigured: boolean;
@@ -286,7 +302,7 @@ export default function AdminPage() {
           {phase === "setup" && (
             <form className="stacked-form" onSubmit={handleSetupPassword}>
               <p className="admin-mfa-muted">
-                La variable serveur <code>ADMIN_PASSWORD</code> n’est pas encore définie. Définissez un mot de passe administrateur temporaire (10 caractères minimum) pour cette session serveur.
+                Définissez un mot de passe administrateur (10 caractères minimum) pour activer votre accès.
               </p>
               <label>
                 E-mail administrateur
@@ -333,7 +349,7 @@ export default function AdminPage() {
           {phase === "password" && (
             <form className="stacked-form" onSubmit={handleVerifyPassword}>
               <p className="admin-mfa-muted">
-                Étape 1/2 : saisissez l’adresse e-mail et le mot de passe administrateur (<code>ADMIN_PASSWORD</code>). Un code OTP à usage unique sera ensuite exigé.
+                Saisissez vos identifiants administrateur pour continuer.
               </p>
               <label>
                 E-mail administrateur
@@ -371,7 +387,7 @@ export default function AdminPage() {
               </p>
               {challenge.previewCode && (
                 <div className="admin-mfa-alert admin-mfa-dev">
-                  <span>Mode local sans SMTP/Supabase — code OTP de test : <strong>{challenge.previewCode}</strong></span>
+                  <span>Code de test (local) : <strong>{challenge.previewCode}</strong></span>
                 </div>
               )}
               <label>
@@ -414,7 +430,7 @@ export default function AdminPage() {
             <button type="button" className="admin-exit-link" onClick={() => lockConsole(true)}>
               Quitter et revenir à NALIA
             </button>
-            <span>Session admin : 30 min · mémoire uniquement</span>
+            <span>Accès réservé aux administrateurs</span>
           </div>
         </section>
       </div>
@@ -459,6 +475,160 @@ function AdminConsole({
   const [notifSalonCode, setNotifSalonCode] = useState(data.salons[0]?.code ?? "");
   const [sentNotice, setSentNotice] = useState("");
   const [sendError, setSendError] = useState("");
+
+  // Super Admin account creation state
+  const [accounts, setAccounts] = useState<AdminAccountRow[]>([]);
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [accountsError, setAccountsError] = useState("");
+  const [accType, setAccType] = useState<"user" | "salon">("user");
+  const [accName, setAccName] = useState("");
+  const [accSalonName, setAccSalonName] = useState("");
+  const [accCity, setAccCity] = useState("Dakar");
+  const [accPlan, setAccPlan] = useState<"free" | "monthly" | "annual">("monthly");
+  const [accPhone, setAccPhone] = useState("");
+  const [accPin, setAccPin] = useState("");
+  const [accPinConfirm, setAccPinConfirm] = useState("");
+  const [accBusy, setAccBusy] = useState(false);
+  const [resetTarget, setResetTarget] = useState<string | null>(null);
+  const [resetPinValue, setResetPinValue] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+
+  const loadAccounts = useCallback(async () => {
+    setAccountsLoading(true);
+    setAccountsError("");
+    try {
+      const list = await trpcClient.admin.listAccounts.query();
+      setAccounts(list);
+    } catch (error) {
+      setAccountsError(extractTrpcMessage(error, "Impossible de charger les comptes."));
+    } finally {
+      setAccountsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (adminTab === "accounts") {
+      loadAccounts();
+    }
+  }, [adminTab, loadAccounts]);
+
+  const handleCreateAccount = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setAccountsError("");
+    const cleanPin = accPin.replace(/\D/g, "");
+    const cleanConfirm = accPinConfirm.replace(/\D/g, "");
+    if (cleanPin.length !== 6) {
+      setAccountsError("Le code PIN doit contenir exactement 6 chiffres.");
+      return;
+    }
+    if (cleanPin !== cleanConfirm) {
+      setAccountsError("Les deux codes PIN ne correspondent pas.");
+      return;
+    }
+    setAccBusy(true);
+    try {
+      const created = await trpcClient.admin.createAccount.mutate({
+        phone: accPhone,
+        pin: cleanPin,
+        name: accName,
+        accountType: accType,
+        salonName: accType === "salon" ? (accSalonName.trim() || accName.trim()) : undefined,
+        city: accType === "salon" ? accCity.trim() || "Dakar" : undefined,
+        plan: accType === "salon" ? accPlan : undefined,
+      });
+      setAccounts(prev => [created, ...prev.filter(item => item.openId !== created.openId)]);
+      if (created.accountType === "salon" && created.salonCode) {
+        const salonCode = created.salonCode;
+        setData(prev => {
+          if (prev.salons.some(s => s.code === salonCode)) return prev;
+          const nextSalon: Salon = {
+            id: `salon-${makeId()}`,
+            name: accSalonName.trim() || accName.trim(),
+            code: salonCode,
+            city: accCity.trim() || "Dakar",
+            address: `${accCity.trim() || "Dakar"}`,
+            phone: created.phone || accPhone,
+            status: "approved",
+            submittedAt: new Date().toISOString().slice(0, 10),
+            description: "Salon créé depuis l’espace d’administration NALIA.",
+            plan: accPlan,
+            ownerOpenId: created.openId,
+            services: [],
+            portfolioCategories: [],
+            portfolioPhotos: [],
+            subscriptionExpiresAt: accPlan === "free" ? undefined : addMonthsIso(accPlan === "annual" ? 12 : 1),
+          };
+          return { ...prev, salons: [nextSalon, ...prev.salons] };
+        });
+      }
+      setAccName("");
+      setAccSalonName("");
+      setAccPhone("");
+      setAccPin("");
+      setAccPinConfirm("");
+      setSentNotice(`Compte ${created.accountType === "salon" ? "salon" : "utilisateur"} créé pour ${created.name}.`);
+    } catch (error) {
+      setAccountsError(extractTrpcMessage(error, "Impossible de créer le compte."));
+    } finally {
+      setAccBusy(false);
+    }
+  };
+
+  const handleResetPin = async (openId: string) => {
+    setAccountsError("");
+    const cleanPin = resetPinValue.replace(/\D/g, "");
+    if (cleanPin.length !== 6) {
+      setAccountsError("Le nouveau code PIN doit contenir exactement 6 chiffres.");
+      return;
+    }
+    setAccBusy(true);
+    try {
+      const updated = await trpcClient.admin.resetAccountPin.mutate({ openId, pin: cleanPin });
+      setAccounts(prev => prev.map(item => (item.openId === openId ? updated : item)));
+      setResetTarget(null);
+      setResetPinValue("");
+      setSentNotice(`Code PIN mis à jour pour ${updated.name}.`);
+    } catch (error) {
+      setAccountsError(extractTrpcMessage(error, "Impossible de modifier le code PIN."));
+    } finally {
+      setAccBusy(false);
+    }
+  };
+
+  const handleSetAccountStatus = async (openId: string, status: "active" | "rejected") => {
+    setAccountsError("");
+    setAccBusy(true);
+    try {
+      const updated = await trpcClient.admin.setAccountStatus.mutate({ openId, status });
+      setAccounts(prev => prev.map(item => (item.openId === openId ? updated : item)));
+      setSentNotice(status === "active" ? `Compte validé pour ${updated.name}.` : `Demande refusée pour ${updated.name}.`);
+    } catch (error) {
+      setAccountsError(extractTrpcMessage(error, "Impossible de mettre à jour le statut."));
+    } finally {
+      setAccBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async (openId: string) => {
+    setAccountsError("");
+    setAccBusy(true);
+    try {
+      await trpcClient.admin.deleteAccount.mutate({ openId });
+      setAccounts(prev => prev.filter(item => item.openId !== openId));
+      setDeleteTarget(null);
+      setSentNotice("Compte supprimé.");
+    } catch (error) {
+      setAccountsError(extractTrpcMessage(error, "Impossible de supprimer le compte."));
+    } finally {
+      setAccBusy(false);
+    }
+  };
+
+  const pendingAccountsCount = accounts.filter(a => a.status === "pending_approval").length;
+
+  useEffect(() => {
+    loadAccounts();
+  }, [loadAccounts]);
 
   const currentMonthKey = new Date().toISOString().slice(0, 7);
 
@@ -733,6 +903,16 @@ function AdminConsole({
           </button>
           <button
             type="button"
+            className={adminTab === "accounts" ? "nalia-tab-active" : ""}
+            onClick={() => setAdminTab("accounts")}
+          >
+            <UserPlus size={17} aria-hidden="true" /> <span>Comptes</span>
+            {pendingAccountsCount > 0 && (
+              <span className="nalia-tab-count nalia-tabular">{pendingAccountsCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
             className={adminTab === "notifications" ? "nalia-tab-active" : ""}
             onClick={() => setAdminTab("notifications")}
           >
@@ -989,6 +1169,55 @@ function AdminConsole({
                     <span>{sendError}</span>
                   </div>
                 )}
+                <div className="stacked-form" style={{ marginTop: 12 }}>
+                  <span className="eyebrow">Modèles rapides (1 clic)</span>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => {
+                        setNotifAudience("salons");
+                        setNotifTitle("Rappel : abonnement NALIA");
+                        setNotifBody("Pensez à renouveler votre abonnement (4 900 FCFA/mois ou 39 900 FCFA/an) pour garder vos réservations ouvertes. Lien de paiement disponible dans votre espace salon.");
+                      }}
+                    >
+                      Paiement abonnement
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => {
+                        setNotifAudience("all");
+                        setNotifTitle("Nouveauté sur NALIA");
+                        setNotifBody("Découvrez nos dernières améliorations pour réserver encore plus vite et suivre vos rendez-vous depuis votre téléphone.");
+                      }}
+                    >
+                      Annonce plateforme
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => {
+                        setNotifAudience("clients");
+                        setNotifTitle("Vos prochains rendez-vous");
+                        setNotifBody("Pensez à consulter votre ticket QR dans l’onglet Mon ticket avant votre passage au salon.");
+                      }}
+                    >
+                      Message clientes
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary button-small"
+                      onClick={() => {
+                        setNotifAudience("salons");
+                        setNotifTitle("Votre salon est validé !");
+                        setNotifBody("Félicitations, votre salon est désormais visible sur NALIA. Partagez votre QR code avec vos clientes dès aujourd’hui.");
+                      }}
+                    >
+                      Validation salon
+                    </button>
+                  </div>
+                </div>
                 <form className="stacked-form" onSubmit={broadcast} style={{ marginTop: 14 }}>
                   <label>Cible
                     <select value={notifAudience} onChange={e => setNotifAudience(e.target.value as typeof notifAudience)}>
@@ -1123,6 +1352,284 @@ function AdminConsole({
                   ))}
                 </div>
               )}
+            </div>
+          </section>
+        )}
+
+        {/* Comptes utilisateurs & salons (Super Admin) */}
+        {adminTab === "accounts" && (
+          <section aria-label="Gestion des comptes utilisateurs et salons">
+            <div className="admin-heading" style={{ marginTop: 20 }}>
+              <span className="eyebrow">Super Admin · Comptes</span>
+              <h1>Créer &amp; gérer <em>les comptes.</em></h1>
+              <p>Créez directement des comptes cliente ou salon avec leur code PIN à 6 chiffres.</p>
+            </div>
+
+            {accountsError && (
+              <div className="admin-mfa-alert admin-mfa-error" role="alert" style={{ marginBottom: 16 }}>
+                <ShieldAlert size={15} aria-hidden="true" />
+                <span>{accountsError}</span>
+              </div>
+            )}
+
+            <div className="admin-two-col">
+              <div className="panel data-panel">
+                <div className="panel-heading">
+                  <div><span className="eyebrow">Nouveau compte</span><h2>Ajouter un compte</h2></div>
+                  <UserPlus size={18} aria-hidden="true" />
+                </div>
+
+                <form className="stacked-form" onSubmit={handleCreateAccount}>
+                  <div className="auth-channel-toggle" role="tablist" aria-label="Type de compte">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={accType === "user"}
+                      className={accType === "user" ? "auth-tab-active" : ""}
+                      onClick={() => setAccType("user")}
+                    >
+                      <Users size={15} aria-hidden="true" /> Utilisateur
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={accType === "salon"}
+                      className={accType === "salon" ? "auth-tab-active" : ""}
+                      onClick={() => setAccType("salon")}
+                    >
+                      <Store size={15} aria-hidden="true" /> Salon
+                    </button>
+                  </div>
+
+                  <label>
+                    {accType === "salon" ? "Nom de la gérante / propriétaire" : "Nom complet"}
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={120}
+                      placeholder={accType === "salon" ? "Ex. Fatou Ndiaye" : "Ex. Awa Diop"}
+                      value={accName}
+                      onChange={e => setAccName(e.target.value)}
+                    />
+                  </label>
+
+                  {accType === "salon" && (
+                    <>
+                      <label>
+                        Nom du salon
+                        <input
+                          required
+                          minLength={2}
+                          maxLength={160}
+                          placeholder="Ex. Maison Beauté Plateau"
+                          value={accSalonName}
+                          onChange={e => setAccSalonName(e.target.value)}
+                        />
+                      </label>
+                      <div className="form-row">
+                        <label>
+                          Ville
+                          <input
+                            required
+                            maxLength={100}
+                            placeholder="Dakar"
+                            value={accCity}
+                            onChange={e => setAccCity(e.target.value)}
+                          />
+                        </label>
+                        <label>
+                          Formule
+                          <select
+                            value={accPlan}
+                            onChange={e => setAccPlan(e.target.value as "free" | "monthly" | "annual")}
+                          >
+                            <option value="free">Gratuit</option>
+                            <option value="monthly">Mensuel (4 900 FCFA)</option>
+                            <option value="annual">Annuel (39 900 FCFA)</option>
+                          </select>
+                        </label>
+                      </div>
+                    </>
+                  )}
+
+                  <label>
+                    Numéro de téléphone
+                    <input
+                      required
+                      type="tel"
+                      placeholder="+221 77 000 00 00"
+                      maxLength={24}
+                      value={accPhone}
+                      onChange={e => setAccPhone(e.target.value)}
+                    />
+                  </label>
+
+                  <div className="form-row">
+                    <label>
+                      Code PIN (6 chiffres)
+                      <input
+                        required
+                        type="password"
+                        inputMode="numeric"
+                        pattern="\d{6}"
+                        maxLength={6}
+                        autoComplete="new-password"
+                        placeholder="••••••"
+                        className="otp-digit-input"
+                        value={accPin}
+                        onChange={e => setAccPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      />
+                    </label>
+                    <label>
+                      Confirmer le PIN
+                      <input
+                        required
+                        type="password"
+                        inputMode="numeric"
+                        pattern="\d{6}"
+                        maxLength={6}
+                        autoComplete="new-password"
+                        placeholder="••••••"
+                        className="otp-digit-input"
+                        value={accPinConfirm}
+                        onChange={e => setAccPinConfirm(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      />
+                    </label>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="button button-primary button-wide nalia-touch-btn"
+                    disabled={accBusy || accPin.length !== 6 || accPinConfirm.length !== 6}
+                  >
+                    <UserPlus size={16} aria-hidden="true" />{" "}
+                    {accBusy ? "Création…" : `Créer le compte ${accType === "salon" ? "salon" : "utilisateur"}`}
+                  </button>
+                </form>
+              </div>
+
+              <div className="panel data-panel">
+                <div className="panel-heading">
+                  <div><span className="eyebrow">Comptes enregistrés</span><h2>Liste des accès</h2></div>
+                  <span className="small-muted nalia-tabular">{accounts.length}</span>
+                </div>
+
+                {accountsLoading ? (
+                  <p className="notif-empty">Chargement des comptes…</p>
+                ) : accounts.length === 0 ? (
+                  <p className="notif-empty">Aucun compte enregistré pour le moment.</p>
+                ) : (
+                  <div className="reminder-list">
+                    {accounts.map(acc => (
+                      <div className="reminder-row admin-account-row" key={acc.openId}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <b>{acc.name}</b>
+                            <span className={`admin-account-badge ${acc.accountType === "salon" ? "badge-salon" : "badge-user"}`}>
+                              {acc.accountType === "salon" ? "Salon" : "Utilisateur"}
+                            </span>
+                            <span className={`admin-account-badge ${acc.status === "pending_approval" ? "badge-pending" : acc.status === "rejected" ? "badge-rejected" : "badge-active"}`}>
+                              {acc.status === "pending_approval" ? "En attente" : acc.status === "rejected" ? "Refusé" : "Actif"}
+                            </span>
+                          </div>
+                          <small>{acc.phone || acc.email || "—"}</small>
+                          {acc.salonCode && <small className="small-muted">Code salon : {acc.salonCode}</small>}
+                          <small className="small-muted">Créé le {formatDate(acc.createdAt)}</small>
+
+                          {acc.status === "pending_approval" && (
+                            <div className="admin-inline-pin-form">
+                              <button
+                                type="button"
+                                className="approve-btn"
+                                disabled={accBusy}
+                                onClick={() => handleSetAccountStatus(acc.openId, "active")}
+                              >
+                                <Check size={14} aria-hidden="true" /> Valider le compte
+                              </button>
+                              <button
+                                type="button"
+                                className="reject-btn"
+                                disabled={accBusy}
+                                onClick={() => handleSetAccountStatus(acc.openId, "rejected")}
+                              >
+                                <X size={14} aria-hidden="true" /> Refuser
+                              </button>
+                            </div>
+                          )}
+
+                          {resetTarget === acc.openId && (
+                            <div className="admin-inline-pin-form">
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={6}
+                                placeholder="Nouveau PIN (6 chiffres)"
+                                value={resetPinValue}
+                                onChange={e => setResetPinValue(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                              />
+                              <button
+                                type="button"
+                                className="button button-primary button-small"
+                                disabled={accBusy || resetPinValue.length !== 6}
+                                onClick={() => handleResetPin(acc.openId)}
+                              >
+                                Valider
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                onClick={() => { setResetTarget(null); setResetPinValue(""); }}
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          )}
+
+                          {deleteTarget === acc.openId && (
+                            <div className="admin-inline-pin-form">
+                              <small>Confirmer la suppression ?</small>
+                              <button
+                                type="button"
+                                className="button nalia-danger-btn button-small"
+                                disabled={accBusy}
+                                onClick={() => handleDeleteAccount(acc.openId)}
+                              >
+                                Supprimer
+                              </button>
+                              <button
+                                type="button"
+                                className="button button-secondary button-small"
+                                onClick={() => setDeleteTarget(null)}
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="reminder-actions">
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => { setResetTarget(acc.openId); setDeleteTarget(null); setResetPinValue(""); }}
+                            title="Réinitialiser le code PIN"
+                          >
+                            <KeyRound size={13} aria-hidden="true" /> PIN
+                          </button>
+                          <button
+                            type="button"
+                            className="button button-secondary button-small"
+                            onClick={() => { setDeleteTarget(acc.openId); setResetTarget(null); }}
+                            title="Supprimer ce compte"
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           </section>
         )}

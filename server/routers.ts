@@ -20,9 +20,18 @@ import {
   verifyAdminPasswordAndSendOtp,
 } from "./adminAuth";
 import {
-  hasAnyAdminConfigured,
+  completePhonePinSetup,
+  createAccountByAdmin,
+  deleteAccountByAdmin,
+  listAccountsForAdmin,
+  loginWithPhonePin,
+  registerPendingAccount,
   requestOtpCode,
+  requestPhonePinOtp,
+  resetAccountPinByAdmin,
+  setAccountStatusByAdmin,
   verifyOtpCode,
+  verifyPhonePinOtp,
 } from "./otpAuth";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
@@ -75,9 +84,6 @@ export const appRouter = router({
   auth: router({
     config: publicProcedure.query(() => ({
       supabaseConfigured: ENV.isSupabaseConfigured,
-      ownerEmailConfigured: Boolean(ENV.ownerEmail),
-      hasAdminConfigured: hasAnyAdminConfigured(),
-      otpRequired: true,
     })),
     me: publicProcedure.query(opts => opts.ctx.user),
     requestOtp: publicProcedure
@@ -140,6 +146,183 @@ export const appRouter = router({
           }
           if (messages[msg]) throw new TRPCError({ code: "UNAUTHORIZED", message: messages[msg] });
           throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Vérification impossible." });
+        }
+      }),
+    requestSignupOtp: publicProcedure
+      .input(z.object({
+        phone: z.string().trim().min(8).max(24),
+        purpose: z.enum(["signup", "reset"]).default("signup"),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await requestPhonePinOtp({
+            phone: input.phone,
+            purpose: input.purpose,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_IDENTIFIER") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Numéro de téléphone invalide." });
+          }
+          if (msg === "ACCOUNT_EXISTS") {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "Impossible de créer un compte avec ce numéro. Essayez de vous connecter.",
+            });
+          }
+          if (msg === "ACCOUNT_NOT_FOUND") {
+            throw new TRPCError({
+              code: "BAD_REQUEST",
+              message: "Impossible de traiter cette demande. Vérifiez le numéro saisi.",
+            });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            const secs = msg.split(":")[1] || "60";
+            throw new TRPCError({
+              code: "TOO_MANY_REQUESTS",
+              message: `Trop de demandes. Réessayez dans ${secs} secondes.`,
+            });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d’envoyer le code OTP." });
+        }
+      }),
+    verifyPhoneOtp: publicProcedure
+      .input(z.object({
+        phone: z.string().trim().min(8).max(24),
+        code: z.string().trim().min(6).max(8),
+        purpose: z.enum(["signup", "reset"]).default("signup"),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await verifyPhonePinOtp({
+            phone: input.phone,
+            code: input.code,
+            purpose: input.purpose,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          const messages: Record<string, string> = {
+            INVALID_IDENTIFIER: "Numéro de téléphone invalide.",
+            INVALID_CODE: "Le code OTP doit contenir 6 chiffres.",
+            OTP_EXPIRED: "Ce code a expiré. Demandez un nouveau code.",
+            OTP_LOCKED: "Trop de tentatives. Demandez un nouveau code.",
+            OTP_MISMATCH: "Code OTP incorrect.",
+          };
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques instants." });
+          }
+          if (messages[msg]) throw new TRPCError({ code: "UNAUTHORIZED", message: messages[msg] });
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Vérification impossible." });
+        }
+      }),
+    setSecretPin: publicProcedure
+      .input(z.object({
+        setupToken: z.string().min(20).max(2048),
+        pin: z.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres."),
+        name: z.string().trim().min(2).max(120).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await completePhonePinSetup({
+            setupToken: input.setupToken,
+            pin: input.pin,
+            name: input.name,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Le code secret doit contenir exactement 6 chiffres." });
+          }
+          if (msg === "INVALID_SETUP_TOKEN") {
+            throw new TRPCError({ code: "UNAUTHORIZED", message: "La vérification a expiré. Recommencez avec un nouveau code OTP." });
+          }
+          if (msg === "ACCOUNT_EXISTS") {
+            throw new TRPCError({ code: "CONFLICT", message: "Impossible de créer ce compte. Essayez de vous connecter." });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques instants." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d’enregistrer le code secret." });
+        }
+      }),
+    loginWithPin: publicProcedure
+      .input(z.object({
+        phone: z.string().trim().min(8).max(24),
+        pin: z.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres."),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await loginWithPhonePin({
+            phone: input.phone,
+            pin: input.pin,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_IDENTIFIER") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Numéro de téléphone invalide." });
+          }
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Saisissez votre code secret à 6 chiffres." });
+          }
+          if (msg === "PIN_LOCKED" || msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({
+              code: "TOO_MANY_REQUESTS",
+              message: "Trop d’essais erronés. Patientez 15 minutes ou utilisez « Code secret oublié ».",
+            });
+          }
+          if (msg === "ACCOUNT_PENDING") {
+            throw new TRPCError({
+              code: "FORBIDDEN",
+              message: "Votre compte est en attente de validation par l’administrateur.",
+            });
+          }
+          if (msg === "INVALID_CREDENTIALS") {
+            throw new TRPCError({
+              code: "UNAUTHORIZED",
+              message: "Numéro ou code secret incorrect.",
+            });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Connexion impossible." });
+        }
+      }),
+    registerPending: publicProcedure
+      .input(z.object({
+        phone: z.string().trim().min(8).max(24),
+        pin: z.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres."),
+        name: z.string().trim().min(2).max(120),
+        accountType: z.enum(["user", "salon"]).default("user"),
+        salonName: z.string().trim().max(160).optional(),
+        city: z.string().trim().max(100).optional(),
+        plan: z.enum(["free", "monthly", "annual"]).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          return await registerPendingAccount({
+            ...input,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_IDENTIFIER") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Numéro de téléphone invalide." });
+          }
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Le code secret doit contenir exactement 6 chiffres." });
+          }
+          if (msg === "INVALID_NAME") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Indiquez votre prénom et nom." });
+          }
+          if (msg === "ACCOUNT_EXISTS") {
+            throw new TRPCError({ code: "CONFLICT", message: "Impossible de créer un compte avec ce numéro. Essayez de vous connecter." });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de demandes. Patientez quelques minutes." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Inscription impossible pour le moment." });
         }
       }),
     claimAdmin: protectedProcedure.mutation(() => {
@@ -390,6 +573,88 @@ export const appRouter = router({
       await db.update(salons).set({ status: input.status, updatedAt: new Date() }).where(eq(salons.id, input.id));
       return { success: true } as const;
     }),
+    listAccounts: adminProcedure.query(() => listAccountsForAdmin()),
+    createAccount: adminProcedure
+      .input(z.object({
+        phone: z.string().trim().min(8).max(24),
+        pin: z.string().regex(/^\d{6}$/, "Le code PIN doit contenir exactement 6 chiffres."),
+        name: z.string().trim().min(2).max(120),
+        accountType: z.enum(["user", "salon"]),
+        salonName: z.string().trim().max(160).optional(),
+        city: z.string().trim().max(100).optional(),
+        plan: z.enum(["free", "monthly", "annual"]).optional(),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          return await createAccountByAdmin(input);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "INVALID_IDENTIFIER") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Numéro de téléphone invalide." });
+          }
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Le code PIN doit contenir exactement 6 chiffres." });
+          }
+          if (msg === "INVALID_NAME") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Indiquez un nom valide (au moins 2 caractères)." });
+          }
+          if (msg === "ACCOUNT_EXISTS") {
+            throw new TRPCError({ code: "CONFLICT", message: "Un compte existe déjà avec ce numéro." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de créer le compte." });
+        }
+      }),
+    resetAccountPin: adminProcedure
+      .input(z.object({
+        openId: z.string().min(4).max(128),
+        pin: z.string().regex(/^\d{6}$/, "Le code PIN doit contenir exactement 6 chiffres."),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          return await resetAccountPinByAdmin(input);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "ACCOUNT_NOT_FOUND") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Compte introuvable." });
+          }
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Le code PIN doit contenir exactement 6 chiffres." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre à jour le code PIN." });
+        }
+      }),
+    setAccountStatus: adminProcedure
+      .input(z.object({
+        openId: z.string().min(4).max(128),
+        status: z.enum(["active", "pending_approval", "rejected"]),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          return await setAccountStatusByAdmin(input);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "ACCOUNT_NOT_FOUND") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Compte introuvable." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre à jour le statut." });
+        }
+      }),
+    deleteAccount: adminProcedure
+      .input(z.object({
+        openId: z.string().min(4).max(128),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          await deleteAccountByAdmin(input);
+          return { success: true } as const;
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "ACCOUNT_NOT_FOUND") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Compte introuvable." });
+          }
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de supprimer le compte." });
+        }
+      }),
   }),
 });
 

@@ -86,7 +86,7 @@ function GuestProfileView() {
             <ArrowLeft size={15} /> Retour à l’accueil
           </Link>
           <Link href="/connexion?next=%2Fprofil" className="button button-primary button-small">
-            <LogIn size={14} /> Connexion OTP
+            <LogIn size={14} /> Se connecter
           </Link>
         </div>
 
@@ -101,7 +101,7 @@ function GuestProfileView() {
             <h1>Explorez librement NALIA</h1>
             <p className="guest-hero-lead">
               Vous pouvez parcourir les salons, la galerie et l’équipe sans compte. Connectez-vous
-              par code OTP pour enregistrer vos informations, vos favoris et votre historique.
+              pour enregistrer vos informations, vos favoris et votre historique.
             </p>
           </div>
           <div className="profile-hero-actions">
@@ -196,7 +196,7 @@ function GuestProfileView() {
               </li>
               <li>
                 <Check size={14} />
-                <span>Connexion sans mot de passe par code OTP à usage unique.</span>
+                <span>Accès simple et rapide à votre espace personnel.</span>
               </li>
             </ul>
             <Link
@@ -204,7 +204,7 @@ function GuestProfileView() {
               className="button button-primary button-wide"
               style={{ marginTop: 18 }}
             >
-              <LogIn size={15} /> Créer ou ouvrir mon compte OTP
+              <LogIn size={15} /> Créer ou ouvrir mon compte
             </Link>
             <div className="profile-legal-links">
               <Link href="/confidentialite">Confidentialité</Link>
@@ -358,8 +358,7 @@ function ProfileInner() {
           </div>
           <div className="profile-hero-copy">
             <span className="profile-verified-badge">
-              <ShieldCheck size={13} /> Compte vérifié OTP ·{" "}
-              {user?.loginMethod === "phone" ? "Téléphone" : "E-mail"}
+              <ShieldCheck size={13} /> Compte vérifié
             </span>
             <h1>{fullName || user?.name || "Client NALIA"}</h1>
             <div className="profile-hero-meta">
@@ -619,11 +618,11 @@ function ProfileInner() {
               <ul className="profile-security-list">
                 <li>
                   <Check size={14} />
-                  <span>Connexion protégée par code OTP à usage unique.</span>
+                  <span>Accès personnel protégé.</span>
                 </li>
                 <li>
                   <Check size={14} />
-                  <span>Jeton de session conservé uniquement en mémoire.</span>
+                  <span>Navigation sécurisée lors de votre session.</span>
                 </li>
                 <li>
                   <Check size={14} />

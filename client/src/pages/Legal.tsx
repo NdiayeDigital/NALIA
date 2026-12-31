@@ -73,9 +73,8 @@ export default function LegalPage() {
               <section>
                 <h2>2. Hébergement & infrastructure</h2>
                 <p>
-                  L’interface web et les fonctions serveur sont hébergées sur <strong>Vercel Inc.</strong>
-                  (440 N Barranca Ave #4133, Covina, CA 91723, États-Unis). La base de données et
-                  l’authentification par code OTP (e-mail / SMS) reposent sur <strong>Supabase</strong>.
+                  La plateforme NALIA est hébergée sur une infrastructure cloud sécurisée répondant aux
+                  standards internationaux de disponibilité et de confidentialité.
                 </p>
               </section>
               <section>
@@ -101,18 +100,18 @@ export default function LegalPage() {
               <section>
                 <h2>1. Données collectées</h2>
                 <p>
-                  Dans le cadre de l’inscription obligatoire par code OTP et de la prise de rendez-vous,
+                  Dans le cadre de la création de compte et de la prise de rendez-vous,
                   NALIA collecte uniquement les données strictement nécessaires :
                 </p>
                 <ul>
-                  <li><strong>Utilisateurs & clients :</strong> nom, numéro de téléphone et/ou adresse e-mail vérifiés par OTP, historique des réservations et tickets QR.</li>
-                  <li><strong>Salons & gérantes :</strong> nom de l’établissement, adresse, ville, téléphone, prestations, photos de portfolio, créneaux horaires et e-mails/téléphones des membres de l’équipe.</li>
+                  <li><strong>Utilisateurs &amp; clients :</strong> nom, numéro de téléphone, historique des réservations et tickets QR.</li>
+                  <li><strong>Salons &amp; gérantes :</strong> nom de l’établissement, adresse, ville, téléphone, prestations, photos de portfolio, créneaux horaires et coordonnées des membres de l’équipe.</li>
                 </ul>
               </section>
               <section>
-                <h2>2. Finalités & base légale</h2>
+                <h2>2. Finalités &amp; base légale</h2>
                 <p>
-                  Vos données servent à sécuriser votre accès via code à usage unique (OTP), confirmer vos
+                  Vos données servent à sécuriser votre accès, confirmer vos
                   rendez-vous, permettre aux salons d’organiser leur planning et vous transmettre des
                   notifications ou rappels liés à vos réservations. Conformément à la loi sénégalaise
                   n° 2008-12 sur la protection des données à caractère personnel, nous appliquons les
@@ -122,9 +121,8 @@ export default function LegalPage() {
               <section>
                 <h2>3. Sécurité & authentification</h2>
                 <p>
-                  Les échanges sont chiffrés via HTTPS (TLS). Les codes OTP sont générés de façon
-                  cryptographique, conservés sous forme hachée, limités dans le temps (10 minutes) et
-                  protégés contre les tentatives abusives. Les jetons de session sont vérifiés côté serveur.
+                  Les échanges avec la plateforme sont chiffrés et l’accès aux comptes fait l’objet de
+                  mesures techniques de protection contre les accès non autorisés.
                 </p>
               </section>
               <section>
@@ -154,7 +152,7 @@ export default function LegalPage() {
                 <p>
                   La réservation d’un créneau et la génération d’un ticket QR par les clientes sont possibles
                   sans création de compte. L’inscription d’un salon et l’accès à l’espace gérante
-                  requièrent une vérification préalable par code OTP envoyé par e-mail ou téléphone.
+                  requièrent la création d’un compte personnel.
                 </p>
               </section>
               <section>

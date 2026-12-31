@@ -1,4 +1,4 @@
-﻿import {
+import {
   boolean,
   integer,
   pgEnum,
@@ -53,6 +53,10 @@ export const users = pgTable("users", {
   openId: varchar("openId", { length: 64 }).notNull().unique(),
   name: text("name"),
   email: varchar("email", { length: 320 }),
+  phone: varchar("phone", { length: 32 }),
+  pinSalt: varchar("pinSalt", { length: 64 }),
+  pinHash: varchar("pinHash", { length: 128 }),
+  accountType: varchar("accountType", { length: 16 }).default("user").notNull(),
   loginMethod: varchar("loginMethod", { length: 64 }),
   teamRole: varchar("teamRole", { length: 64 }),
   role: userRoleEnum("role").default("user").notNull(),

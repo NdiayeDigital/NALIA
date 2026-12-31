@@ -9,6 +9,7 @@ import {
   Check,
   Download,
   MapPin,
+  MessageCircle,
   QrCode,
   Share2,
   Smartphone,
@@ -453,6 +454,17 @@ export default function TicketPage() {
     window.setTimeout(() => setNotice(""), 2600);
   };
 
+  const salonForContact = data.salons.find(s => s.code === display.salonCode);
+  const salonWhatsappUrl = (() => {
+    const raw = (salonForContact?.phone || "").replace(/\D/g, "");
+    if (raw.length < 8) return "";
+    const normalized = raw.length === 9 ? `221${raw}` : raw;
+    const msg = encodeURIComponent(
+      `Bonjour ${display.salonName}, je viens de réserver le créneau du ${formatDateFr(display.dateLabel)} à ${display.timeLabel} pour « ${display.serviceName} » (réf. ${display.reference}). Mon nom est ${display.clientName}. Merci de me confirmer.`,
+    );
+    return `https://wa.me/${normalized}?text=${msg}`;
+  })();
+
   const statusLabel =
     display.status === "confirmed"
       ? "Confirmé"
@@ -609,6 +621,16 @@ export default function TicketPage() {
           <button type="button" className="button button-secondary nalia-touch-btn" onClick={enableReminder}>
             <Bell size={17} aria-hidden="true" /> {(bookingFromStore?.reminderEnabled ?? reminderEnabled) ? "Rappel actif" : "Activer le rappel"}
           </button>
+          {salonWhatsappUrl && (
+            <a
+              href={salonWhatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="button button-whatsapp nalia-touch-btn"
+            >
+              <MessageCircle size={17} aria-hidden="true" /> Contacter le salon (WhatsApp)
+            </a>
+          )}
         </div>
 
         <div className="ticket-pwa-hint">

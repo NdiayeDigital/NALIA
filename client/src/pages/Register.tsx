@@ -176,7 +176,7 @@ export default function Register() {
           <div className="pricing-assumption">
             <ShieldCheck size={15} />
             <p>
-              <b>Déjà inscrit ?</b> <Link href="/gestion" style={{ textDecoration: "underline", fontWeight: 600 }}>Ouvrir mon espace salon</Link>. L’authentification par OTP (e-mail ou téléphone) est obligatoire pour créer et gérer un salon.
+              <b>Déjà inscrit ?</b> <Link href="/gestion" style={{ textDecoration: "underline", fontWeight: 600 }}>Ouvrir mon espace salon</Link>. Connectez-vous pour créer et gérer votre établissement.
             </p>
           </div>
         </section>
@@ -186,11 +186,11 @@ export default function Register() {
             <div className="form-aside">
               <span className="eyebrow">Étape 02 / 02</span>
               <h1>Votre salon mérite une journée <em>bien organisée.</em></h1>
-              <p>Dès la validation OTP et l’envoi du formulaire, vous accédez immédiatement à votre espace salon pour configurer vos offres, votre galerie et votre QR code.</p>
+              <p>Dès la vérification de votre numéro et l’envoi du formulaire, vous accédez immédiatement à votre espace salon pour configurer vos offres, votre galerie et votre QR code.</p>
               <div className="aside-benefits">
                 <div><span><Scissors size={17} /></span><div><b>Votre vitrine en ligne</b><small>QR code imprimable en PDF ou PNG.</small></div></div>
                 <div><span><Clock3 size={17} /></span><div><b>Créneaux par gérante</b><small>Chaque gérante gère ses disponibilités.</small></div></div>
-                <div><span><ShieldCheck size={17} /></span><div><b>Sécurité OTP obligatoire</b><small>Chaque compte est vérifié par code unique.</small></div></div>
+                <div><span><ShieldCheck size={17} /></span><div><b>Espace privé</b><small>Un accès dédié pour piloter votre établissement.</small></div></div>
               </div>
             </div>
             <div className="form-panel">
@@ -203,16 +203,27 @@ export default function Register() {
               <p className="panel-subtitle">
                 <b>{formatMoney(PLAN_DETAILS[selectedPlan].price)}{PLAN_DETAILS[selectedPlan].period}</b> · {formatClientLimit(selectedPlan)} · {PLAN_DETAILS[selectedPlan].managerLimit} gérantes
               </p>
+              {PLAN_DETAILS[selectedPlan].paymentUrl && (
+                <a
+                  href={PLAN_DETAILS[selectedPlan].paymentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="button button-secondary button-small"
+                  style={{ marginBottom: 14, display: "inline-flex" }}
+                >
+                  Payer {formatMoney(PLAN_DETAILS[selectedPlan].price)} via SasPay <ArrowRight size={14} />
+                </a>
+              )}
 
               {!isAuthenticated ? (
                 <div className="inline-otp-gate">
                   <ShieldCheck size={20} />
                   <div>
-                    <b>Vérification OTP requise</b>
-                    <p>Avant d’enregistrer votre salon, vérifiez votre numéro de téléphone ou votre adresse e-mail.</p>
+                    <b>Compte requis</b>
+                    <p>Connectez-vous ou créez votre compte avant d’enregistrer votre salon.</p>
                   </div>
                   <Link href="/connexion?next=/inscrire" className="button button-primary button-wide">
-                    Me connecter / m’inscrire (OTP) <ArrowRight size={16} />
+                    Me connecter / m’inscrire <ArrowRight size={16} />
                   </Link>
                 </div>
               ) : (

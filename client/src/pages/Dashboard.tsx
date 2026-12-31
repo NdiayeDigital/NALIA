@@ -104,7 +104,7 @@ export default function Dashboard() {
   return (
     <RequireAuth
       title="Connectez-vous pour gérer votre salon"
-      subtitle="L’inscription et la connexion par code OTP (e-mail ou téléphone) sont obligatoires pour accéder à votre espace professionnel."
+      subtitle="Connectez-vous pour accéder à votre espace salon."
     >
       <DashboardInner />
     </RequireAuth>
@@ -798,6 +798,16 @@ function DashboardInner() {
     `Réservez votre prochain rendez-vous chez ${salon.name} (code ${salon.code}) sans créer de compte : ${salonBookingUrl}`,
   )}`;
 
+  const getBookingWhatsAppReminderUrl = (b: { clientPhone: string; clientName: string; serviceName: string; date: string; time: string; id: string }) => {
+    const raw = (b.clientPhone || "").replace(/\D/g, "");
+    if (raw.length < 8) return "";
+    const normalized = raw.length === 9 ? `221${raw}` : raw;
+    const msg = encodeURIComponent(
+      `Bonjour ${b.clientName}, petit rappel de ${salon.name} pour votre rendez-vous « ${b.serviceName} » le ${formatDateFr(b.date)} à ${b.time} (réf. ${b.id}). Adresse : ${salon.address || salon.city}. À très bientôt !`,
+    );
+    return `https://wa.me/${normalized}?text=${msg}`;
+  };
+
   const showDashStickyCta = canScan && (tab === "overview" || tab === "planning" || tab === "checkin");
   const bottomNavTabs = visibleTabs.slice(0, 5);
   const hasOverflowTabs = visibleTabs.length > 5;
@@ -1043,13 +1053,26 @@ function DashboardInner() {
                           <div className="appointment-time nalia-tabular"><b>{b.time}</b><span>{formatDuration(b.duration)}</span></div>
                           <span className="appointment-avatar" aria-hidden="true">{b.clientName.split(" ").map(n => n[0]).join("").slice(0, 2)}</span>
                           <div className="appointment-person"><b>{b.clientName}</b><small>{b.serviceName} · {b.stylist} · <span className="nalia-tabular">{formatMoney(b.price)}</span></small></div>
-                          {b.status === "completed" ? (
-                            <span className="nalia-status-text"><CheckCircle2 size={14} aria-hidden="true" /> Terminé</span>
-                          ) : b.status === "checked_in" ? (
-                            <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer <CheckCircle2 size={14} aria-hidden="true" /></button>
-                          ) : (
-                            <button type="button" className="checkin-button nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>Pointer <Check size={14} aria-hidden="true" /></button>
-                          )}
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            {b.status === "confirmed" && getBookingWhatsAppReminderUrl(b) && (
+                              <a
+                                href={getBookingWhatsAppReminderUrl(b)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="button button-whatsapp button-small"
+                                title="Envoyer un rappel WhatsApp à la cliente"
+                              >
+                                <MessageCircle size={14} aria-hidden="true" /> Rappel
+                              </a>
+                            )}
+                            {b.status === "completed" ? (
+                              <span className="nalia-status-text"><CheckCircle2 size={14} aria-hidden="true" /> Terminé</span>
+                            ) : b.status === "checked_in" ? (
+                              <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer <CheckCircle2 size={14} aria-hidden="true" /></button>
+                            ) : (
+                              <button type="button" className="checkin-button nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>Pointer <Check size={14} aria-hidden="true" /></button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1272,6 +1295,16 @@ function DashboardInner() {
                                 <CheckCircle2 size={14} aria-hidden="true" /> Terminer
                               </button>
                             )}
+                            {b.status === "confirmed" && getBookingWhatsAppReminderUrl(b) && (
+                              <a
+                                href={getBookingWhatsAppReminderUrl(b)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="button button-whatsapp button-small nalia-touch-btn"
+                              >
+                                <MessageCircle size={14} aria-hidden="true" /> Rappel WhatsApp
+                              </a>
+                            )}
                             {b.status === "confirmed" && (
                               <button type="button" className="nalia-danger-btn nalia-touch-btn" onClick={() => cancelBookingBySalon(b.id)}>
                                 Annuler
@@ -1319,6 +1352,17 @@ function DashboardInner() {
                                   )}
                                   {(b.status === "confirmed" || b.status === "checked_in") && (
                                     <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer</button>
+                                  )}
+                                  {b.status === "confirmed" && getBookingWhatsAppReminderUrl(b) && (
+                                    <a
+                                      href={getBookingWhatsAppReminderUrl(b)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="button button-whatsapp button-small"
+                                      title="Rappel WhatsApp"
+                                    >
+                                      <MessageCircle size={13} aria-hidden="true" /> Rappel
+                                    </a>
                                   )}
                                   {b.status === "confirmed" && (
                                     <button type="button" className="nalia-danger-btn" onClick={() => cancelBookingBySalon(b.id)}>Annuler</button>
@@ -1939,20 +1983,25 @@ function DashboardInner() {
           currentPlan={salon.plan}
           salonName={salon.name}
           onSelectPlan={plan => {
-            setData(prev => ({
-              ...prev,
-              salons: prev.salons.map(item => (item.id === salon.id ? { ...item, plan } : item)),
-            }));
+            if (plan === "free") {
+              setData(prev => ({
+                ...prev,
+                salons: prev.salons.map(item => (item.id === salon.id ? { ...item, plan } : item)),
+              }));
+              setUpgradeModalOpen(false);
+              showToast("Formule Gratuit maintenue.");
+              return;
+            }
             addNotification({
-              title: `Offre ${PLAN_DETAILS[plan].name} sélectionnée`,
-              body: `Votre salon ${salon.name} est passé sur la formule ${PLAN_DETAILS[plan].name} (${formatMoney(PLAN_DETAILS[plan].price)}${PLAN_DETAILS[plan].period}).`,
+              title: `Demande d’activation ${PLAN_DETAILS[plan].name}`,
+              body: `Le salon ${salon.name} (${salon.code}) signale avoir effectué le paiement SasPay (${formatMoney(PLAN_DETAILS[plan].price)}${PLAN_DETAILS[plan].period}).`,
               audience: "salon",
               salonCode: salon.code,
               kind: "system",
               targetUrl: "/gestion",
             });
             setUpgradeModalOpen(false);
-            showToast(`Formule ${PLAN_DETAILS[plan].name} activée !`);
+            showToast("Demande envoyée ! L’administrateur activera votre formule après vérification du paiement.");
           }}
           onClose={() => setUpgradeModalOpen(false)}
         />
@@ -2103,21 +2152,23 @@ function UpgradePlanModal({
 
         {chosen !== "free" && (
           <div className="upgrade-pay-methods">
-            <span className="eyebrow">MOYEN DE PAIEMENT SOUHAITÉ</span>
-            <div className="upgrade-pay-grid">
-              {(["Wave", "Orange Money", "Carte bancaire"] as const).map(method => (
-                <button
-                  key={method}
-                  type="button"
-                  className={payMethod === method ? "upgrade-pay-active" : ""}
-                  onClick={() => setPayMethod(method)}
-                >
-                  {method}
-                </button>
-              ))}
-            </div>
-            <small className="small-muted">
-              Activation {payMethod} · votre formule est enregistrée immédiatement (paiement définitif confirmé lors de la mise en ligne).
+            <span className="eyebrow">PAIEMENT SÉCURISÉ SASPAY</span>
+            <p className="small-muted" style={{ margin: "6px 0 12px" }}>
+              Réglez votre formule <b>{PLAN_DETAILS[chosen].name} ({formatMoney(PLAN_DETAILS[chosen].price)}{PLAN_DETAILS[chosen].period})</b> via
+              Wave, Orange Money ou carte bancaire sur le lien officiel SasPay.
+            </p>
+            {PLAN_DETAILS[chosen].paymentUrl && (
+              <a
+                href={PLAN_DETAILS[chosen].paymentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="button button-primary button-wide nalia-touch-btn"
+              >
+                <ExternalLink size={15} aria-hidden="true" /> Payer {formatMoney(PLAN_DETAILS[chosen].price)} avec SasPay
+              </a>
+            )}
+            <small className="small-muted" style={{ display: "block", marginTop: 10 }}>
+              Une fois le paiement effectué, cliquez ci-dessous pour notifier l’administrateur et activer votre formule.
             </small>
           </div>
         )}
@@ -2126,10 +2177,10 @@ function UpgradePlanModal({
           <button type="button" className="button button-secondary" onClick={onClose}>Plus tard</button>
           <button
             type="button"
-            className="button button-primary"
+            className="button button-secondary"
             onClick={() => onSelectPlan(chosen)}
           >
-            <Crown size={15} /> {chosen === "free" ? "Rester en Gratuit" : `Activer ${PLAN_DETAILS[chosen].name} (${payMethod})`}
+            <Crown size={15} /> {chosen === "free" ? "Rester en Gratuit" : "J’ai déjà payé"}
           </button>
         </div>
       </section>

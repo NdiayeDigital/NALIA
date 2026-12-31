@@ -147,11 +147,11 @@ export default function TeamPublic() {
         <section className="public-roles-band" aria-labelledby="roles-guide-title">
           <div className="featured-heading">
             <div>
-              <span className="eyebrow">Sécurité par rôle</span>
-              <h2 id="roles-guide-title">5 espaces dédiés, accès par code PIN.</h2>
+              <span className="eyebrow">Organisation par rôle</span>
+              <h2 id="roles-guide-title">5 espaces dédiés pour votre équipe.</h2>
             </div>
             <span className="public-count-note">
-              <ShieldCheck size={14} /> Verrouillage anti-tentatives
+              <ShieldCheck size={14} /> Droits d’accès par rôle
             </span>
           </div>
           <div className="public-roles-grid">

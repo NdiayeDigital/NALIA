@@ -7,7 +7,7 @@ import { Footer, Header } from "./Site";
 export function RequireAuth({
   children,
   title = "Connexion requise",
-  subtitle = "Inscrivez-vous ou connectez-vous avec votre numéro de téléphone ou votre e-mail via code OTP.",
+  subtitle = "Connectez-vous pour accéder à cet espace.",
   requireAdmin = false,
 }: {
   children: ReactNode;
@@ -26,11 +26,11 @@ export function RequireAuth({
         <main className="auth-gate-page">
           <section className="auth-card auth-gate-card">
             <span className="empty-mark"><Lock size={24} /></span>
-            <span className="eyebrow">ACCÈS SÉCURISÉ PAR OTP</span>
+            <span className="eyebrow">ESPACE MEMBRE</span>
             <h1>{title}</h1>
             <p>{subtitle}</p>
             <Link href={nextUrl} className="button button-primary button-wide">
-              Me connecter / m’inscrire (OTP) <ArrowRight size={16} />
+              Me connecter / m’inscrire <ArrowRight size={16} />
             </Link>
             <div className="auth-gate-links">
               <Link href="/salon" className="text-link">Explorer les salons</Link>
@@ -54,8 +54,7 @@ export function RequireAuth({
             <span className="eyebrow">ACCÈS RESTREINT</span>
             <h1>Autorisation requise</h1>
             <p>
-              Votre compte vérifié ne dispose pas des droits administrateur. L’administration globale exige
-              la double authentification dédiée (mot de passe + OTP e-mail).
+              Votre compte ne dispose pas des droits nécessaires pour accéder à cette page.
             </p>
             <Link href="/" className="button button-primary button-wide">Retour à l’accueil</Link>
           </section>

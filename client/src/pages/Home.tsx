@@ -469,7 +469,7 @@ export default function Home() {
             <span className="eyebrow">Prêt pour le prochain rendez-vous ?</span>
             <h2>Votre salon, sublimé chaque jour.</h2>
             <p className="closing-sub">
-              <ShieldCheck size={14} /> Authentification OTP · <CalendarDays size={14} /> Ticket QR &amp; rappels inclus
+              <ShieldCheck size={14} /> Réservation simple et rapide · <CalendarDays size={14} /> Ticket QR &amp; rappels inclus
             </p>
           </div>
           <div className="closing-actions">
