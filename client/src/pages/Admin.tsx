@@ -93,6 +93,7 @@ export default function AdminPage() {
   const [challenge, setChallenge] = useState<OtpChallenge | null>(null);
   const [adminUser, setAdminUser] = useState<AdminIdentity | null>(null);
   const [busy, setBusy] = useState(false);
+  const [statusError, setStatusError] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
 
@@ -130,28 +131,34 @@ export default function AdminPage() {
     }
   }, [restorePreviousToken, status?.setupRequired]);
 
+  const checkAdminStatus = useCallback(async (isActiveRef?: { current: boolean }) => {
+    setPhase("loading");
+    setStatusError(false);
+    setErrorMsg("");
+    try {
+      const res = await trpcClient.adminAuth.status.query();
+      if (isActiveRef && !isActiveRef.current) return;
+      setStatus(res);
+      setPhase(res.setupRequired ? "setup" : "password");
+    } catch (error) {
+      if (isActiveRef && !isActiveRef.current) return;
+      setStatusError(true);
+      setErrorMsg(extractTrpcMessage(error, "Impossible de joindre le serveur d’authentification."));
+      setPhase("password");
+    }
+  }, []);
+
   useEffect(() => {
     previousTokenRef.current = getAuthToken();
-    let active = true;
-    trpcClient.adminAuth.status
-      .query()
-      .then(res => {
-        if (!active) return;
-        setStatus(res);
-        setPhase(res.setupRequired ? "setup" : "password");
-      })
-      .catch(() => {
-        if (!active) return;
-        setErrorMsg("Impossible de joindre le serveur d’authentification.");
-        setPhase("password");
-      });
+    const activeRef = { current: true };
+    void checkAdminStatus(activeRef);
 
     return () => {
-      active = false;
+      activeRef.current = false;
       // Never leave an elevated admin MFA token active in memory after leaving /#admin
       setAuthToken(previousTokenRef.current);
     };
-  }, []);
+  }, [checkAdminStatus]);
 
   const handleSetupPassword = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -286,6 +293,16 @@ export default function AdminPage() {
               <ShieldAlert size={15} />
               <span>{errorMsg}</span>
             </div>
+          )}
+
+          {statusError && phase !== "loading" && (
+            <button
+              type="button"
+              className="button button-secondary w-full justify-center"
+              onClick={() => void checkAdminStatus()}
+            >
+              Réessayer la connexion au serveur
+            </button>
           )}
 
           {infoMsg && (

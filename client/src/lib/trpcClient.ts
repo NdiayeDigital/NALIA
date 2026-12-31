@@ -49,11 +49,13 @@ export async function safeTrpcFetch(input: RequestInfo | URL, init?: RequestInit
   const rawText = await response.text().catch(() => "");
   const trimmed = rawText.trim();
 
+  const statusLabel = response.status >= 400 ? ` (HTTP ${response.status})` : "";
+
   if (!trimmed) {
     const message =
       response.status === 404 || response.status === 405
-        ? "Le serveur d’authentification est inaccessible sur cette adresse. Vérifiez le déploiement du backend."
-        : "Réponse vide du serveur. Veuillez réessayer dans quelques instants.";
+        ? `Le serveur d’authentification est inaccessible sur cette adresse${statusLabel}. Vérifiez le déploiement du backend.`
+        : `Réponse vide du serveur${statusLabel}. Veuillez réessayer dans quelques instants.`;
     return buildSyntheticTrpcErrorResponse(input, message, response.status || 502);
   }
 
@@ -62,8 +64,8 @@ export async function safeTrpcFetch(input: RequestInfo | URL, init?: RequestInit
   if (!looksLikeJson) {
     const message =
       response.status === 404 || response.status === 405
-        ? "Service serveur indisponible pour le moment. Réessayez plus tard."
-        : "Le serveur a renvoyé une réponse inattendue. Veuillez réessayer.";
+        ? `Service serveur indisponible pour le moment${statusLabel}. Réessayez plus tard.`
+        : `Le serveur a renvoyé une réponse inattendue${statusLabel}. Vérifiez que le backend /api est bien déployé.`;
     return buildSyntheticTrpcErrorResponse(input, message, response.status || 502);
   }
 
@@ -73,7 +75,7 @@ export async function safeTrpcFetch(input: RequestInfo | URL, init?: RequestInit
   } catch {
     return buildSyntheticTrpcErrorResponse(
       input,
-      "Réponse invalide du serveur. Veuillez réessayer.",
+      `Réponse invalide du serveur${statusLabel}. Veuillez réessayer.`,
       response.status || 502,
     );
   }
@@ -104,7 +106,7 @@ export async function safeTrpcFetch(input: RequestInfo | URL, init?: RequestInit
   if (!isValidTrpcShape) {
     return buildSyntheticTrpcErrorResponse(
       input,
-      "Format de réponse inattendu du serveur. Rechargez la page puis réessayez.",
+      `Format de réponse inattendu du serveur${statusLabel}. Rechargez la page puis réessayez.`,
       response.status >= 400 ? response.status : 502,
     );
   }
