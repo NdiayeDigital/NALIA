@@ -3,9 +3,10 @@ import { and, eq, gt, lt } from "drizzle-orm";
 import { bookings, clients, salons, services } from "../drizzle/schema";
 import { getDb } from "./db";
 import {
-  emitRealtimeNotification,
-  registerNotificationBroadcaster,
+  createBroadcastNotification,
+  listBroadcastNotifications,
   scheduleBookingReminder,
+  type BroadcastNotification,
 } from "./notificationsHub";
 
 export function normalizePhone(value: string) {
@@ -96,43 +97,23 @@ type MockBooking = {
   status: "confirmed" | "checked_in" | "cancelled";
 };
 
-export type InAppNotification = {
-  id: string;
-  title: string;
-  body: string;
-  audience: "all" | "salons" | "clients" | "salon";
-  salonCode?: string;
-  kind: "announcement" | "booking_reminder" | "system";
-  targetUrl?: string;
-  createdAt: string;
-};
+export type InAppNotification = BroadcastNotification;
 
 const mockSalons: MockSalon[] = [];
 const mockServices: MockService[] = [];
 const mockClients: MockClient[] = [];
 const mockBookings: MockBooking[] = [];
-const mockNotifications: InAppNotification[] = [];
 
 let nextMockClientId = 1;
 let nextMockBookingId = 1;
 
 export function listMockNotifications() {
-  return [...mockNotifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return listBroadcastNotifications();
 }
 
-export function pushInAppNotification(input: Omit<InAppNotification, "id" | "createdAt">): InAppNotification {
-  const item: InAppNotification = {
-    ...input,
-    id: `notif-${crypto.randomBytes(4).toString("hex")}`,
-    createdAt: new Date().toISOString(),
-  };
-  mockNotifications.unshift(item);
-  if (mockNotifications.length > 100) mockNotifications.length = 100;
-  emitRealtimeNotification(item);
-  return item;
+export function pushInAppNotification(input: Omit<InAppNotification, "id" | "createdAt">) {
+  return createBroadcastNotification(input);
 }
-
-registerNotificationBroadcaster(pushInAppNotification);
 
 export async function listPublicSalons() {
   const db = await getDb();
@@ -334,7 +315,7 @@ export async function createPublicBooking(input: {
 
     const date = input.startsAt.toISOString().slice(0, 10);
     const time = input.startsAt.toISOString().slice(11, 16);
-    pushInAppNotification({
+    await pushInAppNotification({
       title: "Nouvelle réservation",
       body: `${input.clientName.trim()} · ${service.name} (${assignedStylist}) le ${date} à ${time}`,
       audience: "salon",
@@ -343,7 +324,7 @@ export async function createPublicBooking(input: {
       targetUrl: "/gestion",
     });
 
-    scheduleBookingReminder({
+    await scheduleBookingReminder({
       reference,
       salonCode: salon.publicCode,
       salonName: salon.name,
@@ -416,7 +397,18 @@ export async function createPublicBooking(input: {
     return { bookingId, reference, rawToken, salon, service: { ...service, durationMinutes: effectiveDuration }, stylist: input.stylist || "Équipe du salon", clientName: input.clientName.trim(), clientPhone: input.clientPhone.trim(), startsAt: input.startsAt, endsAt, priceXof: service.priceXof, normalizedPhone };
   });
 
-  scheduleBookingReminder({
+  const date = result.startsAt.toISOString().slice(0, 10);
+  const time = result.startsAt.toISOString().slice(11, 16);
+  await pushInAppNotification({
+    title: "Nouvelle réservation",
+    body: `${result.clientName} · ${result.service.name} (${result.stylist}) le ${date} à ${time}`,
+    audience: "salon",
+    salonCode: result.salon.publicCode,
+    kind: "booking_reminder",
+    targetUrl: "/gestion",
+  });
+
+  await scheduleBookingReminder({
     reference: result.reference,
     salonCode: result.salon.publicCode,
     salonName: result.salon.name,

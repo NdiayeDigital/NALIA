@@ -8,6 +8,16 @@ import {
 } from "./booking";
 import { checkRateLimit, resetRateLimitsForTest } from "./_core/rateLimit";
 
+import {
+  cancelBookingReminder,
+  createBroadcastNotification,
+  listBroadcastNotifications,
+  listScheduledReminders,
+  runDueRemindersTick,
+  scheduleBookingReminder,
+  updateReminderPolicy,
+} from "./notificationsHub";
+
 describe("booking helpers", () => {
   it("normalise les numéros sénégalais avec indicatif 00 ou espaces", () => {
     expect(normalizePhone("00 221 77 123 45 67")).toBe("+221771234567");
@@ -73,5 +83,51 @@ describe("checkRateLimit", () => {
     expect(checkRateLimit("booking:1.2.3.4", 2, 10_000, 11_001).allowed).toBe(
       true
     );
+  });
+});
+
+describe("notificationsHub persistence fallback", () => {
+  it("crée, liste et assainit les URLs de notifications", async () => {
+    const created = await createBroadcastNotification({
+      title: "Annonce test",
+      body: "Message de test",
+      audience: "all",
+      kind: "announcement",
+      targetUrl: "//evil.example/phish",
+    });
+    expect(created.targetUrl).toBeUndefined();
+    const list = await listBroadcastNotifications(20);
+    expect(list.some(item => item.id === created.id)).toBe(true);
+  });
+
+  it("programme, liste, met à jour la politique et annule un rappel", async () => {
+    const updatedPolicy = await updateReminderPolicy({
+      autoEnabled: true,
+      minutesBefore: 30,
+      channel: "both",
+    });
+    expect(updatedPolicy.minutesBefore).toBe(30);
+
+    const startsAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const reminder = await scheduleBookingReminder({
+      reference: "NL-TEST01",
+      salonCode: "SL-DEMO",
+      salonName: "Salon Test",
+      serviceName: "Tresses",
+      clientName: "Awa",
+      clientPhone: "77 123 45 67",
+      startsAt,
+    });
+    expect(reminder.status).toBe("scheduled");
+
+    const all = await listScheduledReminders();
+    const found = all.find(item => item.reference === "NL-TEST01");
+    expect(found?.whatsappUrl).toContain("https://wa.me/221771234567");
+
+    await cancelBookingReminder("NL-TEST01");
+    const afterCancel = (await listScheduledReminders()).find(item => item.reference === "NL-TEST01");
+    expect(afterCancel?.status).toBe("cancelled");
+
+    expect(await runDueRemindersTick()).toBeGreaterThanOrEqual(0);
   });
 });

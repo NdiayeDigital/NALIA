@@ -236,6 +236,52 @@ export const notificationEvents = pgTable("notification_events", {
   sentAt: timestamp("sentAt", { withTimezone: true }),
 });
 
+export const appNotifications = pgTable("app_notifications", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  title: varchar("title", { length: 160 }).notNull(),
+  body: text("body").notNull(),
+  audience: varchar("audience", { length: 16 }).default("all").notNull(),
+  salonCode: varchar("salonCode", { length: 32 }),
+  kind: varchar("kind", { length: 32 }).default("announcement").notNull(),
+  targetUrl: varchar("targetUrl", { length: 240 }),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export const bookingReminders = pgTable("booking_reminders", {
+  reference: varchar("reference", { length: 32 }).primaryKey(),
+  salonCode: varchar("salonCode", { length: 32 }).notNull(),
+  salonName: varchar("salonName", { length: 160 }).notNull(),
+  serviceName: varchar("serviceName", { length: 160 }).notNull(),
+  clientName: varchar("clientName", { length: 160 }).notNull(),
+  clientPhone: varchar("clientPhone", { length: 32 }).notNull(),
+  startsAt: timestamp("startsAt", { withTimezone: true }).notNull(),
+  minutesBefore: integer("minutesBefore").default(30).notNull(),
+  channel: varchar("channel", { length: 16 }).default("both").notNull(),
+  whatsappOptIn: boolean("whatsappOptIn").default(true).notNull(),
+  status: varchar("status", { length: 24 }).default("scheduled").notNull(),
+  pushSentAt: timestamp("pushSentAt", { withTimezone: true }),
+  whatsappSentAt: timestamp("whatsappSentAt", { withTimezone: true }),
+  whatsappError: varchar("whatsappError", { length: 120 }),
+  scheduledFor: timestamp("scheduledFor", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const notificationSettings = pgTable("notification_settings", {
+  id: integer("id").primaryKey(),
+  autoEnabled: boolean("autoEnabled").default(true).notNull(),
+  minutesBefore: integer("minutesBefore").default(30).notNull(),
+  channel: varchar("channel", { length: 16 }).default("both").notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Salon = typeof salons.$inferSelect;
@@ -243,3 +289,6 @@ export type Service = typeof services.$inferSelect;
 export type Client = typeof clients.$inferSelect;
 export type Booking = typeof bookings.$inferSelect;
 export type PushSubscription = typeof pushSubscriptions.$inferSelect;
+export type AppNotificationRow = typeof appNotifications.$inferSelect;
+export type BookingReminderRow = typeof bookingReminders.$inferSelect;
+export type NotificationSettingsRow = typeof notificationSettings.$inferSelect;

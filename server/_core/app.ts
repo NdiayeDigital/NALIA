@@ -4,7 +4,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { ENV } from "./env";
-import { notificationEmitter, type BroadcastNotification } from "../notificationsHub";
+import { notificationEmitter, runDueRemindersTick, type BroadcastNotification } from "../notificationsHub";
 
 export function createApiApp() {
   const app = express();
@@ -114,6 +114,28 @@ export function createApiApp() {
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
+
+  // Optional serverless cron endpoint (e.g. Vercel Cron) protected by CRON_SECRET
+  app.get("/api/cron/reminders", async (req, res) => {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    if (!cronSecret) {
+      return res.status(503).json({ error: "CRON_SECRET non configuré." });
+    }
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+    const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const hashA = crypto.createHash("sha256").update(provided).digest();
+    const hashB = crypto.createHash("sha256").update(cronSecret).digest();
+    if (!provided || !crypto.timingSafeEqual(hashA, hashB)) {
+      return res.status(401).json({ error: "Non autorisé." });
+    }
+    try {
+      const processed = await runDueRemindersTick();
+      return res.status(200).json({ ok: true, processed });
+    } catch (error) {
+      console.error("[Cron reminders]", error instanceof Error ? error.message : "UNKNOWN");
+      return res.status(500).json({ error: "Erreur lors du traitement des rappels." });
+    }
+  });
 
   // Real-time Server-Sent Events stream for instant WhatsApp-style notifications
   app.get("/api/notifications/stream", (req, res) => {

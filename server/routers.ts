@@ -432,17 +432,31 @@ export const appRouter = router({
     }),
   }),
   notifications: router({
-    list: publicProcedure.query(() => listMockNotifications()),
-    capabilities: publicProcedure.query(() => getNotificationCapabilities()),
-    listReminders: protectedProcedure.input(z.object({ salonCode: z.string().trim().max(32).optional() }).optional()).query(({ input, ctx }) => {
-      const all = listScheduledReminders();
+    list: publicProcedure.query(async () => listMockNotifications()),
+    capabilities: publicProcedure.query(async () => getNotificationCapabilities()),
+    listReminders: protectedProcedure.input(z.object({ salonCode: z.string().trim().max(32).optional() }).optional()).query(async ({ input, ctx }) => {
+      const all = await listScheduledReminders();
+      const targetCode = input?.salonCode?.trim().toUpperCase();
       if (ctx.user.role === "admin") {
-        return input?.salonCode ? all.filter(r => r.salonCode.toUpperCase() === input.salonCode!.toUpperCase()) : all;
+        return targetCode ? all.filter(r => r.salonCode.toUpperCase() === targetCode) : all;
       }
-      if (input?.salonCode) {
-        return all.filter(r => r.salonCode.toUpperCase() === input.salonCode!.toUpperCase());
+      if (ctx.user.accountType === "salon" && targetCode) {
+        const db = await getDb();
+        if (db) {
+          const owned = await db
+            .select({ publicCode: salons.publicCode })
+            .from(salons)
+            .where(and(eq(salons.ownerUserId, Number(ctx.user.id)), eq(salons.publicCode, targetCode)))
+            .limit(1);
+          if (owned[0]) {
+            return all.filter(r => r.salonCode.toUpperCase() === targetCode);
+          }
+        } else {
+          return all.filter(r => r.salonCode.toUpperCase() === targetCode);
+        }
       }
-      return all.map(({ clientPhone: _hidden, whatsappUrl: _hiddenUrl, ...safe }) => ({ ...safe, clientPhone: "", whatsappUrl: null }));
+      const filtered = targetCode ? all.filter(r => r.salonCode.toUpperCase() === targetCode) : all;
+      return filtered.map(({ clientPhone: _hidden, whatsappUrl: _hiddenUrl, ...safe }) => ({ ...safe, clientPhone: "", whatsappUrl: null }));
     }),
     scheduleReminder: publicProcedure.input(z.object({
       reference: z.string().trim().min(4).max(32),
@@ -455,7 +469,7 @@ export const appRouter = router({
       minutesBefore: z.number().int().min(15).max(1440).optional(),
       channel: z.enum(["push", "whatsapp", "both"]).optional(),
       whatsappOptIn: z.boolean().optional(),
-    })).mutation(({ input, ctx }) => {
+    })).mutation(async ({ input, ctx }) => {
       const rate = checkRateLimit(`reminder-sched:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1000);
       if (!rate.allowed) {
         throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de requêtes de rappel. Patientez quelques minutes." });
@@ -464,15 +478,19 @@ export const appRouter = router({
     }),
     cancelReminder: publicProcedure.input(z.object({
       reference: z.string().trim().min(4).max(32),
-    })).mutation(({ input }) => {
-      cancelBookingReminder(input.reference);
+    })).mutation(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`reminder-cancel:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1000);
+      if (!rate.allowed) {
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de requêtes. Patientez quelques minutes." });
+      }
+      await cancelBookingReminder(input.reference);
       return { ok: true } as const;
     }),
     updatePolicy: adminProcedure.input(z.object({
       autoEnabled: z.boolean().optional(),
       minutesBefore: z.number().int().min(15).max(1440).optional(),
       channel: z.enum(["push", "whatsapp", "both"]).optional(),
-    })).mutation(({ input }) => updateReminderPolicy(input)),
+    })).mutation(async ({ input }) => updateReminderPolicy(input)),
     sendReminderNow: adminProcedure.input(z.object({
       reference: z.string().trim().min(4).max(32),
     })).mutation(async ({ input }) => {
@@ -486,8 +504,12 @@ export const appRouter = router({
       audience: z.enum(["all", "salons", "clients", "salon"]),
       salonCode: z.string().trim().max(32).optional(),
       kind: z.enum(["announcement", "booking_reminder", "system"]).default("announcement"),
-      targetUrl: z.string().max(240).refine(val => !val || val.startsWith("/"), "URL interne requise").optional(),
-    })).mutation(({ input }) => pushInAppNotification(input)),
+      targetUrl: z
+        .string()
+        .max(240)
+        .refine(val => !val || (val.startsWith("/") && !val.startsWith("//") && !val.includes("\\")), "URL interne requise")
+        .optional(),
+    })).mutation(async ({ input }) => pushInAppNotification(input)),
   }),
   salonDashboard: router({
     summary: protectedProcedure.query(async ({ ctx }) => {
