@@ -308,11 +308,14 @@ var ENV = {
 
 // server/db.ts
 function createDb(uri) {
+  const isSupabaseHost = /(?:supabase\.co|pooler\.supabase\.com)/i.test(uri);
+  const hasExplicitSsl = /[?&]sslmode=/i.test(uri);
   const client = postgres(uri, {
     prepare: false,
     max: 5,
     idle_timeout: 20,
-    connect_timeout: 10
+    connect_timeout: 10,
+    ...isSupabaseHost && !hasExplicitSsl ? { ssl: "require" } : {}
   });
   return drizzle(client);
 }
@@ -327,6 +330,36 @@ async function getDb() {
     }
   }
   return _db;
+}
+function safeDbErrorCode(error) {
+  let current = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
+    const candidate = current;
+    if (typeof candidate.code === "string" && /^[A-Z0-9_]{1,40}$/.test(candidate.code)) {
+      return candidate.code;
+    }
+    if (typeof candidate.errno === "number" && Number.isInteger(candidate.errno)) {
+      return `ERRNO_${candidate.errno}`;
+    }
+    current = candidate.cause;
+  }
+  return "UNKNOWN";
+}
+function describeDbQueryError(error, contextLabel) {
+  const code = safeDbErrorCode(error);
+  if (code === "42P01" || code === "42703" || code === "42704" || code === "42883") {
+    return `Sch\xE9ma Supabase incomplet ou obsol\xE8te (${code}) pour ${contextLabel}. Ex\xE9cutez supabase/migrations/0005_verify_and_repair_schema.sql dans Supabase SQL Editor.`;
+  }
+  if (code === "42501") {
+    return `Droits PostgreSQL insuffisants (${code}) pour ${contextLabel}. V\xE9rifiez que DATABASE_URL utilise le r\xF4le propri\xE9taire/service de Supabase.`;
+  }
+  if (code === "28P01" || code === "28000") {
+    return `Authentification PostgreSQL refus\xE9e (${code}). V\xE9rifiez le mot de passe dans DATABASE_URL sur Vercel.`;
+  }
+  if (code === "ENOTFOUND" || code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "CONNECT_TIMEOUT") {
+    return `Connexion \xE0 Supabase impossible (${code}). V\xE9rifiez DATABASE_URL (utilisez le Connection Pooler avec SSL sur Vercel).`;
+  }
+  return `Impossible de charger ${contextLabel} depuis la base de donn\xE9es (${code}).`;
 }
 
 // server/booking.ts
@@ -3506,9 +3539,39 @@ var appRouter = router({
     })
   }),
   admin: router({
-    listSalons: adminProcedure.query(async () => listAllSalonsForAdmin()),
-    listBookings: adminProcedure.query(async () => listAllBookingsForAdmin()),
-    listPayments: adminProcedure.query(async () => listSubscriptionPaymentsForAdmin()),
+    listSalons: adminProcedure.query(async () => {
+      try {
+        return await listAllSalonsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] listSalons failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError2({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les salons")
+        });
+      }
+    }),
+    listBookings: adminProcedure.query(async () => {
+      try {
+        return await listAllBookingsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] listBookings failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError2({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les r\xE9servations")
+        });
+      }
+    }),
+    listPayments: adminProcedure.query(async () => {
+      try {
+        return await listSubscriptionPaymentsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] listPayments failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError2({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les paiements")
+        });
+      }
+    }),
     updateBookingStatus: adminProcedure.input(z2.object({
       reference: z2.string().trim().min(4).max(32),
       status: z2.enum(["confirmed", "checked_in", "cancelled"])
@@ -3520,11 +3583,21 @@ var appRouter = router({
         if (msg === "BOOKING_NOT_FOUND") {
           throw new TRPCError2({ code: "NOT_FOUND", message: "R\xE9servation introuvable." });
         }
-        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour cette r\xE9servation." });
+        console.error(`[Admin] updateBookingStatus failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: describeDbQueryError(error, "la r\xE9servation") });
       }
     }),
     pendingSalons: adminProcedure.query(async () => {
-      const all = await listAllSalonsForAdmin();
+      let all;
+      try {
+        all = await listAllSalonsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] pendingSalons failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError2({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les salons en attente")
+        });
+      }
       return all.filter((salon) => salon.status === "pending").map((salon) => ({
         id: String(salon.id),
         dbId: salon.id,

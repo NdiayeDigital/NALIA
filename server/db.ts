@@ -7,11 +7,14 @@ import { ENV } from "./_core/env";
 // Supabase/Postgres connection.
 // In serverless environments, prefer Supabase's connection pooler URI.
 function createDb(uri: string) {
+  const isSupabaseHost = /(?:supabase\.co|pooler\.supabase\.com)/i.test(uri);
+  const hasExplicitSsl = /[?&]sslmode=/i.test(uri);
   const client = postgres(uri, {
     prepare: false,
     max: 5,
     idle_timeout: 20,
     connect_timeout: 10,
+    ...(isSupabaseHost && !hasExplicitSsl ? { ssl: "require" as const } : {}),
   });
   return drizzle(client);
 }
@@ -31,7 +34,7 @@ export async function getDb() {
   return _db;
 }
 
-function safeDbErrorCode(error: unknown): string {
+export function safeDbErrorCode(error: unknown): string {
   let current: unknown = error;
   for (
     let depth = 0;
@@ -58,6 +61,23 @@ function safeDbErrorCode(error: unknown): string {
     current = candidate.cause;
   }
   return "UNKNOWN";
+}
+
+export function describeDbQueryError(error: unknown, contextLabel: string): string {
+  const code = safeDbErrorCode(error);
+  if (code === "42P01" || code === "42703" || code === "42704" || code === "42883") {
+    return `Schéma Supabase incomplet ou obsolète (${code}) pour ${contextLabel}. Exécutez supabase/migrations/0005_verify_and_repair_schema.sql dans Supabase SQL Editor.`;
+  }
+  if (code === "42501") {
+    return `Droits PostgreSQL insuffisants (${code}) pour ${contextLabel}. Vérifiez que DATABASE_URL utilise le rôle propriétaire/service de Supabase.`;
+  }
+  if (code === "28P01" || code === "28000") {
+    return `Authentification PostgreSQL refusée (${code}). Vérifiez le mot de passe dans DATABASE_URL sur Vercel.`;
+  }
+  if (code === "ENOTFOUND" || code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "CONNECT_TIMEOUT") {
+    return `Connexion à Supabase impossible (${code}). Vérifiez DATABASE_URL (utilisez le Connection Pooler avec SSL sur Vercel).`;
+  }
+  return `Impossible de charger ${contextLabel} depuis la base de données (${code}).`;
 }
 
 function isDuplicateEntryError(error: unknown): boolean {

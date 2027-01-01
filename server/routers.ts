@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { COOKIE_NAME } from "@shared/const";
 import { bookings, clients, salonMembers, salons, services, users } from "../drizzle/schema";
-import { getDb } from "./db";
+import { describeDbQueryError, getDb, safeDbErrorCode } from "./db";
 import {
   createPublicBooking,
   decideSalonInDb,
@@ -764,9 +764,39 @@ export const appRouter = router({
       }),
   }),
   admin: router({
-    listSalons: adminProcedure.query(async () => listAllSalonsForAdmin()),
-    listBookings: adminProcedure.query(async () => listAllBookingsForAdmin()),
-    listPayments: adminProcedure.query(async () => listSubscriptionPaymentsForAdmin()),
+    listSalons: adminProcedure.query(async () => {
+      try {
+        return await listAllSalonsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] listSalons failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les salons"),
+        });
+      }
+    }),
+    listBookings: adminProcedure.query(async () => {
+      try {
+        return await listAllBookingsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] listBookings failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les réservations"),
+        });
+      }
+    }),
+    listPayments: adminProcedure.query(async () => {
+      try {
+        return await listSubscriptionPaymentsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] listPayments failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les paiements"),
+        });
+      }
+    }),
     updateBookingStatus: adminProcedure
       .input(z.object({
         reference: z.string().trim().min(4).max(32),
@@ -780,11 +810,21 @@ export const appRouter = router({
           if (msg === "BOOKING_NOT_FOUND") {
             throw new TRPCError({ code: "NOT_FOUND", message: "Réservation introuvable." });
           }
-          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre à jour cette réservation." });
+          console.error(`[Admin] updateBookingStatus failed (${safeDbErrorCode(error)})`);
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: describeDbQueryError(error, "la réservation") });
         }
       }),
     pendingSalons: adminProcedure.query(async () => {
-      const all = await listAllSalonsForAdmin();
+      let all;
+      try {
+        all = await listAllSalonsForAdmin();
+      } catch (error) {
+        console.error(`[Admin] pendingSalons failed (${safeDbErrorCode(error)})`);
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: describeDbQueryError(error, "les salons en attente"),
+        });
+      }
       return all
         .filter(salon => salon.status === "pending")
         .map(salon => ({
