@@ -117,7 +117,7 @@ function makeSalonCode(): string {
 
 export function filterNotificationsForViewer(
   list: BroadcastNotification[],
-  viewer: { role?: string; accountType?: string } | null | undefined,
+  viewer: { role?: string; accountType?: string; ownedSalonCodes?: string[] } | null | undefined,
 ): BroadcastNotification[] {
   if (viewer?.role === "admin") return list;
   const isAdminUrl = (url?: string) => Boolean(url && url.startsWith("/#admin"));
@@ -129,16 +129,28 @@ export function filterNotificationsForViewer(
         !isAdminUrl(item.targetUrl),
     );
   }
+  const ownedSet = viewer.ownedSalonCodes
+    ? new Set(viewer.ownedSalonCodes.map(c => c.toUpperCase()))
+    : null;
+  const matchesSalon = (salonCode?: string) => {
+    if (!salonCode) return true;
+    if (!ownedSet) return true;
+    return ownedSet.has(salonCode.toUpperCase());
+  };
   return list.filter(item => {
     if (isAdminUrl(item.targetUrl)) return false;
     if (item.kind === "announcement") {
       if (viewer.accountType === "salon") {
-        return item.audience === "all" || item.audience === "salons" || item.audience === "salon";
+        return (
+          item.audience === "all" ||
+          item.audience === "salons" ||
+          (item.audience === "salon" && matchesSalon(item.salonCode))
+        );
       }
       return item.audience === "all" || item.audience === "clients";
     }
     if (item.kind === "booking_reminder" && viewer.accountType === "salon") {
-      return item.audience === "salon";
+      return item.audience === "salon" && matchesSalon(item.salonCode);
     }
     return false;
   });
@@ -472,7 +484,7 @@ export async function registerSalonInDb(input: {
     await pushInAppNotification({
       title: "Nouveau salon en attente",
       body: `${cleanName} (${cleanCity} · ${publicCode}) attend la validation du paiement.`,
-      audience: "all",
+      audience: "salons",
       kind: "system",
       targetUrl: "/#admin",
     });
@@ -559,7 +571,7 @@ export async function registerSalonInDb(input: {
   await pushInAppNotification({
     title: "Nouveau salon inscrit (mode Gratuit)",
     body: `${cleanName} (${cleanCity} · ${publicCode}) est en mode Gratuit en attendant la validation du paiement.`,
-    audience: "all",
+    audience: "salons",
     kind: "system",
     targetUrl: "/#admin",
   });

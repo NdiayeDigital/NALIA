@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { eq, inArray } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
 import { bookings, salonMembers, salons, users } from "../drizzle/schema";
-import { getDb } from "./db";
+import { getDb, safeDbErrorCode } from "./db";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
 import { createBroadcastNotification } from "./notificationsHub";
@@ -79,6 +79,7 @@ const PIN_SETUP_TTL = "10m";
 const otpStore = new Map<string, OtpEntry>();
 const accountsByOpenId = new Map<string, AccountRecord>();
 const pinFailures = new Map<string, { count: number; lockedUntil: number }>();
+const consumedSetupJtis = new Map<string, number>();
 let nextAccountId = 1;
 
 function getSecretKey() {
@@ -368,10 +369,7 @@ async function loadAccountFromDbByOpenId(openId: string): Promise<AccountRecord 
     accountsByOpenId.set(record.openId, record);
     return record;
   } catch (error) {
-    console.warn(
-      "[Auth] Lecture compte DB ignorée (vérifiez migration 0004):",
-      error instanceof Error ? error.message : "UNKNOWN",
-    );
+    console.warn(`[Auth] Lecture compte DB ignorée (${safeDbErrorCode(error)})`);
     return null;
   }
 }
@@ -459,10 +457,7 @@ async function syncAccountToDb(
       }
     }
   } catch (error) {
-    console.warn(
-      "[Auth] DB sync skipped (run migrations 0002 & 0004 if using Postgres):",
-      error instanceof Error ? error.message : "UNKNOWN",
-    );
+    console.warn(`[Auth] Synchronisation compte DB ignorée (${safeDbErrorCode(error)})`);
   }
 }
 
@@ -506,10 +501,7 @@ export async function listAccountsForAdmin(): Promise<AdminAccountView[]> {
 
       return views.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     } catch (error) {
-      console.warn(
-        "[Auth] Liste comptes DB ignorée (vérifiez migration 0004):",
-        error instanceof Error ? error.message : "UNKNOWN",
-      );
+      console.warn(`[Auth] Liste comptes DB ignorée (${safeDbErrorCode(error)})`);
     }
   }
   return Array.from(accountsByOpenId.values())
@@ -771,10 +763,7 @@ export async function deleteAccountByAdmin(input: { openId: string }): Promise<v
       if (error instanceof Error && error.message === "HAS_LINKED_DATA") {
         throw error;
       }
-      console.warn(
-        "[Auth] Suppression DB ignorée:",
-        error instanceof Error ? error.message : "UNKNOWN",
-      );
+      console.warn(`[Auth] Suppression compte DB ignorée (${safeDbErrorCode(error)})`);
     }
   }
 
@@ -975,7 +964,8 @@ export async function verifyOtpCode(input: {
     name: account.name,
     email: account.email,
     phone: account.phone,
-    role: account.role,
+    // Standard OTP accounts NEVER hold admin privileges; admin requires /#admin auth.
+    role: "user",
     loginMethod: account.loginMethod,
     verifiedAt: new Date().toISOString(),
   };
@@ -993,11 +983,15 @@ export async function requestPhonePinOtp(input: {
   if (!isValidIdentifier("phone", normalized)) {
     throw new Error("INVALID_IDENTIFIER");
   }
-  const existing = accountsByOpenId.get(`phone:${normalized}`);
+  const openId = `phone:${normalized}`;
+  const existing = (await loadAccountFromDbByOpenId(openId)) ?? accountsByOpenId.get(openId);
   if (input.purpose === "signup" && existing?.pinHash) {
     throw new Error("ACCOUNT_EXISTS");
   }
   if (input.purpose === "reset" && !existing) {
+    throw new Error("ACCOUNT_NOT_FOUND");
+  }
+  if (input.purpose === "reset" && existing && existing.status !== "active") {
     throw new Error("ACCOUNT_NOT_FOUND");
   }
   return requestOtpCode({
@@ -1024,8 +1018,10 @@ export async function verifyPhonePinOtp(input: {
     code: input.code,
     ip: input.ip,
   });
+  const jti = crypto.randomBytes(16).toString("hex");
   const setupToken = await new SignJWT({
     sub: normalized,
+    jti,
     purpose: input.purpose,
     kind: "nalia_pin_setup",
   })
@@ -1053,6 +1049,8 @@ export async function completePhonePinSetup(input: {
 
   let phone = "";
   let purpose = "";
+  let jti = "";
+  let expMs = Date.now() + 10 * 60 * 1000;
   try {
     const { payload } = await jwtVerify(input.setupToken, getSecretKey(), {
       algorithms: ["HS256"],
@@ -1060,18 +1058,33 @@ export async function completePhonePinSetup(input: {
     if (payload.kind !== "nalia_pin_setup") throw new Error("INVALID_SETUP_TOKEN");
     phone = typeof payload.sub === "string" ? payload.sub : "";
     purpose = typeof payload.purpose === "string" ? payload.purpose : "";
+    jti = typeof payload.jti === "string" ? payload.jti : "";
+    if (typeof payload.exp === "number") expMs = payload.exp * 1000;
   } catch {
     throw new Error("INVALID_SETUP_TOKEN");
   }
-  if (!isValidIdentifier("phone", phone) || (purpose !== "signup" && purpose !== "reset")) {
+  if (!isValidIdentifier("phone", phone) || (purpose !== "signup" && purpose !== "reset") || !jti) {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+
+  const now = Date.now();
+  for (const [k, expiry] of consumedSetupJtis) {
+    if (expiry <= now) consumedSetupJtis.delete(k);
+  }
+  if (consumedSetupJtis.has(jti)) {
     throw new Error("INVALID_SETUP_TOKEN");
   }
 
   const openId = `phone:${phone}`;
-  const existing = accountsByOpenId.get(openId);
+  const existing = (await loadAccountFromDbByOpenId(openId)) ?? accountsByOpenId.get(openId);
   if (purpose === "signup" && existing?.pinHash) {
     throw new Error("ACCOUNT_EXISTS");
   }
+  if (purpose === "reset" && (!existing || existing.status !== "active")) {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+
+  consumedSetupJtis.set(jti, expMs);
 
   const account = upsertAccount({
     openId,
@@ -1083,6 +1096,7 @@ export async function completePhonePinSetup(input: {
   const { salt, hash } = hashSecretPin(cleanPin);
   account.pinSalt = salt;
   account.pinHash = hash;
+  account.mustChangePin = false;
   pinFailures.delete(openId);
   await syncAccountToDb(account);
 

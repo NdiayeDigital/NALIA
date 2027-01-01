@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
+import { eq } from "drizzle-orm";
+import { salons } from "../../drizzle/schema";
+import { filterNotificationsForViewer } from "../booking";
+import { getDb, safeDbErrorCode } from "../db";
+import { verifyAdminMfaToken } from "../adminAuth";
+import { verifyBearerToken } from "../otpAuth";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { ENV } from "./env";
@@ -59,6 +65,7 @@ export function createApiApp() {
             try { appHost = new URL(ENV.appUrl).host.toLowerCase(); } catch { appHost = ""; }
           }
           const isSamePreviewProxy =
+            !ENV.isProduction &&
             (reqHost.startsWith("127.0.0.1:") || reqHost.startsWith("localhost:")) &&
             (originHost === reqHost || originHost.endsWith(".run.app"));
           const allowed =
@@ -84,7 +91,7 @@ export function createApiApp() {
     (req, res) => {
       const secret = process.env.SASPAY_WEBHOOK_SECRET?.trim();
       if (!secret) {
-        return res.status(503).json({ error: "Webhook non configuré." });
+        return res.status(503).json({ error: "Service de notification indisponible." });
       }
       const sigHeader =
         (typeof req.headers["x-saspay-signature"] === "string" && req.headers["x-saspay-signature"]) ||
@@ -96,14 +103,17 @@ export function createApiApp() {
       }
       const expectedHex = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
       const providedHex = sigHeader.replace(/^sha256=/i, "").trim().toLowerCase();
+      if (!/^[0-9a-f]+$/.test(providedHex)) {
+        return res.status(401).json({ error: "Signature invalide." });
+      }
       const bufA = Buffer.from(expectedHex, "hex");
       const bufB = Buffer.from(providedHex, "hex");
       if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
         return res.status(401).json({ error: "Signature invalide." });
       }
       try {
-        const event = JSON.parse(rawBody.toString("utf8")) as { event?: string; status?: string; reference?: string };
-        console.info("[SasPay webhook]", event.event || "unknown", event.status || "n/a");
+        const event = JSON.parse(rawBody.toString("utf8")) as { event?: string; status?: string };
+        console.info("[SasPay webhook]", typeof event.event === "string" ? event.event.slice(0, 40) : "unknown", typeof event.status === "string" ? event.status.slice(0, 24) : "n/a");
         return res.status(200).json({ received: true });
       } catch {
         return res.status(400).json({ error: "Charge utile invalide." });
@@ -119,7 +129,7 @@ export function createApiApp() {
   app.get("/api/cron/reminders", async (req, res) => {
     const cronSecret = process.env.CRON_SECRET?.trim();
     if (!cronSecret) {
-      return res.status(503).json({ error: "CRON_SECRET non configuré." });
+      return res.status(503).json({ error: "Service de planification indisponible." });
     }
     const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
     const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -132,13 +142,46 @@ export function createApiApp() {
       const processed = await runDueRemindersTick();
       return res.status(200).json({ ok: true, processed });
     } catch (error) {
-      console.error("[Cron reminders]", error instanceof Error ? error.message : "UNKNOWN");
+      console.error(`[Cron reminders] (${safeDbErrorCode(error)})`);
       return res.status(500).json({ error: "Erreur lors du traitement des rappels." });
     }
   });
 
-  // Real-time Server-Sent Events stream for instant WhatsApp-style notifications
-  app.get("/api/notifications/stream", (req, res) => {
+  // Real-time Server-Sent Events stream filtered strictly by viewer permissions
+  app.get("/api/notifications/stream", async (req, res) => {
+    let viewer: { role?: string; accountType?: string; ownedSalonCodes?: string[] } | null = null;
+    try {
+      const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+      if (authHeader) {
+        const adminUser = await verifyAdminMfaToken(authHeader);
+        if (adminUser) {
+          viewer = { role: "admin", accountType: "user" };
+        } else {
+          const regularUser = await verifyBearerToken(authHeader);
+          if (regularUser) {
+            const ownedSalonCodes: string[] = [];
+            if (regularUser.accountType === "salon") {
+              const db = await getDb();
+              if (db) {
+                const rows = await db
+                  .select({ publicCode: salons.publicCode })
+                  .from(salons)
+                  .where(eq(salons.ownerUserId, Number(regularUser.id)));
+                for (const r of rows) ownedSalonCodes.push(r.publicCode.toUpperCase());
+              }
+            }
+            viewer = {
+              role: "user",
+              accountType: regularUser.accountType,
+              ownedSalonCodes,
+            };
+          }
+        }
+      }
+    } catch {
+      viewer = null;
+    }
+
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -148,7 +191,9 @@ export function createApiApp() {
 
     const onNotification = (item: BroadcastNotification) => {
       try {
-        res.write(`event: notification\ndata: ${JSON.stringify(item)}\n\n`);
+        const allowed = filterNotificationsForViewer([item], viewer);
+        if (allowed.length === 0) return;
+        res.write(`event: notification\ndata: ${JSON.stringify(allowed[0])}\n\n`);
       } catch {
         // client closed
       }
@@ -193,18 +238,25 @@ export function createApiApp() {
     }),
   );
 
-  // Guarantee JSON errors for any unexpected /api failure (never empty/HTML body)
+  // Guarantee sanitized JSON errors for any unexpected /api failure (never expose internals)
   app.use("/api", (err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    const status = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : 500;
-    const message = err instanceof Error ? err.message : "Erreur serveur interne.";
+    const rawStatus = typeof (err as { status?: unknown })?.status === "number" ? (err as { status: number }).status : 500;
+    const status = rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+    console.error(`[API] Unhandled error status=${status} code=${safeDbErrorCode(err)}`);
+    const message =
+      status === 413
+        ? "Charge utile trop volumineuse."
+        : status >= 400 && status < 500
+          ? "Requête invalide."
+          : "Erreur serveur interne.";
     if (req.originalUrl.includes("/api/trpc")) {
       const isBatch = req.originalUrl.includes("batch=1");
       const payload = {
         error: {
           json: {
             message,
-            code: -32603,
-            data: { code: "INTERNAL_SERVER_ERROR", httpStatus: status },
+            code: status >= 500 ? -32603 : -32600,
+            data: { code: status >= 500 ? "INTERNAL_SERVER_ERROR" : "BAD_REQUEST", httpStatus: status },
           },
         },
       };

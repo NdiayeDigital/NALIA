@@ -336,11 +336,13 @@ export default function TicketPage() {
         ),
       }));
     }
+    const activeToken = token || stored?.token || undefined;
     if (active && display.clientPhone.replace(/\D/g, "").length >= 8) {
       const startsAtIso = `${display.dateLabel}T${display.timeLabel}:00.000Z`;
       void trpcClient.notifications.scheduleReminder
         .mutate({
           reference: display.reference,
+          ticketToken: activeToken,
           salonCode: display.salonCode,
           salonName: display.salonName,
           serviceName: display.serviceName,
@@ -355,7 +357,9 @@ export default function TicketPage() {
           // Offline fallback
         });
     } else if (!active) {
-      void trpcClient.notifications.cancelReminder.mutate({ reference: display.reference }).catch(() => undefined);
+      void trpcClient.notifications.cancelReminder
+        .mutate({ reference: display.reference, ticketToken: activeToken })
+        .catch(() => undefined);
     }
     setNotice(
       result.reason === "denied"

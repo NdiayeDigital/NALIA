@@ -583,25 +583,9 @@ export function SalonPublic() {
 
     const startsAtIso = `${date}T${time}:00.000Z`;
     const endsAtIso = new Date(new Date(startsAtIso).getTime() + effectiveDuration * 60_000).toISOString();
-
-    if (whatsappOptIn && !persistedOnServer) {
-      void trpcClient.notifications.scheduleReminder
-        .mutate({
-          reference,
-          salonCode: salon.code,
-          salonName: salon.name,
-          serviceName: serviceLabel,
-          clientName: trimmedName,
-          clientPhone: phone.trim(),
-          startsAt: startsAtIso,
-          minutesBefore: defaultMinutesBefore,
-          channel: data.reminderSettings.channel,
-          whatsappOptIn: true,
-        })
-        .catch(() => {
-          // Offline / demo fallback: local booking already stores opt-in state
-        });
-    }
+    void whatsappOptIn;
+    void persistedOnServer;
+    void defaultMinutesBefore;
     try {
       localStorage.setItem(
         LAST_TICKET_KEY,

@@ -2,16 +2,7 @@
 import crypto6 from "node:crypto";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
-
-// server/routers.ts
-import { and as and4, eq as eq6 } from "drizzle-orm";
-import { z as z2 } from "zod";
-
-// shared/const.ts
-var COOKIE_NAME = "nalia_session";
-var ONE_YEAR_MS = 1e3 * 60 * 60 * 24 * 365;
-var UNAUTHED_ERR_MSG = "Connexion requise";
-var NOT_ADMIN_ERR_MSG = "Acc\xE8s r\xE9serv\xE9 \xE0 l\u2019administrateur";
+import { eq as eq7 } from "drizzle-orm";
 
 // drizzle/schema.ts
 import {
@@ -237,10 +228,62 @@ var adminAuthChallenges = pgTable("admin_auth_challenges", {
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull()
 });
 
+// server/booking.ts
+import crypto3 from "node:crypto";
+import { and as and3, desc as desc2, eq as eq3, gt, lt } from "drizzle-orm";
+
 // server/db.ts
 import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+function createDb(uri) {
+  const isSupabaseHost = /(?:supabase\.co|pooler\.supabase\.com)/i.test(uri);
+  const hasExplicitSsl = /[?&]sslmode=/i.test(uri);
+  const client = postgres(uri, {
+    prepare: false,
+    max: 5,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    ...isSupabaseHost && !hasExplicitSsl ? { ssl: "require" } : {}
+  });
+  return drizzle(client);
+}
+var _db = null;
+async function getDb() {
+  if (!_db && process.env.DATABASE_URL) {
+    try {
+      _db = createDb(process.env.DATABASE_URL);
+    } catch (error) {
+      console.warn(`[Database] Failed to connect (${safeDbErrorCode(error)})`);
+      _db = null;
+    }
+  }
+  return _db;
+}
+function safeDbErrorCode(error) {
+  let current = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
+    const candidate = current;
+    if (typeof candidate.code === "string" && /^[A-Z0-9_]{1,40}$/.test(candidate.code)) {
+      return candidate.code;
+    }
+    if (typeof candidate.errno === "number" && Number.isInteger(candidate.errno)) {
+      return `ERRNO_${candidate.errno}`;
+    }
+    current = candidate.cause;
+  }
+  return "UNKNOWN";
+}
+function describeDbQueryError(error, contextLabel) {
+  const code = safeDbErrorCode(error);
+  console.error(`[Database] Query error for ${contextLabel} (code=${code})`);
+  return `Impossible de charger ${contextLabel} pour le moment. R\xE9essayez dans quelques instants.`;
+}
+
+// server/notificationsHub.ts
+import crypto2 from "node:crypto";
+import { EventEmitter } from "node:events";
+import { and as and2, asc, desc, eq as eq2, lte } from "drizzle-orm";
 
 // server/_core/env.ts
 import crypto from "node:crypto";
@@ -306,70 +349,7 @@ var ENV = {
   }
 };
 
-// server/db.ts
-function createDb(uri) {
-  const isSupabaseHost = /(?:supabase\.co|pooler\.supabase\.com)/i.test(uri);
-  const hasExplicitSsl = /[?&]sslmode=/i.test(uri);
-  const client = postgres(uri, {
-    prepare: false,
-    max: 5,
-    idle_timeout: 20,
-    connect_timeout: 10,
-    ...isSupabaseHost && !hasExplicitSsl ? { ssl: "require" } : {}
-  });
-  return drizzle(client);
-}
-var _db = null;
-async function getDb() {
-  if (!_db && process.env.DATABASE_URL) {
-    try {
-      _db = createDb(process.env.DATABASE_URL);
-    } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
-      _db = null;
-    }
-  }
-  return _db;
-}
-function safeDbErrorCode(error) {
-  let current = error;
-  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
-    const candidate = current;
-    if (typeof candidate.code === "string" && /^[A-Z0-9_]{1,40}$/.test(candidate.code)) {
-      return candidate.code;
-    }
-    if (typeof candidate.errno === "number" && Number.isInteger(candidate.errno)) {
-      return `ERRNO_${candidate.errno}`;
-    }
-    current = candidate.cause;
-  }
-  return "UNKNOWN";
-}
-function describeDbQueryError(error, contextLabel) {
-  const code = safeDbErrorCode(error);
-  if (code === "42P01" || code === "42703" || code === "42704" || code === "42883") {
-    return `Sch\xE9ma Supabase incomplet ou obsol\xE8te (${code}) pour ${contextLabel}. Ex\xE9cutez supabase/migrations/0005_verify_and_repair_schema.sql dans Supabase SQL Editor.`;
-  }
-  if (code === "42501") {
-    return `Droits PostgreSQL insuffisants (${code}) pour ${contextLabel}. V\xE9rifiez que DATABASE_URL utilise le r\xF4le propri\xE9taire/service de Supabase.`;
-  }
-  if (code === "28P01" || code === "28000") {
-    return `Authentification PostgreSQL refus\xE9e (${code}). V\xE9rifiez le mot de passe dans DATABASE_URL sur Vercel.`;
-  }
-  if (code === "ENOTFOUND" || code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "CONNECT_TIMEOUT") {
-    return `Connexion \xE0 Supabase impossible (${code}). V\xE9rifiez DATABASE_URL (utilisez le Connection Pooler avec SSL sur Vercel).`;
-  }
-  return `Impossible de charger ${contextLabel} depuis la base de donn\xE9es (${code}).`;
-}
-
-// server/booking.ts
-import crypto3 from "node:crypto";
-import { and as and3, desc as desc2, eq as eq3, gt, lt } from "drizzle-orm";
-
 // server/notificationsHub.ts
-import crypto2 from "node:crypto";
-import { EventEmitter } from "node:events";
-import { and as and2, asc, desc, eq as eq2, lte } from "drizzle-orm";
 var notificationEmitter = new EventEmitter();
 notificationEmitter.setMaxListeners(500);
 var allowedMinutes = /* @__PURE__ */ new Set([15, 30, 60, 120, 360, 1440]);
@@ -396,9 +376,8 @@ var dbWarningLogged = false;
 function warnDbFallback(context, error) {
   if (dbWarningLogged) return;
   dbWarningLogged = true;
-  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "UNKNOWN";
   console.warn(
-    `[NALIA Notifications] Bascule m\xE9moire temporaire (${context}, code=${code}). V\xE9rifiez que supabase/migrations/0003_notifications_and_reminders.sql est ex\xE9cut\xE9.`
+    `[NALIA Notifications] Bascule m\xE9moire temporaire (${context}, code=${safeDbErrorCode(error)}).`
   );
 }
 function rowToNotification(row) {
@@ -625,13 +604,12 @@ async function sendWhatsAppCloudMessage(input) {
       signal: AbortSignal.timeout(8e3)
     });
     if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      console.warn(`[NALIA WhatsApp] Envoi \xE9chou\xE9 (${response.status}):`, errBody.slice(0, 200));
+      console.warn(`[NALIA WhatsApp] Envoi \xE9chou\xE9 (HTTP ${response.status})`);
       return { status: "failed", configured: true, error: `HTTP_${response.status}` };
     }
     return { status: "sent_whatsapp", configured: true };
   } catch (error) {
-    console.warn("[NALIA WhatsApp] Erreur r\xE9seau:", error instanceof Error ? error.message : "UNKNOWN");
+    console.warn(`[NALIA WhatsApp] Erreur r\xE9seau (${safeDbErrorCode(error)})`);
     return { status: "failed", configured: true, error: "NETWORK_ERROR" };
   }
 }
@@ -952,16 +930,22 @@ function filterNotificationsForViewer(list, viewer) {
       (item) => item.kind === "announcement" && (item.audience === "all" || item.audience === "clients") && !isAdminUrl(item.targetUrl)
     );
   }
+  const ownedSet = viewer.ownedSalonCodes ? new Set(viewer.ownedSalonCodes.map((c) => c.toUpperCase())) : null;
+  const matchesSalon = (salonCode) => {
+    if (!salonCode) return true;
+    if (!ownedSet) return true;
+    return ownedSet.has(salonCode.toUpperCase());
+  };
   return list.filter((item) => {
     if (isAdminUrl(item.targetUrl)) return false;
     if (item.kind === "announcement") {
       if (viewer.accountType === "salon") {
-        return item.audience === "all" || item.audience === "salons" || item.audience === "salon";
+        return item.audience === "all" || item.audience === "salons" || item.audience === "salon" && matchesSalon(item.salonCode);
       }
       return item.audience === "all" || item.audience === "clients";
     }
     if (item.kind === "booking_reminder" && viewer.accountType === "salon") {
-      return item.audience === "salon";
+      return item.audience === "salon" && matchesSalon(item.salonCode);
     }
     return false;
   });
@@ -1194,7 +1178,7 @@ async function registerSalonInDb(input) {
     await pushInAppNotification({
       title: "Nouveau salon en attente",
       body: `${cleanName} (${cleanCity} \xB7 ${publicCode3}) attend la validation du paiement.`,
-      audience: "all",
+      audience: "salons",
       kind: "system",
       targetUrl: "/#admin"
     });
@@ -1262,7 +1246,7 @@ async function registerSalonInDb(input) {
   await pushInAppNotification({
     title: "Nouveau salon inscrit (mode Gratuit)",
     body: `${cleanName} (${cleanCity} \xB7 ${publicCode2}) est en mode Gratuit en attendant la validation du paiement.`,
-    audience: "all",
+    audience: "salons",
     kind: "system",
     targetUrl: "/#admin"
   });
@@ -1630,6 +1614,7 @@ var PIN_SETUP_TTL = "10m";
 var otpStore = /* @__PURE__ */ new Map();
 var accountsByOpenId = /* @__PURE__ */ new Map();
 var pinFailures = /* @__PURE__ */ new Map();
+var consumedSetupJtis = /* @__PURE__ */ new Map();
 var nextAccountId = 1;
 function getSecretKey() {
   return new TextEncoder().encode(ENV.authSecret);
@@ -1838,10 +1823,7 @@ async function loadAccountFromDbByOpenId(openId) {
     accountsByOpenId.set(record.openId, record);
     return record;
   } catch (error) {
-    console.warn(
-      "[Auth] Lecture compte DB ignor\xE9e (v\xE9rifiez migration 0004):",
-      error instanceof Error ? error.message : "UNKNOWN"
-    );
+    console.warn(`[Auth] Lecture compte DB ignor\xE9e (${safeDbErrorCode(error)})`);
     return null;
   }
 }
@@ -1904,10 +1886,7 @@ async function syncAccountToDb(account, salonDetails) {
       }
     }
   } catch (error) {
-    console.warn(
-      "[Auth] DB sync skipped (run migrations 0002 & 0004 if using Postgres):",
-      error instanceof Error ? error.message : "UNKNOWN"
-    );
+    console.warn(`[Auth] Synchronisation compte DB ignor\xE9e (${safeDbErrorCode(error)})`);
   }
 }
 async function listAccountsForAdmin() {
@@ -1946,10 +1925,7 @@ async function listAccountsForAdmin() {
       });
       return views.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     } catch (error) {
-      console.warn(
-        "[Auth] Liste comptes DB ignor\xE9e (v\xE9rifiez migration 0004):",
-        error instanceof Error ? error.message : "UNKNOWN"
-      );
+      console.warn(`[Auth] Liste comptes DB ignor\xE9e (${safeDbErrorCode(error)})`);
     }
   }
   return Array.from(accountsByOpenId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(toAdminAccountView);
@@ -2136,10 +2112,7 @@ async function deleteAccountByAdmin(input) {
       if (error instanceof Error && error.message === "HAS_LINKED_DATA") {
         throw error;
       }
-      console.warn(
-        "[Auth] Suppression DB ignor\xE9e:",
-        error instanceof Error ? error.message : "UNKNOWN"
-      );
+      console.warn(`[Auth] Suppression compte DB ignor\xE9e (${safeDbErrorCode(error)})`);
     }
   }
   accountsByOpenId.delete(input.openId);
@@ -2292,7 +2265,8 @@ async function verifyOtpCode(input) {
     name: account.name,
     email: account.email,
     phone: account.phone,
-    role: account.role,
+    // Standard OTP accounts NEVER hold admin privileges; admin requires /#admin auth.
+    role: "user",
     loginMethod: account.loginMethod,
     verifiedAt: (/* @__PURE__ */ new Date()).toISOString()
   };
@@ -2304,11 +2278,15 @@ async function requestPhonePinOtp(input) {
   if (!isValidIdentifier("phone", normalized)) {
     throw new Error("INVALID_IDENTIFIER");
   }
-  const existing = accountsByOpenId.get(`phone:${normalized}`);
+  const openId = `phone:${normalized}`;
+  const existing = await loadAccountFromDbByOpenId(openId) ?? accountsByOpenId.get(openId);
   if (input.purpose === "signup" && existing?.pinHash) {
     throw new Error("ACCOUNT_EXISTS");
   }
   if (input.purpose === "reset" && !existing) {
+    throw new Error("ACCOUNT_NOT_FOUND");
+  }
+  if (input.purpose === "reset" && existing && existing.status !== "active") {
     throw new Error("ACCOUNT_NOT_FOUND");
   }
   return requestOtpCode({
@@ -2328,8 +2306,10 @@ async function verifyPhonePinOtp(input) {
     code: input.code,
     ip: input.ip
   });
+  const jti = crypto4.randomBytes(16).toString("hex");
   const setupToken = await new SignJWT({
     sub: normalized,
+    jti,
     purpose: input.purpose,
     kind: "nalia_pin_setup"
   }).setProtectedHeader({ alg: "HS256" }).setIssuedAt().setExpirationTime(PIN_SETUP_TTL).sign(getSecretKey());
@@ -2344,6 +2324,8 @@ async function completePhonePinSetup(input) {
   }
   let phone = "";
   let purpose = "";
+  let jti = "";
+  let expMs = Date.now() + 10 * 60 * 1e3;
   try {
     const { payload } = await jwtVerify(input.setupToken, getSecretKey(), {
       algorithms: ["HS256"]
@@ -2351,17 +2333,30 @@ async function completePhonePinSetup(input) {
     if (payload.kind !== "nalia_pin_setup") throw new Error("INVALID_SETUP_TOKEN");
     phone = typeof payload.sub === "string" ? payload.sub : "";
     purpose = typeof payload.purpose === "string" ? payload.purpose : "";
+    jti = typeof payload.jti === "string" ? payload.jti : "";
+    if (typeof payload.exp === "number") expMs = payload.exp * 1e3;
   } catch {
     throw new Error("INVALID_SETUP_TOKEN");
   }
-  if (!isValidIdentifier("phone", phone) || purpose !== "signup" && purpose !== "reset") {
+  if (!isValidIdentifier("phone", phone) || purpose !== "signup" && purpose !== "reset" || !jti) {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+  const now = Date.now();
+  for (const [k, expiry] of consumedSetupJtis) {
+    if (expiry <= now) consumedSetupJtis.delete(k);
+  }
+  if (consumedSetupJtis.has(jti)) {
     throw new Error("INVALID_SETUP_TOKEN");
   }
   const openId = `phone:${phone}`;
-  const existing = accountsByOpenId.get(openId);
+  const existing = await loadAccountFromDbByOpenId(openId) ?? accountsByOpenId.get(openId);
   if (purpose === "signup" && existing?.pinHash) {
     throw new Error("ACCOUNT_EXISTS");
   }
+  if (purpose === "reset" && (!existing || existing.status !== "active")) {
+    throw new Error("INVALID_SETUP_TOKEN");
+  }
+  consumedSetupJtis.set(jti, expMs);
   const account = upsertAccount({
     openId,
     channel: "phone",
@@ -2372,6 +2367,7 @@ async function completePhonePinSetup(input) {
   const { salt, hash } = hashSecretPin(cleanPin);
   account.pinSalt = salt;
   account.pinHash = hash;
+  account.mustChangePin = false;
   pinFailures.delete(openId);
   await syncAccountToDb(account);
   const user = {
@@ -2597,13 +2593,12 @@ Si vous n'\xEAtes pas \xE0 l'origine de cette demande, ignorez cet e-mail.`
       signal: AbortSignal.timeout(8e3)
     });
     if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      console.warn(`[NALIA Admin OTP] Envoi Resend \xE9chou\xE9 (${response.status}):`, errText.slice(0, 180));
+      console.warn(`[NALIA Admin OTP] Envoi Resend \xE9chou\xE9 (HTTP ${response.status})`);
       return false;
     }
     return true;
   } catch (error) {
-    console.warn("[NALIA Admin OTP] Erreur r\xE9seau Resend:", error instanceof Error ? error.message : "UNKNOWN");
+    console.warn(`[NALIA Admin OTP] Erreur r\xE9seau Resend (${safeDbErrorCode(error)})`);
     return false;
   }
 }
@@ -2624,10 +2619,7 @@ async function saveChallenge(entry) {
       createdAt: now
     });
   } catch (error) {
-    console.warn(
-      "[NALIA Admin OTP] Persistance challenge ignor\xE9e (ex\xE9cutez migration 0004):",
-      error instanceof Error ? error.message : "UNKNOWN"
-    );
+    console.warn(`[NALIA Admin OTP] Persistance challenge ignor\xE9e (${safeDbErrorCode(error)})`);
   }
 }
 async function loadChallenge(challengeId) {
@@ -2813,6 +2805,16 @@ async function verifyAdminMfaToken(rawHeader) {
   }
 }
 
+// server/routers.ts
+import { and as and4, eq as eq6 } from "drizzle-orm";
+import { z as z2 } from "zod";
+
+// shared/const.ts
+var COOKIE_NAME = "nalia_session";
+var ONE_YEAR_MS = 1e3 * 60 * 60 * 24 * 365;
+var UNAUTHED_ERR_MSG = "Connexion requise";
+var NOT_ADMIN_ERR_MSG = "Acc\xE8s r\xE9serv\xE9 \xE0 l\u2019administrateur";
+
 // server/_core/cookies.ts
 function getSessionCookieOptions(_req) {
   return { httpOnly: true, path: "/", sameSite: "none", secure: true };
@@ -2824,8 +2826,23 @@ import { z } from "zod";
 // server/_core/trpc.ts
 import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
+var SENSITIVE_ERROR_PATTERN = /failed query:|select\s+"|insert\s+into|update\s+"|delete\s+from|database_url|resend_api_key|admin_password|auth_secret|jwt_secret|cron_secret|saspay_webhook_secret|email_from|supabase\/migrations|\b(28P01|28000|42P01|42703|42501|42883|42704)\b|stack trace|at\s+\S+\s+\(/i;
+var GENERIC_SERVER_ERROR = "Une erreur interne est survenue. Veuillez r\xE9essayer dans quelques instants.";
 var t = initTRPC.context().create({
-  transformer: superjson
+  transformer: superjson,
+  errorFormatter({ shape, error }) {
+    const rawMessage = shape.message || "";
+    const shouldMask = SENSITIVE_ERROR_PATTERN.test(rawMessage) || error.code === "INTERNAL_SERVER_ERROR" && !(error instanceof TRPCError && rawMessage && !SENSITIVE_ERROR_PATTERN.test(rawMessage));
+    return {
+      ...shape,
+      message: shouldMask ? GENERIC_SERVER_ERROR : rawMessage,
+      data: {
+        code: shape.data.code,
+        httpStatus: shape.data.httpStatus,
+        path: shape.data.path
+      }
+    };
+  }
 });
 var router = t.router;
 var publicProcedure = t.procedure;
@@ -2882,6 +2899,17 @@ function getClientIp(req) {
   const fwd = req.headers["x-forwarded-for"];
   if (typeof fwd === "string" && fwd.trim()) return fwd.split(",")[0].trim();
   return req.socket?.remoteAddress || "unknown";
+}
+function toSafeInternalError(scope, error, userMessage) {
+  if (error instanceof TRPCError2) return error;
+  console.error(`[API] ${scope} failed (code=${safeDbErrorCode(error)})`);
+  return new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: userMessage });
+}
+async function getOwnedSalonCodesForUser(userId) {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq6(salons.ownerUserId, userId));
+  return rows.map((row) => row.publicCode.toUpperCase());
 }
 function toPublicBooking(value) {
   if (!value) return null;
@@ -3181,9 +3209,20 @@ var appRouter = router({
     })
   }),
   publicSalon: router({
-    list: publicProcedure.query(() => listPublicSalons()),
+    list: publicProcedure.query(async () => {
+      try {
+        return await listPublicSalons();
+      } catch (error) {
+        throw toSafeInternalError("publicSalon.list", error, "Impossible de charger la liste des salons pour le moment.");
+      }
+    }),
     byCode: publicProcedure.input(z2.object({ code: publicCode })).query(async ({ input }) => {
-      const value = await getPublicSalon(input.code);
+      let value;
+      try {
+        value = await getPublicSalon(input.code);
+      } catch (error) {
+        throw toSafeInternalError("publicSalon.byCode", error, "Impossible de charger ce salon pour le moment.");
+      }
       if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
       return {
         id: value.salon.id,
@@ -3205,14 +3244,24 @@ var appRouter = router({
         }))
       };
     }),
-    reservedStarts: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime() })).query(({ input }) => getPublicSalon(input.code).then(async (value) => {
-      if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
-      return getReservedStarts(value.salon.id, new Date(input.from), new Date(input.to));
-    })),
-    reservedIntervals: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime(), stylist: z2.string().optional() })).query(({ input }) => getPublicSalon(input.code).then(async (value) => {
-      if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
-      return getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
-    })),
+    reservedStarts: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime() })).query(async ({ input }) => {
+      try {
+        const value = await getPublicSalon(input.code);
+        if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
+        return await getReservedStarts(value.salon.id, new Date(input.from), new Date(input.to));
+      } catch (error) {
+        throw toSafeInternalError("publicSalon.reservedStarts", error, "Impossible de v\xE9rifier les cr\xE9neaux disponibles.");
+      }
+    }),
+    reservedIntervals: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime(), stylist: z2.string().optional() })).query(async ({ input }) => {
+      try {
+        const value = await getPublicSalon(input.code);
+        if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
+        return await getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
+      } catch (error) {
+        throw toSafeInternalError("publicSalon.reservedIntervals", error, "Impossible de v\xE9rifier les disponibilit\xE9s.");
+      }
+    }),
     register: protectedProcedure.input(z2.object({
       name: z2.string().trim().min(2).max(160),
       city: z2.string().trim().min(2).max(100),
@@ -3287,43 +3336,64 @@ var appRouter = router({
           DATE_IN_PAST: "Ce cr\xE9neau est d\xE9j\xE0 pass\xE9. Choisissez une heure \xE0 venir."
         };
         if (messages[code]) throw new TRPCError2({ code: "CONFLICT", message: messages[code] });
-        throw error;
+        throw toSafeInternalError("booking.create", error, "Impossible d\u2019enregistrer la r\xE9servation pour le moment. R\xE9essayez dans quelques instants.");
       }
     }),
     byTicket: publicProcedure.input(z2.object({ reference: z2.string().trim().min(4).max(24), token: z2.string().min(20).max(128) })).query(async ({ input }) => {
-      const booking = toPublicBooking(await getPublicBooking(input.reference.toUpperCase(), input.token));
+      let booking;
+      try {
+        booking = toPublicBooking(await getPublicBooking(input.reference.toUpperCase(), input.token));
+      } catch (error) {
+        throw toSafeInternalError("booking.byTicket", error, "Impossible de consulter ce ticket pour le moment.");
+      }
       if (!booking) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable ou lien expir\xE9." });
       return booking;
     })
   }),
   notifications: router({
     list: publicProcedure.query(async ({ ctx }) => {
-      const all = await listMockNotifications();
-      return filterNotificationsForViewer(all, ctx.user);
+      try {
+        const all = await listMockNotifications();
+        let ownedSalonCodes;
+        if (ctx.user && ctx.user.role !== "admin" && ctx.user.accountType === "salon") {
+          ownedSalonCodes = await getOwnedSalonCodesForUser(Number(ctx.user.id));
+        }
+        return filterNotificationsForViewer(
+          all,
+          ctx.user ? { ...ctx.user, ownedSalonCodes } : null
+        );
+      } catch (error) {
+        throw toSafeInternalError("notifications.list", error, "Impossible de charger les notifications.");
+      }
     }),
     capabilities: publicProcedure.query(async () => getNotificationCapabilities()),
     listReminders: protectedProcedure.input(z2.object({ salonCode: z2.string().trim().max(32).optional() }).optional()).query(async ({ input, ctx }) => {
-      const all = await listScheduledReminders();
-      const targetCode = input?.salonCode?.trim().toUpperCase();
-      if (ctx.user.role === "admin") {
-        return targetCode ? all.filter((r) => r.salonCode.toUpperCase() === targetCode) : all;
-      }
-      if (ctx.user.accountType === "salon" && targetCode) {
-        const db = await getDb();
-        if (db) {
-          const owned = await db.select({ publicCode: salons.publicCode }).from(salons).where(and4(eq6(salons.ownerUserId, Number(ctx.user.id)), eq6(salons.publicCode, targetCode))).limit(1);
-          if (owned[0]) {
+      try {
+        const all = await listScheduledReminders();
+        const targetCode = input?.salonCode?.trim().toUpperCase();
+        if (ctx.user.role === "admin" && ctx.isAdminMfa) {
+          return targetCode ? all.filter((r) => r.salonCode.toUpperCase() === targetCode) : all;
+        }
+        if (ctx.user.accountType === "salon") {
+          const ownedCodes = await getOwnedSalonCodesForUser(Number(ctx.user.id));
+          if (ownedCodes.length === 0) return [];
+          const ownedSet = new Set(ownedCodes);
+          if (targetCode) {
+            if (!ownedSet.has(targetCode)) {
+              throw new TRPCError2({ code: "FORBIDDEN", message: "Acc\xE8s refus\xE9 \xE0 ces rappels." });
+            }
             return all.filter((r) => r.salonCode.toUpperCase() === targetCode);
           }
-        } else {
-          return all.filter((r) => r.salonCode.toUpperCase() === targetCode);
+          return all.filter((r) => ownedSet.has(r.salonCode.toUpperCase()));
         }
+        return [];
+      } catch (error) {
+        throw toSafeInternalError("notifications.listReminders", error, "Impossible de charger les rappels.");
       }
-      const filtered = targetCode ? all.filter((r) => r.salonCode.toUpperCase() === targetCode) : all;
-      return filtered.map(({ clientPhone: _hidden, whatsappUrl: _hiddenUrl, ...safe }) => ({ ...safe, clientPhone: "", whatsappUrl: null }));
     }),
     scheduleReminder: publicProcedure.input(z2.object({
       reference: z2.string().trim().min(4).max(32),
+      ticketToken: z2.string().min(20).max(128).optional(),
       salonCode: z2.string().trim().min(2).max(32),
       salonName: z2.string().trim().min(2).max(160),
       serviceName: z2.string().trim().min(2).max(160),
@@ -3338,17 +3408,57 @@ var appRouter = router({
       if (!rate.allowed) {
         throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de requ\xEAtes de rappel. Patientez quelques minutes." });
       }
-      return scheduleBookingReminder(input);
+      try {
+        const isAdmin = Boolean(ctx.user?.role === "admin" && ctx.isAdminMfa);
+        const normalizedSalon = input.salonCode.trim().toUpperCase();
+        let authorized = isAdmin;
+        if (!authorized && ctx.user?.accountType === "salon") {
+          const ownedCodes = await getOwnedSalonCodesForUser(Number(ctx.user.id));
+          authorized = ownedCodes.includes(normalizedSalon);
+        }
+        if (!authorized && input.ticketToken) {
+          const match = await getPublicBooking(input.reference.trim().toUpperCase(), input.ticketToken);
+          authorized = Boolean(match && match.salon.publicCode.toUpperCase() === normalizedSalon);
+        }
+        if (!authorized) {
+          throw new TRPCError2({ code: "FORBIDDEN", message: "Autorisation requise pour programmer ce rappel." });
+        }
+        const { ticketToken: _unused, ...safeInput } = input;
+        return await scheduleBookingReminder(safeInput);
+      } catch (error) {
+        throw toSafeInternalError("notifications.scheduleReminder", error, "Impossible de programmer le rappel pour le moment.");
+      }
     }),
     cancelReminder: publicProcedure.input(z2.object({
-      reference: z2.string().trim().min(4).max(32)
+      reference: z2.string().trim().min(4).max(32),
+      ticketToken: z2.string().min(20).max(128).optional()
     })).mutation(async ({ input, ctx }) => {
       const rate = checkRateLimit(`reminder-cancel:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1e3);
       if (!rate.allowed) {
         throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de requ\xEAtes. Patientez quelques minutes." });
       }
-      await cancelBookingReminder(input.reference);
-      return { ok: true };
+      try {
+        const cleanRef = input.reference.trim().toUpperCase();
+        const isAdmin = Boolean(ctx.user?.role === "admin" && ctx.isAdminMfa);
+        let authorized = isAdmin;
+        if (!authorized && ctx.user?.accountType === "salon") {
+          const ownedCodes = await getOwnedSalonCodesForUser(Number(ctx.user.id));
+          const allReminders = await listScheduledReminders();
+          const target = allReminders.find((r) => r.reference.toUpperCase() === cleanRef);
+          authorized = Boolean(target && ownedCodes.includes(target.salonCode.toUpperCase()));
+        }
+        if (!authorized && input.ticketToken) {
+          const match = await getPublicBooking(cleanRef, input.ticketToken);
+          authorized = Boolean(match);
+        }
+        if (!authorized) {
+          throw new TRPCError2({ code: "FORBIDDEN", message: "Autorisation requise pour annuler ce rappel." });
+        }
+        await cancelBookingReminder(cleanRef);
+        return { ok: true };
+      } catch (error) {
+        throw toSafeInternalError("notifications.cancelReminder", error, "Impossible d\u2019annuler le rappel pour le moment.");
+      }
     }),
     updatePolicy: adminProcedure.input(z2.object({
       autoEnabled: z2.boolean().optional(),
@@ -3373,35 +3483,39 @@ var appRouter = router({
   }),
   salonDashboard: router({
     summary: protectedProcedure.query(async ({ ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
-      const ownerRows = await db.select().from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(1);
-      const salon = ownerRows[0];
-      if (!salon) throw new TRPCError2({ code: "NOT_FOUND", message: "Aucun salon associ\xE9 \xE0 ce compte." });
-      const serviceRows = await db.select().from(services).where(eq6(services.salonId, salon.id));
-      const bookingRows = await db.select({ booking: bookings, client: clients, service: services }).from(bookings).innerJoin(clients, eq6(bookings.clientId, clients.id)).innerJoin(services, eq6(bookings.serviceId, services.id)).where(eq6(bookings.salonId, salon.id));
-      const memberRows = await db.select({ member: salonMembers, user: users }).from(salonMembers).innerJoin(users, eq6(salonMembers.userId, users.id)).where(and4(eq6(salonMembers.salonId, salon.id), eq6(salonMembers.active, true)));
-      return {
-        salon: {
-          id: String(salon.id),
-          name: salon.name,
-          code: salon.publicCode,
-          city: salon.city,
-          address: salon.address ?? "",
-          phone: salon.phone ?? "",
-          status: salon.status,
-          submittedAt: salon.createdAt.toISOString().slice(0, 10),
-          description: salon.description ?? "",
-          plan: salon.status === "approved" ? salon.plan : "free",
-          requestedPlan: salon.plan,
-          portfolioCategories: [],
-          portfolioPhotos: [],
-          services: serviceRows.map((service) => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category }))
-        },
-        services: serviceRows,
-        bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "\xC9quipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
-        managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] }))
-      };
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const ownerRows = await db.select().from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(1);
+        const salon = ownerRows[0];
+        if (!salon) throw new TRPCError2({ code: "NOT_FOUND", message: "Aucun salon associ\xE9 \xE0 ce compte." });
+        const serviceRows = await db.select().from(services).where(eq6(services.salonId, salon.id));
+        const bookingRows = await db.select({ booking: bookings, client: clients, service: services }).from(bookings).innerJoin(clients, eq6(bookings.clientId, clients.id)).innerJoin(services, eq6(bookings.serviceId, services.id)).where(eq6(bookings.salonId, salon.id));
+        const memberRows = await db.select({ member: salonMembers, user: users }).from(salonMembers).innerJoin(users, eq6(salonMembers.userId, users.id)).where(and4(eq6(salonMembers.salonId, salon.id), eq6(salonMembers.active, true)));
+        return {
+          salon: {
+            id: String(salon.id),
+            name: salon.name,
+            code: salon.publicCode,
+            city: salon.city,
+            address: salon.address ?? "",
+            phone: salon.phone ?? "",
+            status: salon.status,
+            submittedAt: salon.createdAt.toISOString().slice(0, 10),
+            description: salon.description ?? "",
+            plan: salon.status === "approved" ? salon.plan : "free",
+            requestedPlan: salon.plan,
+            portfolioCategories: [],
+            portfolioPhotos: [],
+            services: serviceRows.map((service) => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category }))
+          },
+          services: serviceRows,
+          bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "\xC9quipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
+          managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] }))
+        };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.summary", error, "Impossible de charger votre tableau de bord pour le moment.");
+      }
     }),
     createService: protectedProcedure.input(z2.object({
       salonId: z2.number().int().positive(),
@@ -3411,53 +3525,65 @@ var appRouter = router({
       priceXof: z2.number().int().nonnegative(),
       durationMinutes: z2.number().int().min(5).max(720)
     })).mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
-      const owned = await db.select({ id: salons.id }).from(salons).where(and4(eq6(salons.id, input.salonId), eq6(salons.ownerUserId, Number(ctx.user.id)))).limit(1);
-      if (!owned[0]) {
-        throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier ce salon." });
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const owned = await db.select({ id: salons.id }).from(salons).where(and4(eq6(salons.id, input.salonId), eq6(salons.ownerUserId, Number(ctx.user.id)))).limit(1);
+        if (!owned[0]) {
+          throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier ce salon." });
+        }
+        const inserted = await db.insert(services).values({
+          salonId: input.salonId,
+          name: input.name,
+          description: input.description || "Prestation r\xE9alis\xE9e sur rendez-vous.",
+          category: input.category,
+          durationMinutes: input.durationMinutes,
+          priceXof: input.priceXof,
+          active: true
+        }).returning();
+        const created = inserted[0];
+        return {
+          id: created.id,
+          name: created.name,
+          description: created.description ?? "",
+          category: created.category,
+          duration: created.durationMinutes,
+          price: created.priceXof,
+          active: created.active
+        };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.createService", error, "Impossible d\u2019ajouter cette prestation pour le moment.");
       }
-      const inserted = await db.insert(services).values({
-        salonId: input.salonId,
-        name: input.name,
-        description: input.description || "Prestation r\xE9alis\xE9e sur rendez-vous.",
-        category: input.category,
-        durationMinutes: input.durationMinutes,
-        priceXof: input.priceXof,
-        active: true
-      }).returning();
-      const created = inserted[0];
-      return {
-        id: created.id,
-        name: created.name,
-        description: created.description ?? "",
-        category: created.category,
-        duration: created.durationMinutes,
-        price: created.priceXof,
-        active: created.active
-      };
     }),
     updateService: protectedProcedure.input(z2.object({ id: z2.number().int().positive(), name: z2.string().trim().min(2).max(160), description: z2.string().max(2e3), priceXof: z2.number().int().nonnegative(), durationMinutes: z2.number().int().min(5).max(720), active: z2.boolean() })).mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
-      const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(10);
-      const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq6(services.id, input.id)).limit(1);
-      if (!serviceRows[0] || !salonsOwned.some((item) => item.id === serviceRows[0].salonId)) throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
-      await db.update(services).set({ name: input.name, description: input.description, priceXof: input.priceXof, durationMinutes: input.durationMinutes, active: input.active, updatedAt: /* @__PURE__ */ new Date() }).where(eq6(services.id, input.id));
-      return { success: true };
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(10);
+        const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq6(services.id, input.id)).limit(1);
+        if (!serviceRows[0] || !salonsOwned.some((item) => item.id === serviceRows[0].salonId)) throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
+        await db.update(services).set({ name: input.name, description: input.description, priceXof: input.priceXof, durationMinutes: input.durationMinutes, active: input.active, updatedAt: /* @__PURE__ */ new Date() }).where(eq6(services.id, input.id));
+        return { success: true };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.updateService", error, "Impossible de modifier cette prestation pour le moment.");
+      }
     }),
     checkIn: protectedProcedure.input(z2.object({ reference: z2.string().trim().min(4).max(24), token: z2.string().min(20).max(128).optional() })).mutation(async ({ input, ctx }) => {
-      const db = await getDb();
-      if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "La base de donn\xE9es n\u2019est pas disponible." });
-      const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id)));
-      const ownedIds = new Set(ownedSalons.map((item) => item.id));
-      const rows = await db.select({ booking: bookings, client: clients }).from(bookings).innerJoin(clients, eq6(bookings.clientId, clients.id)).where(eq6(bookings.reference, input.reference.toUpperCase())).limit(1);
-      const row = rows[0];
-      if (!row || !ownedIds.has(row.booking.salonId)) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable pour ce salon." });
-      if (row.booking.status !== "confirmed") throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket a d\xE9j\xE0 \xE9t\xE9 point\xE9 ou annul\xE9." });
-      if (row.booking.startsAt.toISOString().slice(0, 10) !== (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket ne peut \xEAtre point\xE9 qu\u2019\xE0 la date du rendez-vous." });
-      await db.update(bookings).set({ status: "checked_in", checkedInAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq6(bookings.id, row.booking.id));
-      return { success: true };
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id)));
+        const ownedIds = new Set(ownedSalons.map((item) => item.id));
+        const rows = await db.select({ booking: bookings, client: clients }).from(bookings).innerJoin(clients, eq6(bookings.clientId, clients.id)).where(eq6(bookings.reference, input.reference.toUpperCase())).limit(1);
+        const row = rows[0];
+        if (!row || !ownedIds.has(row.booking.salonId)) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable pour ce salon." });
+        if (row.booking.status !== "confirmed") throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket a d\xE9j\xE0 \xE9t\xE9 point\xE9 ou annul\xE9." });
+        if (row.booking.startsAt.toISOString().slice(0, 10) !== (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket ne peut \xEAtre point\xE9 qu\u2019\xE0 la date du rendez-vous." });
+        await db.update(bookings).set({ status: "checked_in", checkedInAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq6(bookings.id, row.booking.id));
+        return { success: true };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.checkIn", error, "Impossible de pointer ce ticket pour le moment.");
+      }
     })
   }),
   adminAuth: router({
@@ -3475,7 +3601,7 @@ var appRouter = router({
       } catch (error) {
         const msg = error instanceof Error ? error.message : "UNKNOWN";
         const messages = {
-          ADMIN_LOCKED_BY_ENV: "Le mot de passe admin est verrouill\xE9 par la variable serveur ADMIN_PASSWORD.",
+          ADMIN_LOCKED_BY_ENV: "La configuration administrateur est d\xE9j\xE0 verrouill\xE9e c\xF4t\xE9 serveur.",
           ADMIN_ALREADY_CONFIGURED: "Le mot de passe administrateur est d\xE9j\xE0 configur\xE9.",
           INVALID_EMAIL: "Adresse e-mail invalide.",
           INVALID_CREDENTIALS: "Cette adresse n\u2019est pas autoris\xE9e.",
@@ -3504,7 +3630,7 @@ var appRouter = router({
           throw new TRPCError2({ code: "PRECONDITION_FAILED", message: "Configurez d\u2019abord le mot de passe administrateur." });
         }
         if (msg === "EMAIL_DELIVERY_FAILED") {
-          throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "\xC9chec de l\u2019envoi du code OTP par e-mail. V\xE9rifiez RESEND_API_KEY et EMAIL_FROM." });
+          throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019envoyer le code de v\xE9rification par e-mail pour le moment." });
         }
         if (msg.startsWith("RATE_LIMITED:")) {
           throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
@@ -3621,7 +3747,13 @@ var appRouter = router({
         throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour ce salon." });
       }
     }),
-    listAccounts: adminProcedure.query(async () => listAccountsForAdmin()),
+    listAccounts: adminProcedure.query(async () => {
+      try {
+        return await listAccountsForAdmin();
+      } catch (error) {
+        throw toSafeInternalError("admin.listAccounts", error, "Impossible de charger les comptes pour le moment.");
+      }
+    }),
     createAccount: adminProcedure.input(z2.object({
       phone: z2.string().trim().min(8).max(24),
       pin: z2.string().regex(/^\d{6}$/, "Le code PIN doit contenir exactement 6 chiffres."),
@@ -3805,7 +3937,7 @@ function createApiApp() {
               appHost = "";
             }
           }
-          const isSamePreviewProxy = (reqHost.startsWith("127.0.0.1:") || reqHost.startsWith("localhost:")) && (originHost === reqHost || originHost.endsWith(".run.app"));
+          const isSamePreviewProxy = !ENV.isProduction && (reqHost.startsWith("127.0.0.1:") || reqHost.startsWith("localhost:")) && (originHost === reqHost || originHost.endsWith(".run.app"));
           const allowed = fwdHost && originHost === fwdHost || reqHost && originHost === reqHost || appHost && originHost === appHost || isSamePreviewProxy;
           if (!allowed) {
             return sendTrpcForbidden("Requ\xEAte cross-origin refus\xE9e.");
@@ -3823,7 +3955,7 @@ function createApiApp() {
     (req, res) => {
       const secret = process.env.SASPAY_WEBHOOK_SECRET?.trim();
       if (!secret) {
-        return res.status(503).json({ error: "Webhook non configur\xE9." });
+        return res.status(503).json({ error: "Service de notification indisponible." });
       }
       const sigHeader = typeof req.headers["x-saspay-signature"] === "string" && req.headers["x-saspay-signature"] || typeof req.headers["x-webhook-signature"] === "string" && req.headers["x-webhook-signature"] || "";
       const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -3832,6 +3964,9 @@ function createApiApp() {
       }
       const expectedHex = crypto6.createHmac("sha256", secret).update(rawBody).digest("hex");
       const providedHex = sigHeader.replace(/^sha256=/i, "").trim().toLowerCase();
+      if (!/^[0-9a-f]+$/.test(providedHex)) {
+        return res.status(401).json({ error: "Signature invalide." });
+      }
       const bufA = Buffer.from(expectedHex, "hex");
       const bufB = Buffer.from(providedHex, "hex");
       if (bufA.length !== bufB.length || !crypto6.timingSafeEqual(bufA, bufB)) {
@@ -3839,7 +3974,7 @@ function createApiApp() {
       }
       try {
         const event = JSON.parse(rawBody.toString("utf8"));
-        console.info("[SasPay webhook]", event.event || "unknown", event.status || "n/a");
+        console.info("[SasPay webhook]", typeof event.event === "string" ? event.event.slice(0, 40) : "unknown", typeof event.status === "string" ? event.status.slice(0, 24) : "n/a");
         return res.status(200).json({ received: true });
       } catch {
         return res.status(400).json({ error: "Charge utile invalide." });
@@ -3852,7 +3987,7 @@ function createApiApp() {
   app2.get("/api/cron/reminders", async (req, res) => {
     const cronSecret = process.env.CRON_SECRET?.trim();
     if (!cronSecret) {
-      return res.status(503).json({ error: "CRON_SECRET non configur\xE9." });
+      return res.status(503).json({ error: "Service de planification indisponible." });
     }
     const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
     const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -3865,11 +4000,40 @@ function createApiApp() {
       const processed = await runDueRemindersTick();
       return res.status(200).json({ ok: true, processed });
     } catch (error) {
-      console.error("[Cron reminders]", error instanceof Error ? error.message : "UNKNOWN");
+      console.error(`[Cron reminders] (${safeDbErrorCode(error)})`);
       return res.status(500).json({ error: "Erreur lors du traitement des rappels." });
     }
   });
-  app2.get("/api/notifications/stream", (req, res) => {
+  app2.get("/api/notifications/stream", async (req, res) => {
+    let viewer = null;
+    try {
+      const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : void 0;
+      if (authHeader) {
+        const adminUser = await verifyAdminMfaToken(authHeader);
+        if (adminUser) {
+          viewer = { role: "admin", accountType: "user" };
+        } else {
+          const regularUser = await verifyBearerToken(authHeader);
+          if (regularUser) {
+            const ownedSalonCodes = [];
+            if (regularUser.accountType === "salon") {
+              const db = await getDb();
+              if (db) {
+                const rows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq7(salons.ownerUserId, Number(regularUser.id)));
+                for (const r of rows) ownedSalonCodes.push(r.publicCode.toUpperCase());
+              }
+            }
+            viewer = {
+              role: "user",
+              accountType: regularUser.accountType,
+              ownedSalonCodes
+            };
+          }
+        }
+      }
+    } catch {
+      viewer = null;
+    }
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -3878,8 +4042,10 @@ function createApiApp() {
     res.write("retry: 3000\n: connected\n\n");
     const onNotification = (item) => {
       try {
+        const allowed = filterNotificationsForViewer([item], viewer);
+        if (allowed.length === 0) return;
         res.write(`event: notification
-data: ${JSON.stringify(item)}
+data: ${JSON.stringify(allowed[0])}
 
 `);
       } catch {
@@ -3915,16 +4081,18 @@ data: ${JSON.stringify(item)}
     })
   );
   app2.use("/api", (err, req, res, _next) => {
-    const status = typeof err?.status === "number" ? err.status : 500;
-    const message = err instanceof Error ? err.message : "Erreur serveur interne.";
+    const rawStatus = typeof err?.status === "number" ? err.status : 500;
+    const status = rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+    console.error(`[API] Unhandled error status=${status} code=${safeDbErrorCode(err)}`);
+    const message = status === 413 ? "Charge utile trop volumineuse." : status >= 400 && status < 500 ? "Requ\xEAte invalide." : "Erreur serveur interne.";
     if (req.originalUrl.includes("/api/trpc")) {
       const isBatch = req.originalUrl.includes("batch=1");
       const payload = {
         error: {
           json: {
             message,
-            code: -32603,
-            data: { code: "INTERNAL_SERVER_ERROR", httpStatus: status }
+            code: status >= 500 ? -32603 : -32600,
+            data: { code: status >= 500 ? "INTERNAL_SERVER_ERROR" : "BAD_REQUEST", httpStatus: status }
           }
         }
       };

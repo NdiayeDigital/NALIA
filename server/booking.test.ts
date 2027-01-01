@@ -334,5 +334,61 @@ describe("salons & bookings lifecycle + notification filtering", () => {
     const finalLogin = await loginWithPhonePin({ phone, pin: "908070", ip: "127.0.0.1" });
     expect(finalLogin.user.mustChangePin).toBe(false);
   });
+
+  it("ne fuit jamais les codes PostgreSQL, DATABASE_URL, Vercel ni les chemins SQL dans les messages d’erreur", async () => {
+    const { describeDbQueryError } = await import("./db");
+    const err28P01 = Object.assign(new Error("password authentication failed for user postgres"), { code: "28P01" });
+    const msg1 = describeDbQueryError(err28P01, "les réservations");
+    expect(msg1).not.toMatch(/28P01|DATABASE_URL|Vercel|postgres|password|supabase/i);
+
+    const err42P01 = Object.assign(new Error('relation "bookings" does not exist'), { code: "42P01" });
+    const msg2 = describeDbQueryError(err42P01, "les paiements");
+    expect(msg2).not.toMatch(/42P01|migrations|\.sql|bookings|supabase/i);
+  });
+
+  it("isole strictement les rappels salon par ownedSalonCodes et bloque les alertes admin", () => {
+    const sample = [
+      { id: "a", title: "Annonce", body: "Publique", audience: "all" as const, kind: "announcement" as const, createdAt: "2026-12-31T10:00:00Z" },
+      { id: "b", title: "Admin", body: "Nouveau compte", audience: "salons" as const, kind: "system" as const, targetUrl: "/#admin", createdAt: "2026-12-31T10:01:00Z" },
+      { id: "c", title: "RDV Salon A", body: "Awa", audience: "salon" as const, salonCode: "NL-AAAA", kind: "booking_reminder" as const, targetUrl: "/gestion", createdAt: "2026-12-31T10:02:00Z" },
+      { id: "d", title: "RDV Salon B", body: "Fatou", audience: "salon" as const, salonCode: "NL-BBBB", kind: "booking_reminder" as const, targetUrl: "/gestion", createdAt: "2026-12-31T10:03:00Z" },
+    ];
+    expect(filterNotificationsForViewer(sample, null).map(n => n.id)).toEqual(["a"]);
+    expect(
+      filterNotificationsForViewer(sample, { role: "user", accountType: "salon", ownedSalonCodes: ["NL-AAAA"] }).map(n => n.id),
+    ).toEqual(["a", "c"]);
+    expect(
+      filterNotificationsForViewer(sample, { role: "admin", accountType: "user" }).map(n => n.id),
+    ).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("rejette la réutilisation d’un setupToken OTP déjà consommé (protection rejeu)", async () => {
+    const { completePhonePinSetup, requestPhonePinOtp, verifyPhonePinOtp } = await import("./otpAuth");
+    const prevEnv = process.env.NODE_ENV;
+    delete process.env.SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.SUPABASE_ANON_KEY;
+    delete process.env.VITE_SUPABASE_ANON_KEY;
+    process.env.NODE_ENV = "test";
+    try {
+      const phone = "+221775551234";
+      const otpRes = await requestPhonePinOtp({ phone, purpose: "signup", ip: "127.0.0.1" });
+      expect(otpRes.previewCode).toBeTruthy();
+      const verified = await verifyPhonePinOtp({
+        phone,
+        code: otpRes.previewCode!,
+        purpose: "signup",
+        ip: "127.0.0.1",
+      });
+      await completePhonePinSetup({ setupToken: verified.setupToken, pin: "246810", name: "Test Replay", ip: "127.0.0.1" });
+      await expect(
+        completePhonePinSetup({ setupToken: verified.setupToken, pin: "135790", name: "Replay Attack", ip: "127.0.0.1" }),
+      ).rejects.toThrow("INVALID_SETUP_TOKEN");
+    } finally {
+      if (prevEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevEnv;
+    }
+  });
 });
+
 

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { eq, lt } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
 import { adminAuthChallenges } from "../drizzle/schema";
-import { getDb } from "./db";
+import { getDb, safeDbErrorCode } from "./db";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
 import { normalizeEmail, type OtpSessionUser } from "./otpAuth";
@@ -110,13 +110,12 @@ async function sendAdminOtpEmail(toEmail: string, code: string): Promise<boolean
       signal: AbortSignal.timeout(8000),
     });
     if (!response.ok) {
-      const errText = await response.text().catch(() => "");
-      console.warn(`[NALIA Admin OTP] Envoi Resend échoué (${response.status}):`, errText.slice(0, 180));
+      console.warn(`[NALIA Admin OTP] Envoi Resend échoué (HTTP ${response.status})`);
       return false;
     }
     return true;
   } catch (error) {
-    console.warn("[NALIA Admin OTP] Erreur réseau Resend:", error instanceof Error ? error.message : "UNKNOWN");
+    console.warn(`[NALIA Admin OTP] Erreur réseau Resend (${safeDbErrorCode(error)})`);
     return false;
   }
 }
@@ -138,10 +137,7 @@ async function saveChallenge(entry: AdminChallenge) {
       createdAt: now,
     });
   } catch (error) {
-    console.warn(
-      "[NALIA Admin OTP] Persistance challenge ignorée (exécutez migration 0004):",
-      error instanceof Error ? error.message : "UNKNOWN",
-    );
+    console.warn(`[NALIA Admin OTP] Persistance challenge ignorée (${safeDbErrorCode(error)})`);
   }
 }
 

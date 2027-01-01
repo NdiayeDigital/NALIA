@@ -27,7 +27,7 @@ export async function getDb() {
     try {
       _db = createDb(process.env.DATABASE_URL);
     } catch (error) {
-      console.warn("[Database] Failed to connect:", error);
+      console.warn(`[Database] Failed to connect (${safeDbErrorCode(error)})`);
       _db = null;
     }
   }
@@ -65,19 +65,8 @@ export function safeDbErrorCode(error: unknown): string {
 
 export function describeDbQueryError(error: unknown, contextLabel: string): string {
   const code = safeDbErrorCode(error);
-  if (code === "42P01" || code === "42703" || code === "42704" || code === "42883") {
-    return `Schéma Supabase incomplet ou obsolète (${code}) pour ${contextLabel}. Exécutez supabase/migrations/0005_verify_and_repair_schema.sql dans Supabase SQL Editor.`;
-  }
-  if (code === "42501") {
-    return `Droits PostgreSQL insuffisants (${code}) pour ${contextLabel}. Vérifiez que DATABASE_URL utilise le rôle propriétaire/service de Supabase.`;
-  }
-  if (code === "28P01" || code === "28000") {
-    return `Authentification PostgreSQL refusée (${code}). Vérifiez le mot de passe dans DATABASE_URL sur Vercel.`;
-  }
-  if (code === "ENOTFOUND" || code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "CONNECT_TIMEOUT") {
-    return `Connexion à Supabase impossible (${code}). Vérifiez DATABASE_URL (utilisez le Connection Pooler avec SSL sur Vercel).`;
-  }
-  return `Impossible de charger ${contextLabel} depuis la base de données (${code}).`;
+  console.error(`[Database] Query error for ${contextLabel} (code=${code})`);
+  return `Impossible de charger ${contextLabel} pour le moment. Réessayez dans quelques instants.`;
 }
 
 function isDuplicateEntryError(error: unknown): boolean {
@@ -132,13 +121,8 @@ function buildUserWrite(user: InsertUser): {
   if (user.role !== undefined) {
     values.role = user.role;
     updateSet.role = user.role;
-  } else if (
-    ENV.ownerEmail &&
-    user.email &&
-    user.email.toLowerCase() === ENV.ownerEmail.toLowerCase()
-  ) {
-    values.role = "admin";
-    updateSet.role = "admin";
+  } else {
+    values.role = "user";
   }
 
   if (!values.lastSignedIn) {

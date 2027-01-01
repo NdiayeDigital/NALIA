@@ -8,7 +8,7 @@ import {
   type AppNotificationRow,
   type BookingReminderRow,
 } from "../drizzle/schema";
-import { getDb } from "./db";
+import { getDb, safeDbErrorCode } from "./db";
 import { ENV } from "./_core/env";
 
 export type NotificationChannel = "push" | "whatsapp" | "both";
@@ -89,12 +89,8 @@ let dbWarningLogged = false;
 function warnDbFallback(context: string, error: unknown) {
   if (dbWarningLogged) return;
   dbWarningLogged = true;
-  const code =
-    error && typeof error === "object" && "code" in error && typeof error.code === "string"
-      ? error.code
-      : "UNKNOWN";
   console.warn(
-    `[NALIA Notifications] Bascule mémoire temporaire (${context}, code=${code}). Vérifiez que supabase/migrations/0003_notifications_and_reminders.sql est exécuté.`,
+    `[NALIA Notifications] Bascule mémoire temporaire (${context}, code=${safeDbErrorCode(error)}).`,
   );
 }
 
@@ -418,14 +414,13 @@ export async function sendWhatsAppCloudMessage(input: {
     });
 
     if (!response.ok) {
-      const errBody = await response.text().catch(() => "");
-      console.warn(`[NALIA WhatsApp] Envoi échoué (${response.status}):`, errBody.slice(0, 200));
+      console.warn(`[NALIA WhatsApp] Envoi échoué (HTTP ${response.status})`);
       return { status: "failed", configured: true, error: `HTTP_${response.status}` };
     }
 
     return { status: "sent_whatsapp", configured: true };
   } catch (error) {
-    console.warn("[NALIA WhatsApp] Erreur réseau:", error instanceof Error ? error.message : "UNKNOWN");
+    console.warn(`[NALIA WhatsApp] Erreur réseau (${safeDbErrorCode(error)})`);
     return { status: "failed", configured: true, error: "NETWORK_ERROR" };
   }
 }
@@ -785,7 +780,7 @@ export function startReminderScheduler() {
   if (schedulerTimer) return;
   schedulerTimer = setInterval(() => {
     void runDueRemindersTick().catch(err => {
-      console.warn("[NALIA Reminders] Tick error:", err instanceof Error ? err.message : "UNKNOWN");
+      console.warn(`[NALIA Reminders] Tick error (${safeDbErrorCode(err)})`);
     });
   }, 60_000);
   if (typeof schedulerTimer.unref === "function") {
