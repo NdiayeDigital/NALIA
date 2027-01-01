@@ -313,7 +313,8 @@ function DashboardInner() {
                 serviceName: b.serviceName,
                 duration: b.duration,
                 price: b.price,
-                stylist: localBooking?.stylist ?? b.stylist,
+                staffId: b.staffId,
+                stylist: b.stylist || localBooking?.stylist || "Équipe principale",
                 date: b.date,
                 time: b.time,
                 clientName: b.clientName,
@@ -688,9 +689,18 @@ function DashboardInner() {
           })
         : chosenStylist;
 
+    const assignedManagerObj =
+      chosenStylist === "any"
+        ? salonManagers.find(m => m.name === assignedStylist)
+        : salonManagers.find(m => m.id === chosenStylist || m.name === chosenStylist);
+    const assignedStaffId = assignedManagerObj?.id ?? "any";
+
     const defaultMinutesBefore = data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
     let reference = `NL-${makeId()}`;
     let ticketToken = `${makeId()}-${makeId()}`.toLowerCase();
+    let finalStylistName = assignedManagerObj?.name ?? assignedStylist;
+    let finalStaffId = assignedManagerObj?.id;
+    let finalDuration = service.duration;
     let persistedOnServer = false;
 
     if (salon.dbId && salon.status === "approved" && /^\d+$/.test(service.id)) {
@@ -702,19 +712,21 @@ function DashboardInner() {
           time: manualTime,
           clientName: manualClientName.trim(),
           clientPhone: manualClientPhone.trim(),
-          stylist: assignedStylist,
-          durationMinutes: service.duration,
+          staffId: chosenStylist === "any" ? "any" : assignedStaffId,
           whatsappOptIn: true,
           reminderMinutesBefore: defaultMinutesBefore,
         });
         reference = created.reference;
         ticketToken = created.ticketToken;
+        finalStylistName = created.stylist;
+        finalStaffId = created.staffId;
+        finalDuration = created.durationMinutes;
         persistedOnServer = true;
       } catch (err) {
         const trpcCode = (err as { data?: { code?: string } })?.data?.code;
-        if (trpcCode === "CONFLICT" || trpcCode === "BAD_REQUEST") {
+        if (trpcCode === "CONFLICT" || trpcCode === "BAD_REQUEST" || trpcCode === "NOT_FOUND") {
           setManualBookingError(
-            err instanceof Error ? err.message : "Ce créneau ne peut pas être réservé.",
+            err instanceof Error ? err.message : "Ce créneau vient d’être pris.",
           );
           return;
         }
@@ -729,9 +741,10 @@ function DashboardInner() {
       salonName: salon.name,
       serviceId: service.id,
       serviceName: service.name,
-      duration: service.duration,
+      duration: finalDuration,
       price: service.price,
-      stylist: assignedStylist,
+      staffId: finalStaffId,
+      stylist: finalStylistName,
       date: planningDate,
       time: manualTime,
       clientName: manualClientName.trim(),

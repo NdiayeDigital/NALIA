@@ -16,26 +16,26 @@ async function buildPosterCanvas(salon: Salon, url: string): Promise<HTMLCanvasE
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas indisponible");
 
-  // Warm paper background
-  ctx.fillStyle = "#f8f7f3";
+  // Warm cream background
+  ctx.fillStyle = "#FBF6F3";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Decorative plum top header band
-  ctx.fillStyle = "#3b2438";
+  // Espresso top header band
+  ctx.fillStyle = "#2B2220";
   ctx.fillRect(0, 0, canvas.width, 210);
 
-  ctx.fillStyle = "#f9eee5";
-  ctx.font = "bold 54px Georgia, serif";
+  ctx.fillStyle = "#FBF6F3";
+  ctx.font = "bold 54px 'Playfair Display', Georgia, serif";
   ctx.textAlign = "center";
   ctx.fillText("NALIA", 540, 108);
 
-  ctx.fillStyle = "#d98968";
-  ctx.font = "600 22px sans-serif";
+  ctx.fillStyle = "#F3DCD3";
+  ctx.font = "600 22px Inter, sans-serif";
   ctx.fillText("RÉSERVATION & BEAUTÉ", 540, 152);
 
   // White card container
-  ctx.fillStyle = "#ffffff";
-  ctx.strokeStyle = "#e6dfd8";
+  ctx.fillStyle = "#FFFFFF";
+  ctx.strokeStyle = "#EADDD6";
   ctx.lineWidth = 4;
   roundRect(ctx, 110, 260, 860, 930, 36);
   ctx.fill();
@@ -69,24 +69,24 @@ async function buildPosterCanvas(salon: Salon, url: string): Promise<HTMLCanvasE
   }
 
   // Salon name & location
-  ctx.fillStyle = "#352d33";
-  ctx.font = "bold 54px Georgia, serif";
+  ctx.fillStyle = "#2B2220";
+  ctx.font = "bold 54px 'Playfair Display', Georgia, serif";
   ctx.fillText(salon.name.slice(0, 26), 540, titleOffsetY);
 
-  ctx.fillStyle = "#7a7074";
-  ctx.font = "28px sans-serif";
+  ctx.fillStyle = "#6F5A52";
+  ctx.font = "28px Inter, sans-serif";
   const loc = [salon.address, salon.city].filter(Boolean).join(" · ").slice(0, 48);
   ctx.fillText(loc || "Rendez-vous sur NALIA", 540, titleOffsetY + 46);
 
-  // QR code centered
+  // QR code centered — strictly black on white for reliable scanning
   const qrCanvas = document.createElement("canvas");
   await QRCode.toCanvas(qrCanvas, url, {
     width: 480,
     margin: 2,
-    color: { dark: "#3b2438", light: "#ffffff" },
+    color: { dark: "#000000", light: "#FFFFFF" },
   });
-  ctx.fillStyle = "#ffffff";
-  ctx.strokeStyle = "#eee8e2";
+  ctx.fillStyle = "#FFFFFF";
+  ctx.strokeStyle = "#EADDD6";
   ctx.lineWidth = 3;
   roundRect(ctx, 276, 468, 528, 528, 28);
   ctx.fill();
@@ -94,21 +94,21 @@ async function buildPosterCanvas(salon: Salon, url: string): Promise<HTMLCanvasE
   ctx.drawImage(qrCanvas, 300, 492, 480, 480);
 
   // Code badge
-  ctx.fillStyle = "#9a6b60";
-  ctx.font = "bold 24px sans-serif";
+  ctx.fillStyle = "#6F5A52";
+  ctx.font = "bold 24px Inter, sans-serif";
   ctx.fillText("CODE DU SALON", 540, 1052);
 
-  ctx.fillStyle = "#3b2438";
+  ctx.fillStyle = "#2B2220";
   ctx.font = "bold 62px monospace";
   ctx.fillText(salon.code, 540, 1122);
 
   // Footer CTA
-  ctx.fillStyle = "#5c5157";
-  ctx.font = "30px sans-serif";
+  ctx.fillStyle = "#2B2220";
+  ctx.font = "30px Inter, sans-serif";
   ctx.fillText("Scannez pour voir nos coiffures & réserver", 540, 1265);
 
-  ctx.fillStyle = "#998f92";
-  ctx.font = "22px sans-serif";
+  ctx.fillStyle = "#6F5A52";
+  ctx.font = "22px Inter, sans-serif";
   ctx.fillText(url.replace(/^https?:\/\//, ""), 540, 1308);
 
   return canvas;
@@ -137,8 +137,8 @@ export default function SalonQrShareModal({ salon, onClose }: Props) {
   useEffect(() => {
     QRCode.toDataURL(publicUrl, {
       width: 320,
-      margin: 1,
-      color: { dark: "#3b2438", light: "#ffffff" },
+      margin: 2,
+      color: { dark: "#000000", light: "#FFFFFF" },
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(""));

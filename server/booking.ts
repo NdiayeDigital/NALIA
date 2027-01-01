@@ -1,7 +1,16 @@
 import crypto from "node:crypto";
-import { and, desc, eq, gt, lt } from "drizzle-orm";
-import { bookings, clients, salonMembers, salons, services, users } from "../drizzle/schema";
-import { getDb } from "./db";
+import { and, asc, desc, eq, gt, lt, ne } from "drizzle-orm";
+import {
+  bookings,
+  clients,
+  salonMembers,
+  salonPortfolioPhotos,
+  salons,
+  salonStaff,
+  services,
+  users,
+} from "../drizzle/schema";
+import { getDb, safeDbErrorCode } from "./db";
 import {
   createBroadcastNotification,
   listBroadcastNotifications,
@@ -9,10 +18,35 @@ import {
   type BroadcastNotification,
 } from "./notificationsHub";
 import {
+  ensureInMemoryDefaultStaff,
+  getInMemorySalonStaff,
+  getSalonPortfolioPhotoForBooking,
   loadWorkspaceMapForSalons,
+  parseJsonDays,
   toPublicStaff,
   loadServicePhotosMap,
 } from "./salonWorkspace";
+
+export function isOverlapExclusionError(error: unknown): boolean {
+  return safeDbErrorCode(error) === "23P01";
+}
+
+function getDakarWeekday(date: Date): number {
+  const formatted = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Dakar",
+    weekday: "short",
+  }).format(date);
+  const map: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  return map[formatted] ?? date.getUTCDay();
+}
 
 export function normalizePhone(value: string) {
   return value.replace(/[^\d+]/g, "").replace(/^00/, "+");
@@ -95,8 +129,10 @@ type MockBooking = {
   reference: string;
   ticketTokenHash: string;
   salonId: number;
+  staffId: string;
   clientId: number;
   serviceId: number;
+  serviceLabel?: string;
   stylist: string;
   startsAt: Date;
   endsAt: Date;
@@ -299,6 +335,7 @@ export type AdminBookingRow = {
   serviceName: string;
   durationMinutes: number;
   priceXof: number;
+  staffId: string;
   stylist: string;
   startsAt: string;
   endsAt: string;
@@ -349,7 +386,8 @@ export async function listAllBookingsForAdmin(): Promise<AdminBookingRow[]> {
             Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 60_000),
           ),
           priceXof: booking.priceXof,
-          stylist: booking.stylist || "Équipe du salon",
+          staffId: booking.staffId,
+          stylist: booking.stylist || "Équipe principale",
           startsAt: isoStart,
           endsAt: booking.endsAt.toISOString(),
           date: isoStart.slice(0, 10),
@@ -374,16 +412,21 @@ export async function listAllBookingsForAdmin(): Promise<AdminBookingRow[]> {
       service: {
         name: services.name,
       },
+      staff: {
+        id: salonStaff.id,
+        name: salonStaff.name,
+      },
       client: clients,
     })
     .from(bookings)
     .innerJoin(salons, eq(bookings.salonId, salons.id))
     .innerJoin(services, eq(bookings.serviceId, services.id))
     .innerJoin(clients, eq(bookings.clientId, clients.id))
+    .leftJoin(salonStaff, eq(bookings.staffId, salonStaff.id))
     .orderBy(desc(bookings.startsAt))
     .limit(500);
 
-  return rows.map(({ booking, salon, service, client }) => {
+  return rows.map(({ booking, salon, service, staff, client }) => {
     const isoStart = booking.startsAt.toISOString();
     return {
       id: booking.id,
@@ -397,7 +440,8 @@ export async function listAllBookingsForAdmin(): Promise<AdminBookingRow[]> {
         Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 60_000),
       ),
       priceXof: booking.priceXof,
-      stylist: "Équipe du salon",
+      staffId: booking.staffId,
+      stylist: staff?.name || "Équipe principale",
       startsAt: isoStart,
       endsAt: booking.endsAt.toISOString(),
       date: isoStart.slice(0, 10),
@@ -560,6 +604,7 @@ export async function registerSalonInDb(input: {
       createdAt,
     };
     mockSalons.push(salon);
+    await ensureInMemoryDefaultStaff(salon.id, input.ownerName?.trim() || "Équipe principale");
 
     const defaultService: MockService = {
       id: nextMockServiceId++,
@@ -728,6 +773,16 @@ export async function registerSalonInDb(input: {
         userId: resolvedOwnerId,
         role: "principal",
         active: true,
+      })
+      .onConflictDoNothing();
+
+    await tx
+      .insert(salonStaff)
+      .values({
+        id: `principal-${salon.id}`,
+        salonId: salon.id,
+        name: (input.ownerName?.trim() || "Équipe principale").slice(0, 120),
+        role: "Planning",
       })
       .onConflictDoNothing();
 
@@ -1166,49 +1221,71 @@ export async function getReservedStarts(salonId: number, from: Date, to: Date) {
   return rows.map(row => row.startsAt.toISOString());
 }
 
-export async function getReservedIntervals(salonId: number, from: Date, to: Date, stylist?: string) {
+export async function getReservedIntervals(
+  salonId: number,
+  from: Date,
+  to: Date,
+  staffId?: string,
+) {
+  const cleanStaffId = staffId?.trim();
+  const filterByStaff = Boolean(cleanStaffId && cleanStaffId !== "any");
+
   const db = await getDb();
   if (!db) {
     return mockBookings
       .filter(
         item =>
           item.salonId === salonId &&
-          item.status === "confirmed" &&
+          item.status !== "cancelled" &&
           item.startsAt.getTime() < to.getTime() &&
           item.endsAt.getTime() > from.getTime() &&
-          (!stylist || stylist === "any" || item.stylist === stylist),
+          (!filterByStaff || item.staffId === cleanStaffId),
       )
       .map(item => ({
         startsAt: item.startsAt.toISOString(),
         endsAt: item.endsAt.toISOString(),
+        staffId: item.staffId,
         stylist: item.stylist,
       }));
   }
+
+  const conditions = [
+    eq(bookings.salonId, salonId),
+    ne(bookings.status, "cancelled"),
+    lt(bookings.startsAt, to),
+    gt(bookings.endsAt, from),
+  ];
+  if (filterByStaff && cleanStaffId) {
+    conditions.push(eq(bookings.staffId, cleanStaffId));
+  }
+
   const rows = await db
-    .select({ startsAt: bookings.startsAt, endsAt: bookings.endsAt })
+    .select({
+      startsAt: bookings.startsAt,
+      endsAt: bookings.endsAt,
+      staffId: bookings.staffId,
+      stylist: salonStaff.name,
+    })
     .from(bookings)
-    .where(and(
-      eq(bookings.salonId, salonId),
-      eq(bookings.status, "confirmed"),
-      lt(bookings.startsAt, to),
-      gt(bookings.endsAt, from),
-    ));
+    .leftJoin(salonStaff, eq(bookings.staffId, salonStaff.id))
+    .where(and(...conditions));
   return rows.map(row => ({
     startsAt: row.startsAt.toISOString(),
     endsAt: row.endsAt.toISOString(),
-    stylist: undefined as string | undefined,
+    staffId: row.staffId,
+    stylist: row.stylist ?? undefined,
   }));
 }
 
 export async function createPublicBooking(input: {
   publicCode: string;
   serviceId: number;
+  photoId?: string;
   startsAt: Date;
   clientName: string;
   clientPhone: string;
   clientEmail?: string;
-  stylist?: string;
-  durationMinutes?: number;
+  staffId?: string;
   whatsappOptIn?: boolean;
   reminderMinutesBefore?: number;
 }) {
@@ -1217,29 +1294,78 @@ export async function createPublicBooking(input: {
   if (input.clientName.trim().length < 2) throw new Error("NAME_INVALID");
   if (input.startsAt.getTime() < Date.now() - 60_000) throw new Error("DATE_IN_PAST");
 
+  const requestedStaffId = input.staffId?.trim();
+  const wantsAnyStaff = !requestedStaffId || requestedStaffId === "any";
+  const requestedPhotoId = input.photoId?.trim() || undefined;
+  const bookingWeekday = getDakarWeekday(input.startsAt);
+
   const db = await getDb();
   if (!db) {
-    const salon = mockSalons.find(item => item.publicCode === input.publicCode.trim().toUpperCase() && item.status === "approved");
+    const salon = mockSalons.find(
+      item =>
+        item.publicCode === input.publicCode.trim().toUpperCase() &&
+        item.status === "approved",
+    );
     if (!salon) throw new Error("SALON_NOT_FOUND");
-    const service = mockServices.find(item => item.id === input.serviceId && item.salonId === salon.id && item.active);
+    const service = mockServices.find(
+      item => item.id === input.serviceId && item.salonId === salon.id && item.active,
+    );
     if (!service) throw new Error("SERVICE_NOT_FOUND");
 
-    const effectiveDuration = input.durationMinutes && input.durationMinutes >= 15 && input.durationMinutes <= 600
-      ? input.durationMinutes
-      : service.durationMinutes;
-    const assignedStylist = input.stylist && input.stylist !== "any" ? input.stylist : (salon.stylists[0] ?? "Équipe du salon");
+    let effectiveDuration = service.durationMinutes;
+    let displayServiceName = service.name;
+    if (requestedPhotoId) {
+      const photo = await getSalonPortfolioPhotoForBooking(salon.id, requestedPhotoId);
+      if (!photo) throw new Error("PHOTO_NOT_FOUND");
+      const linkedService = photo.linkedServiceId
+        ? mockServices.find(
+            item =>
+              item.id === photo.linkedServiceId &&
+              item.salonId === salon.id &&
+              item.active,
+          )
+        : undefined;
+      effectiveDuration = linkedService?.durationMinutes ?? photo.durationMinutes;
+      displayServiceName = `${service.name} · ${photo.title}`;
+    }
 
     const endsAt = new Date(input.startsAt.getTime() + effectiveDuration * 60_000);
-    const collision = mockBookings.some(
-      item =>
-        item.salonId === salon.id &&
-        item.status === "confirmed" &&
-        item.stylist === assignedStylist &&
-        isSlotOverlapping(input.startsAt, endsAt, item.startsAt, item.endsAt),
-    );
-    if (collision) throw new Error("SLOT_UNAVAILABLE");
 
-    let client = mockClients.find(item => item.salonId === salon.id && item.phoneNormalized === normalizedPhone);
+    let staffList = getInMemorySalonStaff(salon.id);
+    if (staffList.length === 0) {
+      const defaultStaff = await ensureInMemoryDefaultStaff(
+        salon.id,
+        salon.stylists[0] || "Équipe principale",
+      );
+      staffList = [defaultStaff];
+    }
+
+    const hasConflictForStaff = (candidateId: string) =>
+      mockBookings.some(
+        item =>
+          item.salonId === salon.id &&
+          item.status !== "cancelled" &&
+          item.staffId === candidateId &&
+          isSlotOverlapping(input.startsAt, endsAt, item.startsAt, item.endsAt),
+      );
+
+    let assignedStaff;
+    if (wantsAnyStaff) {
+      const dayMatching = staffList.filter(member =>
+        member.availableDays.includes(bookingWeekday),
+      );
+      const pool = dayMatching.length > 0 ? [...dayMatching, ...staffList.filter(m => !dayMatching.includes(m))] : staffList;
+      assignedStaff = pool.find(member => !hasConflictForStaff(member.id));
+      if (!assignedStaff) throw new Error("SLOT_UNAVAILABLE");
+    } else {
+      assignedStaff = staffList.find(member => member.id === requestedStaffId);
+      if (!assignedStaff) throw new Error("STAFF_NOT_FOUND");
+      if (hasConflictForStaff(assignedStaff.id)) throw new Error("SLOT_UNAVAILABLE");
+    }
+
+    let client = mockClients.find(
+      item => item.salonId === salon.id && item.phoneNormalized === normalizedPhone,
+    );
     if (client) {
       client.name = input.clientName.trim();
       client.phone = input.clientPhone.trim();
@@ -1264,9 +1390,11 @@ export async function createPublicBooking(input: {
       reference,
       ticketTokenHash: hashToken(rawToken),
       salonId: salon.id,
+      staffId: assignedStaff.id,
       clientId: client.id,
       serviceId: service.id,
-      stylist: assignedStylist,
+      serviceLabel: displayServiceName,
+      stylist: assignedStaff.name,
       startsAt: input.startsAt,
       endsAt,
       priceXof: service.priceXof,
@@ -1277,32 +1405,33 @@ export async function createPublicBooking(input: {
     const time = input.startsAt.toISOString().slice(11, 16);
     await pushInAppNotification({
       title: "Nouvelle réservation",
-      body: `${input.clientName.trim()} · ${service.name} (${assignedStylist}) le ${date} à ${time}`,
+      body: `${input.clientName.trim()} · ${displayServiceName} (${assignedStaff.name}) le ${date} à ${time}`,
       audience: "salon",
       salonCode: salon.publicCode,
       kind: "booking_reminder",
       targetUrl: "/gestion",
-    });
+    }).catch(() => undefined);
 
     await scheduleBookingReminder({
       reference,
       salonCode: salon.publicCode,
       salonName: salon.name,
-      serviceName: service.name,
+      serviceName: displayServiceName,
       clientName: input.clientName.trim(),
       clientPhone: input.clientPhone.trim(),
       startsAt: input.startsAt,
       minutesBefore: input.reminderMinutesBefore,
       whatsappOptIn: input.whatsappOptIn,
-    });
+    }).catch(() => undefined);
 
     return {
       bookingId,
       reference,
       rawToken,
       salon,
-      service: { ...service, durationMinutes: effectiveDuration },
-      stylist: assignedStylist,
+      service: { ...service, name: displayServiceName, durationMinutes: effectiveDuration },
+      staffId: assignedStaff.id,
+      stylist: assignedStaff.name,
       clientName: input.clientName.trim(),
       clientPhone: input.clientPhone.trim(),
       startsAt: input.startsAt,
@@ -1312,73 +1441,249 @@ export async function createPublicBooking(input: {
     };
   }
 
-  const result = await db.transaction(async tx => {
-    const salonRows = await tx
-      .select({
-        id: salons.id,
-        name: salons.name,
-        publicCode: salons.publicCode,
-        city: salons.city,
-        address: salons.address,
-        phone: salons.phone,
-        status: salons.status,
-      })
-      .from(salons)
-      .where(and(eq(salons.publicCode, input.publicCode.trim().toUpperCase()), eq(salons.status, "approved")))
-      .limit(1);
-    const salon = salonRows[0];
-    if (!salon) throw new Error("SALON_NOT_FOUND");
-    const serviceRows = await tx
-      .select({
-        id: services.id,
-        salonId: services.salonId,
-        name: services.name,
-        durationMinutes: services.durationMinutes,
-        priceXof: services.priceXof,
-        active: services.active,
-      })
-      .from(services)
-      .where(and(eq(services.id, input.serviceId), eq(services.salonId, salon.id), eq(services.active, true)))
-      .limit(1);
-    const service = serviceRows[0];
-    if (!service) throw new Error("SERVICE_NOT_FOUND");
+  let result;
+  try {
+    result = await db.transaction(async tx => {
+      const salonRows = await tx
+        .select({
+          id: salons.id,
+          name: salons.name,
+          publicCode: salons.publicCode,
+          city: salons.city,
+          address: salons.address,
+          phone: salons.phone,
+          status: salons.status,
+        })
+        .from(salons)
+        .where(
+          and(
+            eq(salons.publicCode, input.publicCode.trim().toUpperCase()),
+            eq(salons.status, "approved"),
+          ),
+        )
+        .limit(1);
+      const salon = salonRows[0];
+      if (!salon) throw new Error("SALON_NOT_FOUND");
 
-    const effectiveDuration = input.durationMinutes && input.durationMinutes >= 15 && input.durationMinutes <= 600
-      ? input.durationMinutes
-      : service.durationMinutes;
-    const endsAt = new Date(input.startsAt.getTime() + effectiveDuration * 60_000);
-    const collisions = await tx.select({ id: bookings.id }).from(bookings).where(and(
-      eq(bookings.salonId, salon.id),
-      eq(bookings.status, "confirmed"),
-      lt(bookings.startsAt, endsAt),
-      gt(bookings.endsAt, input.startsAt),
-    )).limit(1);
-    if (collisions.length) throw new Error("SLOT_UNAVAILABLE");
+      const serviceRows = await tx
+        .select({
+          id: services.id,
+          salonId: services.salonId,
+          name: services.name,
+          durationMinutes: services.durationMinutes,
+          priceXof: services.priceXof,
+          active: services.active,
+        })
+        .from(services)
+        .where(
+          and(
+            eq(services.id, input.serviceId),
+            eq(services.salonId, salon.id),
+            eq(services.active, true),
+          ),
+        )
+        .limit(1);
+      const service = serviceRows[0];
+      if (!service) throw new Error("SERVICE_NOT_FOUND");
 
-    const existingClient = await tx.select().from(clients).where(and(eq(clients.salonId, salon.id), eq(clients.phoneNormalized, normalizedPhone))).limit(1);
-    let clientId = existingClient[0]?.id;
-    if (clientId) {
-      await tx.update(clients).set({ name: input.clientName.trim(), email: input.clientEmail?.trim() || null, phone: input.clientPhone.trim(), updatedAt: new Date() }).where(eq(clients.id, clientId));
-    } else {
-      const inserted = await tx.insert(clients).values({ salonId: salon.id, name: input.clientName.trim(), phone: input.clientPhone.trim(), email: input.clientEmail?.trim() || null, phoneNormalized: normalizedPhone }).returning({ id: clients.id });
-      clientId = inserted[0]!.id;
+      // Authoritative duration always comes from the database (service or verified salon photo).
+      let effectiveDuration = service.durationMinutes;
+      let displayServiceName = service.name;
+      if (requestedPhotoId) {
+        const photoRows = await tx
+          .select({
+            id: salonPortfolioPhotos.id,
+            title: salonPortfolioPhotos.title,
+            durationMinutes: salonPortfolioPhotos.durationMinutes,
+            linkedServiceId: salonPortfolioPhotos.linkedServiceId,
+          })
+          .from(salonPortfolioPhotos)
+          .where(
+            and(
+              eq(salonPortfolioPhotos.id, requestedPhotoId),
+              eq(salonPortfolioPhotos.salonId, salon.id),
+            ),
+          )
+          .limit(1);
+        const photo = photoRows[0];
+        if (!photo) throw new Error("PHOTO_NOT_FOUND");
+        let linkedDuration: number | undefined;
+        if (photo.linkedServiceId) {
+          const linkedRows = await tx
+            .select({ durationMinutes: services.durationMinutes })
+            .from(services)
+            .where(
+              and(
+                eq(services.id, photo.linkedServiceId),
+                eq(services.salonId, salon.id),
+                eq(services.active, true),
+              ),
+            )
+            .limit(1);
+          linkedDuration = linkedRows[0]?.durationMinutes;
+        }
+        effectiveDuration = Math.max(
+          15,
+          Math.min(720, Math.round(linkedDuration ?? photo.durationMinutes)),
+        );
+        displayServiceName = `${service.name} · ${photo.title}`;
+      }
+
+      const endsAt = new Date(input.startsAt.getTime() + effectiveDuration * 60_000);
+
+      // Load staff members for this salon; ensure a default principal row exists for legacy salons.
+      let staffRows = await tx
+        .select({
+          id: salonStaff.id,
+          name: salonStaff.name,
+          availableDays: salonStaff.availableDays,
+        })
+        .from(salonStaff)
+        .where(eq(salonStaff.salonId, salon.id))
+        .orderBy(asc(salonStaff.createdAt), asc(salonStaff.id));
+
+      if (staffRows.length === 0) {
+        const defaultId = `principal-${salon.id}`;
+        await tx
+          .insert(salonStaff)
+          .values({
+            id: defaultId,
+            salonId: salon.id,
+            name: "Équipe principale",
+            role: "Planning",
+          })
+          .onConflictDoNothing();
+        staffRows = await tx
+          .select({
+            id: salonStaff.id,
+            name: salonStaff.name,
+            availableDays: salonStaff.availableDays,
+          })
+          .from(salonStaff)
+          .where(eq(salonStaff.salonId, salon.id))
+          .orderBy(asc(salonStaff.createdAt), asc(salonStaff.id));
+      }
+
+      let assignedStaff: { id: string; name: string } | undefined;
+      if (wantsAnyStaff) {
+        const overlappingRows = await tx
+          .select({ staffId: bookings.staffId })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.salonId, salon.id),
+              ne(bookings.status, "cancelled"),
+              lt(bookings.startsAt, endsAt),
+              gt(bookings.endsAt, input.startsAt),
+            ),
+          );
+        const busyStaffIds = new Set(overlappingRows.map(r => r.staffId));
+        const dayMatching = staffRows.filter(member =>
+          parseJsonDays(member.availableDays).includes(bookingWeekday),
+        );
+        const pool =
+          dayMatching.length > 0
+            ? [...dayMatching, ...staffRows.filter(m => !dayMatching.includes(m))]
+            : staffRows;
+        const found = pool.find(member => !busyStaffIds.has(member.id));
+        if (!found) throw new Error("SLOT_UNAVAILABLE");
+        assignedStaff = { id: found.id, name: found.name };
+      } else {
+        const found = staffRows.find(member => member.id === requestedStaffId);
+        if (!found) throw new Error("STAFF_NOT_FOUND");
+        const collisions = await tx
+          .select({ id: bookings.id })
+          .from(bookings)
+          .where(
+            and(
+              eq(bookings.salonId, salon.id),
+              eq(bookings.staffId, found.id),
+              ne(bookings.status, "cancelled"),
+              lt(bookings.startsAt, endsAt),
+              gt(bookings.endsAt, input.startsAt),
+            ),
+          )
+          .limit(1);
+        if (collisions.length) throw new Error("SLOT_UNAVAILABLE");
+        assignedStaff = { id: found.id, name: found.name };
+      }
+
+      const existingClient = await tx
+        .select()
+        .from(clients)
+        .where(
+          and(
+            eq(clients.salonId, salon.id),
+            eq(clients.phoneNormalized, normalizedPhone),
+          ),
+        )
+        .limit(1);
+      let clientId = existingClient[0]?.id;
+      if (clientId) {
+        await tx
+          .update(clients)
+          .set({
+            name: input.clientName.trim(),
+            email: input.clientEmail?.trim() || null,
+            phone: input.clientPhone.trim(),
+            updatedAt: new Date(),
+          })
+          .where(eq(clients.id, clientId));
+      } else {
+        const inserted = await tx
+          .insert(clients)
+          .values({
+            salonId: salon.id,
+            name: input.clientName.trim(),
+            phone: input.clientPhone.trim(),
+            email: input.clientEmail?.trim() || null,
+            phoneNormalized: normalizedPhone,
+          })
+          .returning({ id: clients.id });
+        clientId = inserted[0]!.id;
+      }
+
+      const rawToken = makeToken();
+      const reference = makeReference();
+      const insertedBooking = await tx
+        .insert(bookings)
+        .values({
+          reference,
+          ticketTokenHash: hashToken(rawToken),
+          salonId: salon.id,
+          staffId: assignedStaff.id,
+          clientId,
+          serviceId: service.id,
+          startsAt: input.startsAt,
+          endsAt,
+          priceXof: service.priceXof,
+          status: "confirmed",
+        })
+        .returning({ id: bookings.id });
+      const bookingId = insertedBooking[0]!.id;
+
+      return {
+        bookingId,
+        reference,
+        rawToken,
+        salon,
+        service: { ...service, name: displayServiceName, durationMinutes: effectiveDuration },
+        staffId: assignedStaff.id,
+        stylist: assignedStaff.name,
+        clientName: input.clientName.trim(),
+        clientPhone: input.clientPhone.trim(),
+        startsAt: input.startsAt,
+        endsAt,
+        priceXof: service.priceXof,
+        normalizedPhone,
+      };
+    });
+  } catch (error) {
+    if (isOverlapExclusionError(error) || safeDbErrorCode(error) === "23505") {
+      throw new Error("SLOT_UNAVAILABLE");
     }
-    const rawToken = makeToken();
-    const reference = makeReference();
-    const insertedBooking = await tx.insert(bookings).values({
-      reference,
-      ticketTokenHash: hashToken(rawToken),
-      salonId: salon.id,
-      clientId,
-      serviceId: service.id,
-      startsAt: input.startsAt,
-      endsAt,
-      priceXof: service.priceXof,
-      status: "confirmed",
-    }).returning({ id: bookings.id });
-    const bookingId = insertedBooking[0]!.id;
-    return { bookingId, reference, rawToken, salon, service: { ...service, durationMinutes: effectiveDuration }, stylist: input.stylist || "Équipe du salon", clientName: input.clientName.trim(), clientPhone: input.clientPhone.trim(), startsAt: input.startsAt, endsAt, priceXof: service.priceXof, normalizedPhone };
-  });
+    throw error;
+  }
 
   const date = result.startsAt.toISOString().slice(0, 10);
   const time = result.startsAt.toISOString().slice(11, 16);
@@ -1389,7 +1694,7 @@ export async function createPublicBooking(input: {
     salonCode: result.salon.publicCode,
     kind: "booking_reminder",
     targetUrl: "/gestion",
-  });
+  }).catch(() => undefined);
 
   await scheduleBookingReminder({
     reference: result.reference,
@@ -1401,7 +1706,7 @@ export async function createPublicBooking(input: {
     startsAt: result.startsAt,
     minutesBefore: input.reminderMinutesBefore,
     whatsappOptIn: input.whatsappOptIn,
-  });
+  }).catch(() => undefined);
 
   return result;
 }
@@ -1416,7 +1721,13 @@ export async function getPublicBooking(reference: string, rawToken: string) {
     const service = mockServices.find(item => item.id === booking.serviceId);
     const client = mockClients.find(item => item.id === booking.clientId);
     if (!salon || !service || !client) return null;
-    return { booking, salon, service, client };
+    return {
+      booking,
+      salon,
+      service: booking.serviceLabel ? { ...service, name: booking.serviceLabel } : service,
+      staff: { id: booking.staffId, name: booking.stylist },
+      client,
+    };
   }
   const rows = await db
     .select({
@@ -1435,12 +1746,17 @@ export async function getPublicBooking(reference: string, rawToken: string) {
         durationMinutes: services.durationMinutes,
         priceXof: services.priceXof,
       },
+      staff: {
+        id: salonStaff.id,
+        name: salonStaff.name,
+      },
       client: clients,
     })
     .from(bookings)
     .innerJoin(salons, eq(bookings.salonId, salons.id))
     .innerJoin(services, eq(bookings.serviceId, services.id))
     .innerJoin(clients, eq(bookings.clientId, clients.id))
+    .leftJoin(salonStaff, eq(bookings.staffId, salonStaff.id))
     .where(and(eq(bookings.reference, reference), eq(bookings.ticketTokenHash, tokenHash)))
     .limit(1);
   return rows[0] ?? null;
@@ -1454,6 +1770,7 @@ export type ClientBookingSummary = {
   serviceName: string;
   duration: number;
   price: number;
+  staffId: string;
   stylist: string;
   startsAt: string;
   endsAt: string;
@@ -1491,10 +1808,11 @@ export async function listBookingsForClientPhone(rawPhone: string): Promise<Clie
           salonCode: salon?.publicCode ?? "",
           salonName: salon?.name ?? "Salon NALIA",
           salonAddress: salon?.address ?? salon?.city ?? "",
-          serviceName: service?.name ?? "Prestation",
+          serviceName: b.serviceLabel || service?.name || "Prestation",
           duration: duration || service?.durationMinutes || 45,
           price: b.priceXof,
-          stylist: b.stylist || "Équipe du salon",
+          staffId: b.staffId,
+          stylist: b.stylist || "Équipe principale",
           startsAt: b.startsAt.toISOString(),
           endsAt: b.endsAt.toISOString(),
           clientName: client?.name ?? "Cliente",
@@ -1516,12 +1834,17 @@ export async function listBookingsForClientPhone(rawPhone: string): Promise<Clie
         name: services.name,
         durationMinutes: services.durationMinutes,
       },
+      staff: {
+        id: salonStaff.id,
+        name: salonStaff.name,
+      },
       client: clients,
     })
     .from(bookings)
     .innerJoin(salons, eq(bookings.salonId, salons.id))
     .innerJoin(services, eq(bookings.serviceId, services.id))
     .innerJoin(clients, eq(bookings.clientId, clients.id))
+    .leftJoin(salonStaff, eq(bookings.staffId, salonStaff.id))
     .orderBy(desc(bookings.startsAt))
     .limit(500);
 
@@ -1540,7 +1863,8 @@ export async function listBookingsForClientPhone(rawPhone: string): Promise<Clie
         serviceName: row.service.name,
         duration: duration || row.service.durationMinutes,
         price: row.booking.priceXof,
-        stylist: "Équipe du salon",
+        staffId: row.booking.staffId,
+        stylist: row.staff?.name || "Équipe principale",
         startsAt: row.booking.startsAt.toISOString(),
         endsAt: row.booking.endsAt.toISOString(),
         clientName: row.client.name,

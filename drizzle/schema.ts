@@ -1,5 +1,6 @@
 import {
   boolean,
+  index,
   integer,
   pgEnum,
   pgTable,
@@ -186,6 +187,9 @@ export const bookings = pgTable(
     salonId: integer("salonId")
       .notNull()
       .references(() => salons.id),
+    staffId: varchar("staffId", { length: 64 })
+      .notNull()
+      .references(() => salonStaff.id),
     clientId: integer("clientId")
       .notNull()
       .references(() => clients.id),
@@ -206,8 +210,12 @@ export const bookings = pgTable(
       .notNull(),
   },
   table => ({
-    bookingSlotIdx: uniqueIndex("bookings_salon_start_idx").on(
+    // Overlap prevention across (salonId, staffId, tstzrange(startsAt, endsAt))
+    // for status <> 'cancelled' is enforced by the PostgreSQL GiST exclusion constraint
+    // `bookings_no_overlap` (see supabase/migrations/0008_booking_staff_and_no_overlap.sql).
+    bookingSalonStaffStartIdx: index("bookings_salon_staff_start_idx").on(
       table.salonId,
+      table.staffId,
       table.startsAt
     ),
   })

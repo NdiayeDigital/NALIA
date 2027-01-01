@@ -172,7 +172,8 @@ function toPublicBooking(value: Awaited<ReturnType<typeof getPublicBooking>>) {
     endsAt: value.booking.endsAt,
     clientName: value.client.name,
     clientPhone: value.client.phone,
-    stylist: "stylist" in value.booking ? value.booking.stylist : "Équipe du salon",
+    staffId: value.booking.staffId,
+    stylist: value.staff?.name || ("stylist" in value.booking ? value.booking.stylist : "Équipe principale"),
     status: value.booking.status,
   };
 }
@@ -581,11 +582,11 @@ export const appRouter = router({
         throw toSafeInternalError("publicSalon.reservedStarts", error, "Impossible de vérifier les créneaux disponibles.");
       }
     }),
-    reservedIntervals: publicProcedure.input(z.object({ code: publicCode, from: z.string().datetime(), to: z.string().datetime(), stylist: z.string().optional() })).query(async ({ input }) => {
+    reservedIntervals: publicProcedure.input(z.object({ code: publicCode, from: z.string().datetime(), to: z.string().datetime(), staffId: z.string().trim().max(64).optional() })).query(async ({ input }) => {
       try {
         const value = await getPublicSalon(input.code);
         if (!value) throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable ou non validé." });
-        return await getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.stylist);
+        return await getReservedIntervals(value.salon.id, new Date(input.from), new Date(input.to), input.staffId);
       } catch (error) {
         throw toSafeInternalError("publicSalon.reservedIntervals", error, "Impossible de vérifier les disponibilités.");
       }
@@ -638,46 +639,60 @@ export const appRouter = router({
     create: publicProcedure.input(z.object({
       salonCode: publicCode,
       serviceId: z.number().int().positive(),
+      photoId: z.string().trim().min(1).max(64).optional(),
       date: bookingDate,
       time: bookingTime,
       clientName: z.string().trim().min(2).max(160),
       clientPhone: z.string().trim().min(8).max(32),
       clientEmail: z.string().email().max(320).optional().or(z.literal("")),
-      stylist: z.string().trim().max(120).optional(),
-      durationMinutes: z.number().int().min(15).max(600).optional(),
+      staffId: z.string().trim().min(1).max(64).optional(),
       whatsappOptIn: z.boolean().optional(),
       reminderMinutesBefore: z.number().int().min(15).max(1440).optional(),
     })).mutation(async ({ input, ctx }) => {
       const rate = checkRateLimit(`booking:${getClientIp(ctx.req)}`, 15, 10 * 60 * 1000);
       if (!rate.allowed) {
-        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de réservations en peu de temps. Patientez quelques minutes avant de réessayer." });
+        throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de réservations. Patientez quelques minutes." });
       }
       try {
         const result = await createPublicBooking({
           publicCode: input.salonCode,
           serviceId: input.serviceId,
+          photoId: input.photoId,
           clientName: input.clientName,
           clientPhone: input.clientPhone,
           clientEmail: input.clientEmail || ctx.user?.email || undefined,
-          stylist: input.stylist,
-          durationMinutes: input.durationMinutes,
+          staffId: input.staffId,
           whatsappOptIn: input.whatsappOptIn,
           reminderMinutesBefore: input.reminderMinutesBefore,
           startsAt: parseStartsAt(input.date, input.time),
         });
-        return { reference: result.reference, ticketToken: result.rawToken, salonCode: result.salon.publicCode, stylist: result.stylist };
+        return {
+          reference: result.reference,
+          ticketToken: result.rawToken,
+          salonCode: result.salon.publicCode,
+          staffId: result.staffId,
+          stylist: result.stylist,
+          serviceName: result.service.name,
+          durationMinutes: result.service.durationMinutes,
+          priceXof: result.priceXof,
+          startsAt: result.startsAt.toISOString(),
+          endsAt: result.endsAt.toISOString(),
+        };
       } catch (error) {
         const code = error instanceof Error ? error.message : "UNKNOWN";
-        const messages: Record<string, string> = {
-          SALON_NOT_FOUND: "Ce salon n’est plus disponible. Choisissez un autre salon.",
-          SERVICE_NOT_FOUND: "Cette prestation n’est plus disponible. Choisissez-en une autre.",
-          SLOT_UNAVAILABLE: "Ce créneau vient d’être pris. Choisissez-en un autre.",
-          PHONE_INVALID: "Vérifiez votre numéro de téléphone (au moins 8 chiffres).",
-          NAME_INVALID: "Indiquez votre prénom ou votre nom pour préparer votre ticket.",
-          DATE_IN_PAST: "Ce créneau est déjà passé. Choisissez une heure à venir.",
+        const messages: Record<string, { httpCode: "CONFLICT" | "BAD_REQUEST" | "NOT_FOUND"; message: string }> = {
+          SALON_NOT_FOUND: { httpCode: "NOT_FOUND", message: "Ce salon n’est plus disponible. Choisissez-en un autre." },
+          SERVICE_NOT_FOUND: { httpCode: "NOT_FOUND", message: "Cette prestation n’est plus disponible. Choisissez-en une autre." },
+          PHOTO_NOT_FOUND: { httpCode: "BAD_REQUEST", message: "Ce modèle n’appartient pas à ce salon. Choisissez une autre coiffure." },
+          STAFF_NOT_FOUND: { httpCode: "BAD_REQUEST", message: "Cette gérante n’appartient pas à ce salon. Choisissez-en une autre." },
+          SLOT_UNAVAILABLE: { httpCode: "CONFLICT", message: "Ce créneau vient d’être pris. Choisissez-en un autre." },
+          PHONE_INVALID: { httpCode: "BAD_REQUEST", message: "Vérifiez votre téléphone (8 chiffres minimum)." },
+          NAME_INVALID: { httpCode: "BAD_REQUEST", message: "Indiquez votre prénom." },
+          DATE_IN_PAST: { httpCode: "BAD_REQUEST", message: "Ce créneau est passé. Choisissez une heure à venir." },
         };
-        if (messages[code]) throw new TRPCError({ code: "CONFLICT", message: messages[code] });
-        throw toSafeInternalError("booking.create", error, "Impossible d’enregistrer la réservation pour le moment. Réessayez dans quelques instants.");
+        const mapped = messages[code];
+        if (mapped) throw new TRPCError({ code: mapped.httpCode, message: mapped.message });
+        throw toSafeInternalError("booking.create", error, "Réservation impossible. Réessayez dans un instant.");
       }
     }),
     byTicket: publicProcedure.input(z.object({ reference: z.string().trim().min(4).max(24), token: z.string().min(20).max(128) })).query(async ({ input }) => {
@@ -1023,22 +1038,30 @@ export const appRouter = router({
             })),
           },
           services: serviceRows.map(s => ({ ...s, photoUrl: servicePhotoMap.get(s.id) })),
-          bookings: bookingRows.map(({ booking, client, service }) => ({
-            id: booking.reference,
-            ticketToken: "",
-            salonCode: salon.publicCode,
-            salonName: salon.name,
-            serviceId: String(service.id),
-            serviceName: service.name,
-            duration: service.durationMinutes,
-            price: booking.priceXof,
-            stylist: "Équipe du salon",
-            date: booking.startsAt.toISOString().slice(0, 10),
-            time: booking.startsAt.toISOString().slice(11, 16),
-            clientName: client.name,
-            clientPhone: client.phone,
-            status: booking.status,
-          })),
+          bookings: bookingRows.map(({ booking, client, service }) => {
+            const matchedStaff = ws?.staff.find(m => m.id === booking.staffId);
+            const actualDuration = Math.max(
+              15,
+              Math.round((booking.endsAt.getTime() - booking.startsAt.getTime()) / 60_000),
+            );
+            return {
+              id: booking.reference,
+              ticketToken: "",
+              salonCode: salon.publicCode,
+              salonName: salon.name,
+              serviceId: String(service.id),
+              serviceName: service.name,
+              duration: actualDuration || service.durationMinutes,
+              price: booking.priceXof,
+              staffId: booking.staffId,
+              stylist: matchedStaff?.name || "Équipe principale",
+              date: booking.startsAt.toISOString().slice(0, 10),
+              time: booking.startsAt.toISOString().slice(11, 16),
+              clientName: client.name,
+              clientPhone: client.phone,
+              status: booking.status,
+            };
+          }),
           managers: [...persistedStaff, ...memberStaff],
           blockedRanges: (ws?.blockedRanges ?? []).map(r => ({
             ...r,

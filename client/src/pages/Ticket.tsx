@@ -25,7 +25,7 @@ import { OfflineBanner, ScreenStatePanel, useNetworkStatus } from "@/components/
 import { useAuthSession } from "@/contexts/AuthContext";
 import { getCandidateSlotsForDay, isSlotBlocked } from "@/lib/availability";
 import { formatDuration, formatMoney, LAST_TICKET_KEY, sanitizeSafeUrl, useDemo } from "@/lib/demoStore";
-import { formatDateFr, formatTimeFr, getDakarTodayIso, getUpcomingDakarDays } from "@/lib/locale";
+import { formatDateFr, formatEndTime, formatTimeFr, getDakarTodayIso, getUpcomingDakarDays } from "@/lib/locale";
 import { enableNotifications } from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
 
@@ -48,15 +48,37 @@ type StoredTicket = {
   savedAt: string;
 };
 
+const TICKETS_CACHE_KEY = "nalia-tickets-cache-v1";
+
 function readLastStoredTicket(reference?: string): StoredTicket | null {
   try {
+    if (reference) {
+      const cacheRaw = localStorage.getItem(TICKETS_CACHE_KEY);
+      if (cacheRaw) {
+        const cache = JSON.parse(cacheRaw) as Record<string, StoredTicket>;
+        const match = cache[reference.toUpperCase()];
+        if (match) return match;
+      }
+    }
     const raw = localStorage.getItem(LAST_TICKET_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredTicket;
-    if (reference && parsed.reference !== reference) return null;
+    if (reference && parsed.reference.toUpperCase() !== reference.toUpperCase()) return null;
     return parsed;
   } catch {
     return null;
+  }
+}
+
+function saveTicketOffline(ticket: StoredTicket) {
+  try {
+    localStorage.setItem(LAST_TICKET_KEY, JSON.stringify(ticket));
+    const cacheRaw = localStorage.getItem(TICKETS_CACHE_KEY);
+    const cache = cacheRaw ? (JSON.parse(cacheRaw) as Record<string, StoredTicket>) : {};
+    cache[ticket.reference.toUpperCase()] = ticket;
+    localStorage.setItem(TICKETS_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // ignore storage quota errors
   }
 }
 
@@ -199,36 +221,29 @@ export default function TicketPage() {
     if (!display) return;
     setQrError(false);
     const url = `${window.location.origin}/ticket/${encodeURIComponent(display.reference)}${display.token ? `?token=${encodeURIComponent(display.token)}` : ""}`;
-    QRCode.toDataURL(url, { width: 260, margin: 1, color: { dark: "#2b211e", light: "#ffffff" } })
+    QRCode.toDataURL(url, { width: 280, margin: 2, color: { dark: "#000000", light: "#FFFFFF" } })
       .then(dataUrl => {
         setQr(dataUrl);
-        try {
-          const startsAtIso = `${display.dateLabel}T${display.timeLabel}:00.000Z`;
-          const endsAtIso = new Date(new Date(startsAtIso).getTime() + display.duration * 60_000).toISOString();
-          localStorage.setItem(
-            LAST_TICKET_KEY,
-            JSON.stringify({
-              reference: display.reference,
-              token: display.token,
-              salonCode: display.salonCode,
-              salonName: display.salonName,
-              salonAddress: display.salonAddress,
-              serviceName: display.serviceName,
-              duration: display.duration,
-              price: display.price,
-              stylist: display.stylist,
-              startsAt: startsAtIso,
-              endsAt: endsAtIso,
-              clientName: display.clientName,
-              clientPhone: display.clientPhone,
-              status: display.status,
-              qrDataUrl: dataUrl,
-              savedAt: new Date().toISOString(),
-            }),
-          );
-        } catch {
-          // ignore
-        }
+        const startsAtIso = `${display.dateLabel}T${display.timeLabel}:00.000Z`;
+        const endsAtIso = new Date(new Date(startsAtIso).getTime() + display.duration * 60_000).toISOString();
+        saveTicketOffline({
+          reference: display.reference,
+          token: display.token,
+          salonCode: display.salonCode,
+          salonName: display.salonName,
+          salonAddress: display.salonAddress,
+          serviceName: display.serviceName,
+          duration: display.duration,
+          price: display.price,
+          stylist: display.stylist,
+          startsAt: startsAtIso,
+          endsAt: endsAtIso,
+          clientName: display.clientName,
+          clientPhone: display.clientPhone,
+          status: display.status,
+          qrDataUrl: dataUrl,
+          savedAt: new Date().toISOString(),
+        });
       })
       .catch(() => {
         if (stored?.qrDataUrl) {
@@ -691,6 +706,9 @@ export default function TicketPage() {
                 <b>{formatDateFr(display.dateLabel)}</b>
                 <span className="nalia-tabular">
                   <CalendarDays size={14} aria-hidden="true" /> {display.timeLabel}
+                  {formatEndTime(display.timeLabel, display.duration)
+                    ? ` → ${formatEndTime(display.timeLabel, display.duration)}`
+                    : ""}
                 </span>
               </div>
               <div>

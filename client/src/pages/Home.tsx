@@ -188,7 +188,7 @@ export default function Home() {
               Scannez le QR ou entrez le code du salon. Ticket confirmé aussitôt, sans compte.
             </p>
 
-            {/* Fast Mobile-First Action Card (inspired by Wave Senegal) */}
+            {/* Fast Mobile-First Action Card */}
             <div className="home-fast-card">
               <button
                 type="button"
@@ -196,7 +196,7 @@ export default function Home() {
                 onClick={() => setScannerOpen(true)}
               >
                 <QrCode size={20} aria-hidden="true" />
-                <span>Scanner le QR du salon</span>
+                <span>Scanner le QR</span>
               </button>
 
               <form className="code-search home-code-input" onSubmit={findSalon}>
@@ -206,8 +206,8 @@ export default function Home() {
                     setCode(e.target.value);
                     if (codeError) setCodeError("");
                   }}
-                  placeholder="Code salon (ex. NL-4821)"
-                  aria-label="Code salon"
+                  placeholder="Code du salon (ex. NL-4821)"
+                  aria-label="Code du salon"
                   autoCapitalize="characters"
                   autoComplete="off"
                 />

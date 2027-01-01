@@ -109,6 +109,7 @@ export type Booking = {
   serviceName: string;
   duration: number;
   price: number;
+  staffId?: string;
   stylist: string;
   date: string;
   time: string;

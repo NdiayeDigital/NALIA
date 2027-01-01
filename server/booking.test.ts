@@ -4,8 +4,10 @@ import {
   decideSalonInDb,
   filterNotificationsForViewer,
   getPublicBooking,
+  getReservedIntervals,
   hasSalonPermission,
   hashToken,
+  isOverlapExclusionError,
   isSlotOverlapping,
   listAllBookingsForAdmin,
   listAllSalonsForAdmin,
@@ -16,6 +18,7 @@ import {
   timingSafeHashEquals,
   updateBookingStatusByAdmin,
 } from "./booking";
+import { addSalonPortfolioPhoto, upsertSalonStaffMember } from "./salonWorkspace";
 import { checkRateLimit, resetRateLimitsForTest } from "./_core/rateLimit";
 
 import {
@@ -727,5 +730,242 @@ describe("web push background notifications", () => {
     expect(afterRemove.some(s => s.endpoint.endsWith("client-awa"))).toBe(false);
   });
 });
+
+describe("étapes 1 à 3 : durée serveur, staffId obligatoire et anti-chevauchement", () => {
+  it("ignore toute durée falsifiée par le navigateur et valide photoId par salon", async () => {
+    const salonA = await registerSalonInDb({
+      ownerUserId: 901,
+      name: "Salon Durée A",
+      city: "Dakar",
+      address: "Plateau",
+      phone: "77 100 00 01",
+      plan: "free",
+    });
+    const salonB = await registerSalonInDb({
+      ownerUserId: 902,
+      name: "Salon Durée B",
+      city: "Dakar",
+      address: "Mermoz",
+      phone: "77 100 00 02",
+      plan: "free",
+    });
+    const serviceA = salonA.services[0]!; // 45 min par défaut
+
+    const photoB = await addSalonPortfolioPhoto(salonB.id, {
+      title: "Tresses longues B",
+      category: "Tresses",
+      serviceType: "coiffure",
+      imageUrl: "/gallery/tresses-stitch-box-braids-longues.png",
+      durationMinutes: 180,
+    });
+    const photoA = await addSalonPortfolioPhoto(salonA.id, {
+      title: "Nattes vagues A",
+      category: "Nattes",
+      serviceType: "coiffure",
+      imageUrl: "/gallery/nattes-couchees-motifs-vagues.png",
+      durationMinutes: 120,
+    });
+
+    const start1 = new Date("2028-02-10T10:00:00.000Z");
+    // Tentative de falsification : durationMinutes = 15 envoyé malgré tout
+    const bookedSpoofed = await createPublicBooking({
+      publicCode: salonA.code,
+      serviceId: serviceA.id,
+      startsAt: start1,
+      clientName: "Aminata",
+      clientPhone: "77 200 00 01",
+      ...({ durationMinutes: 15 } as Record<string, unknown>),
+    } as Parameters<typeof createPublicBooking>[0]);
+    expect(bookedSpoofed.endsAt.getTime() - start1.getTime()).toBe(serviceA.duration * 60_000);
+
+    // Un photoId appartenant au salon A applique bien sa durée serveur (120 min)
+    const start2 = new Date("2028-02-10T14:00:00.000Z");
+    const bookedPhoto = await createPublicBooking({
+      publicCode: salonA.code,
+      serviceId: serviceA.id,
+      photoId: photoA.id,
+      startsAt: start2,
+      clientName: "Fatou",
+      clientPhone: "77 200 00 02",
+    });
+    expect(bookedPhoto.endsAt.getTime() - start2.getTime()).toBe(120 * 60_000);
+
+    // Un photoId appartenant à un autre salon est strictement rejeté
+    await expect(
+      createPublicBooking({
+        publicCode: salonA.code,
+        serviceId: serviceA.id,
+        photoId: photoB.id,
+        startsAt: new Date("2028-02-11T10:00:00.000Z"),
+        clientName: "Mariama",
+        clientPhone: "77 200 00 03",
+      }),
+    ).rejects.toThrow("PHOTO_NOT_FOUND");
+  });
+
+  it("autorise deux gérantes à la même heure, attribue la 1re libre et filtre reservedIntervals", async () => {
+    const salon = await registerSalonInDb({
+      ownerUserId: 903,
+      name: "Salon Multi-Gérantes",
+      city: "Dakar",
+      address: "Almadies",
+      phone: "77 300 00 01",
+      plan: "free",
+    });
+    const otherSalon = await registerSalonInDb({
+      ownerUserId: 904,
+      name: "Salon Externe",
+      city: "Dakar",
+      address: "Yoff",
+      phone: "77 300 00 02",
+      plan: "free",
+    });
+    const service = salon.services[0]!;
+
+    const staff1 = await upsertSalonStaffMember(salon.id, {
+      name: "Khady",
+      role: "Planning",
+      availableDays: [0, 1, 2, 3, 4, 5, 6],
+    });
+    const staff2 = await upsertSalonStaffMember(salon.id, {
+      name: "Binta",
+      role: "Planning",
+      availableDays: [0, 1, 2, 3, 4, 5, 6],
+    });
+    const foreignStaff = await upsertSalonStaffMember(otherSalon.id, {
+      name: "Intruse",
+      role: "Planning",
+    });
+
+    const slot = new Date("2028-02-12T10:00:00.000Z");
+
+    // Rejette une gérante qui n'appartient pas au salon
+    await expect(
+      createPublicBooking({
+        publicCode: salon.code,
+        serviceId: service.id,
+        staffId: foreignStaff.id,
+        startsAt: slot,
+        clientName: "Ndeye",
+        clientPhone: "77 300 00 10",
+      }),
+    ).rejects.toThrow("STAFF_NOT_FOUND");
+
+    // Réservation sur staff1
+    const r1 = await createPublicBooking({
+      publicCode: salon.code,
+      serviceId: service.id,
+      staffId: staff1.id,
+      startsAt: slot,
+      clientName: "Aïssatou",
+      clientPhone: "77 300 00 11",
+    });
+    expect(r1.staffId).toBe(staff1.id);
+
+    // Deuxième réservation à la MÊME HEURE sur staff2 : autorisée !
+    const r2 = await createPublicBooking({
+      publicCode: salon.code,
+      serviceId: service.id,
+      staffId: staff2.id,
+      startsAt: slot,
+      clientName: "Coumba",
+      clientPhone: "77 300 00 12",
+    });
+    expect(r2.staffId).toBe(staff2.id);
+
+    // reservedIntervals filtré par gérante ne retourne que le créneau de cette gérante
+    const from = new Date("2028-02-12T00:00:00.000Z");
+    const to = new Date("2028-02-12T23:59:59.000Z");
+    const onlyStaff1 = await getReservedIntervals(salon.id, from, to, staff1.id);
+    expect(onlyStaff1).toHaveLength(1);
+    expect(onlyStaff1[0]?.staffId).toBe(staff1.id);
+
+    // « Peu importe » (any) attribue la première gérante libre (la gérante principale si libre)
+    const r3 = await createPublicBooking({
+      publicCode: salon.code,
+      serviceId: service.id,
+      staffId: "any",
+      startsAt: slot,
+      clientName: "Dieynaba",
+      clientPhone: "77 300 00 13",
+    });
+    expect(r3.staffId).toBe(`principal-${salon.id}`);
+
+    // Maintenant les 3 gérantes sont prises à 10:00 : une 4e demande échoue
+    await expect(
+      createPublicBooking({
+        publicCode: salon.code,
+        serviceId: service.id,
+        staffId: "any",
+        startsAt: slot,
+        clientName: "Oumou",
+        clientPhone: "77 300 00 14",
+      }),
+    ).rejects.toThrow("SLOT_UNAVAILABLE");
+  });
+
+  it("empêche les doubles réservations simultanées, reconnaît 23P01 et libère un créneau annulé", async () => {
+    expect(isOverlapExclusionError({ code: "23P01" })).toBe(true);
+    expect(isOverlapExclusionError({ cause: { code: "23P01" } })).toBe(true);
+    expect(isOverlapExclusionError({ code: "23505" })).toBe(false);
+
+    const salon = await registerSalonInDb({
+      ownerUserId: 905,
+      name: "Salon Anti-Chevauchement",
+      city: "Dakar",
+      address: "Sacré-Cœur",
+      phone: "77 400 00 01",
+      plan: "free",
+    });
+    const service = salon.services[0]!;
+    const staff = await upsertSalonStaffMember(salon.id, {
+      name: "Rama",
+      role: "Planning",
+      availableDays: [0, 1, 2, 3, 4, 5, 6],
+    });
+    const slot = new Date("2028-02-15T11:00:00.000Z");
+
+    const results = await Promise.allSettled([
+      createPublicBooking({
+        publicCode: salon.code,
+        serviceId: service.id,
+        staffId: staff.id,
+        startsAt: slot,
+        clientName: "Cliente 1",
+        clientPhone: "77 400 00 11",
+      }),
+      createPublicBooking({
+        publicCode: salon.code,
+        serviceId: service.id,
+        staffId: staff.id,
+        startsAt: slot,
+        clientName: "Cliente 2",
+        clientPhone: "77 400 00 12",
+      }),
+    ]);
+
+    const fulfilled = results.filter(r => r.status === "fulfilled");
+    const rejected = results.filter(r => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason?.message).toBe("SLOT_UNAVAILABLE");
+
+    // Annuler le rendez-vous libère immédiatement le créneau
+    const createdRef = (fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof createPublicBooking>>>).value.reference;
+    await updateBookingStatusByAdmin(createdRef, "cancelled");
+
+    const rebooked = await createPublicBooking({
+      publicCode: salon.code,
+      serviceId: service.id,
+      staffId: staff.id,
+      startsAt: slot,
+      clientName: "Cliente 3",
+      clientPhone: "77 400 00 13",
+    });
+    expect(rebooked.reference).toBeTruthy();
+    expect(rebooked.staffId).toBe(staff.id);
+  });
+});
+
 
 

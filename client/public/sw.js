@@ -1,4 +1,4 @@
-const CACHE = "nalia-v7";
+const CACHE = "nalia-v8";
 const APP_SHELL = [
   "/",
   "/index.html",

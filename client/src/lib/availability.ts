@@ -115,7 +115,8 @@ export function isSlotBlocked(params: {
     });
     if (manualBlock) return true;
     return activeBookings.some(b => {
-      if (b.stylist !== manager.name) return false;
+      const sameManager = b.staffId ? b.staffId === manager.id : b.stylist === manager.name;
+      if (!sameManager) return false;
       const bs = hhmmToMinutes(b.time);
       return isTimeOverlapping(startMin, endMin, bs, bs + b.duration);
     });
@@ -146,13 +147,14 @@ export function findFirstFreeManager(params: {
       return false;
     }
     return !activeBookings.some(b => {
-      if (b.stylist !== m.name) return false;
+      const sameManager = b.staffId ? b.staffId === m.id : b.stylist === m.name;
+      if (!sameManager) return false;
       const bs = hhmmToMinutes(b.time);
       return isTimeOverlapping(startMin, endMin, bs, bs + b.duration);
     });
   });
 
-  return free?.name ?? salonManagers[0]?.name ?? "Équipe du salon";
+  return free?.name ?? salonManagers[0]?.name ?? "Équipe principale";
 }
 
 export function getNextAvailableSlot(params: {

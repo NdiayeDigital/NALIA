@@ -646,3 +646,75 @@ export async function saveServicePhoto(
   return { photoUrl: safeUrl ?? undefined };
 }
 
+export async function getSalonPortfolioPhotoForBooking(
+  salonId: number,
+  photoId: string,
+): Promise<{
+  id: string;
+  title: string;
+  durationMinutes: number;
+  linkedServiceId?: number;
+} | null> {
+  const cleanId = photoId.trim();
+  if (!cleanId) return null;
+
+  const db = await getDb();
+  if (!db) {
+    const photo = (memPhotosBySalon.get(salonId) ?? []).find(p => p.id === cleanId);
+    if (!photo) return null;
+    const parsedLinked =
+      photo.linkedServiceId && /^\d+$/.test(photo.linkedServiceId)
+        ? Number(photo.linkedServiceId)
+        : undefined;
+    return {
+      id: photo.id,
+      title: photo.title,
+      durationMinutes: Math.max(15, Math.min(720, Math.round(photo.durationMinutes))),
+      linkedServiceId: parsedLinked,
+    };
+  }
+
+  const rows = await db
+    .select({
+      id: salonPortfolioPhotos.id,
+      title: salonPortfolioPhotos.title,
+      durationMinutes: salonPortfolioPhotos.durationMinutes,
+      linkedServiceId: salonPortfolioPhotos.linkedServiceId,
+    })
+    .from(salonPortfolioPhotos)
+    .where(and(eq(salonPortfolioPhotos.id, cleanId), eq(salonPortfolioPhotos.salonId, salonId)))
+    .limit(1);
+  const photo = rows[0];
+  if (!photo) return null;
+  return {
+    id: photo.id,
+    title: photo.title,
+    durationMinutes: Math.max(15, Math.min(720, Math.round(photo.durationMinutes))),
+    linkedServiceId: photo.linkedServiceId ?? undefined,
+  };
+}
+
+export function getInMemorySalonStaff(salonId: number): PrivateStaffMember[] {
+  return [...(memStaffBySalon.get(salonId) ?? [])];
+}
+
+export async function ensureInMemoryDefaultStaff(
+  salonId: number,
+  fallbackName = "Équipe principale",
+): Promise<PrivateStaffMember> {
+  const existing = memStaffBySalon.get(salonId) ?? [];
+  if (existing[0]) return existing[0];
+  const created: PrivateStaffMember = {
+    id: `principal-${salonId}`,
+    name: fallbackName.trim().slice(0, 120) || "Équipe principale",
+    email: "",
+    phone: "",
+    role: "Planning",
+    availableDays: [...DEFAULT_DAYS],
+    availableSlots: [...DEFAULT_SLOTS],
+  };
+  memStaffBySalon.set(salonId, [created]);
+  return created;
+}
+
+

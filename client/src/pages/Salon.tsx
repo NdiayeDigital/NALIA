@@ -39,6 +39,7 @@ import {
 } from "@/lib/availability";
 import {
   formatDateFr,
+  formatEndTime,
   getUpcomingDakarDays,
 } from "@/lib/locale";
 import { trpcClient } from "@/lib/trpcClient";
@@ -453,20 +454,66 @@ export function SalonPublic() {
 
   const days = useMemo(() => getUpcomingDakarDays(7), []);
   const [serviceId, setServiceId] = useState("");
-  const [selectedHairstyle, setSelectedHairstyle] = useState<{ title: string; durationMinutes: number } | null>(null);
-  const [selectedStylist, setSelectedStylist] = useState<string>("any");
+  const [selectedHairstyle, setSelectedHairstyle] = useState<{
+    photoId: string;
+    title: string;
+    durationMinutes: number;
+  } | null>(null);
+  const [selectedStaffId, setSelectedStaffId] = useState<string>("any");
   const [categoryFilter, setCategoryFilter] = useState<"all" | "coiffure" | "maquillage">("all");
   const [date, setDate] = useState(days[0].date);
   const [time, setTime] = useState("");
+  const [serverIntervals, setServerIntervals] = useState<
+    Array<{ startsAt: string; endsAt: string; staffId?: string; stylist?: string }>
+  >([]);
 
   const savedProfile = useMemo(() => readClientProfile(user?.openId), [user?.openId]);
   const guestContact = useMemo(() => readGuestContact(), []);
-  const [name, setName] = useState(savedProfile?.fullName || user?.name || guestContact.name);
-  const [phone, setPhone] = useState(savedProfile?.phone || user?.phone || guestContact.phone);
+  const initialName = savedProfile?.fullName || user?.name || guestContact.name;
+  const initialPhone = savedProfile?.phone || user?.phone || guestContact.phone;
+  const [name, setName] = useState(initialName);
+  const [phone, setPhone] = useState(initialPhone);
+  const [editingContact, setEditingContact] = useState(
+    () => !(initialName.trim().length >= 2 && initialPhone.replace(/\D/g, "").length >= 8),
+  );
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [galleryCategory, setGalleryCategory] = useState("Toutes");
   const [whatsappOptIn, setWhatsappOptIn] = useState(true);
+
+  const selectedManager = useMemo(
+    () => (selectedStaffId === "any" ? undefined : salonManagers.find(m => m.id === selectedStaffId)),
+    [salonManagers, selectedStaffId],
+  );
+  const selectedStylist = selectedManager?.name ?? "any";
+
+  // Fetch live server-side reserved intervals filtered by selected staff member.
+  useEffect(() => {
+    if (!isOnline || !salon || !salon.dbId) {
+      setServerIntervals([]);
+      return;
+    }
+    let active = true;
+    const fromIso = `${date}T00:00:00.000Z`;
+    const toIso = `${date}T23:59:59.999Z`;
+    trpcClient.publicSalon.reservedIntervals
+      .query({
+        code: salon.code,
+        from: fromIso,
+        to: toIso,
+        staffId: selectedStaffId === "any" ? undefined : selectedStaffId,
+      })
+      .then(rows => {
+        if (!active) return;
+        setServerIntervals(Array.isArray(rows) ? rows : []);
+      })
+      .catch(() => {
+        if (active) setServerIntervals([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [date, isOnline, salon, selectedStaffId]);
 
   const [favCodes, setFavCodes] = useState<string[]>(() =>
     user ? savedProfile?.favoriteSalonCodes ?? [] : readGuestFavorites(),
@@ -502,12 +549,38 @@ export function SalonPublic() {
 
   const service = activeServices.find(s => s.id === serviceId) ?? activeServices[0];
   const effectiveDuration = selectedHairstyle?.durationMinutes ?? service?.duration ?? 60;
+  const endTimeLabel = time ? formatEndTime(time, effectiveDuration) : "";
   const selectedDayObj = days.find(d => d.date === date) ?? days[0];
 
-  const salonBookingsForDate = useMemo(
-    () => data.bookings.filter(b => b.salonCode === code && b.date === date && b.status !== "cancelled"),
-    [data.bookings, code, date],
-  );
+  const salonBookingsForDate = useMemo(() => {
+    const local = data.bookings.filter(
+      b => b.salonCode === code && b.date === date && b.status !== "cancelled",
+    );
+    const remoteAsBookings = serverIntervals.map((interval, idx) => {
+      const start = new Date(interval.startsAt);
+      const end = new Date(interval.endsAt);
+      const startHHmm = interval.startsAt.slice(11, 16);
+      const duration = Math.max(15, Math.round((end.getTime() - start.getTime()) / 60_000));
+      return {
+        id: `srv-${idx}-${interval.startsAt}`,
+        ticketToken: "",
+        salonCode: code,
+        salonName: salon?.name ?? "",
+        serviceId: "",
+        serviceName: "",
+        duration,
+        price: 0,
+        staffId: interval.staffId,
+        stylist: interval.stylist || selectedManager?.name || "Équipe principale",
+        date,
+        time: startHHmm,
+        clientName: "",
+        clientPhone: "",
+        status: "confirmed" as const,
+      };
+    });
+    return [...local, ...remoteAsBookings];
+  }, [code, data.bookings, date, salon?.name, selectedManager?.name, serverIntervals]);
 
   const candidateSlots = useMemo(
     () => getCandidateSlotsForDay(salonManagers, selectedStylist, selectedDayObj.dayOfWeek),
@@ -616,6 +689,7 @@ export function SalonPublic() {
     galleryCategory === "Toutes" ? photos : photos.filter(photo => photo.category === galleryCategory);
 
   const chooseHairstyle = (photo: {
+    id: string;
     title: string;
     durationMinutes: number;
     category: string;
@@ -626,7 +700,7 @@ export function SalonPublic() {
       ? salon.services.find(s => s.id === photo.linkedServiceId)
       : undefined;
     const effectiveMin = linked?.duration ?? photo.durationMinutes;
-    setSelectedHairstyle({ title: photo.title, durationMinutes: effectiveMin });
+    setSelectedHairstyle({ photoId: photo.id, title: photo.title, durationMinutes: effectiveMin });
     setTime("");
     setError("");
     if (linked) {
@@ -644,17 +718,17 @@ export function SalonPublic() {
     setError("");
 
     if (!isOnline) {
-      setError("Vous êtes hors ligne. Reconnectez-vous puis appuyez à nouveau pour réserver votre créneau.");
+      setError("Hors ligne. Reconnectez-vous pour confirmer.");
       return;
     }
 
     if (!service) {
-      setError("Choisissez d’abord une prestation.");
+      setError("Choisissez une prestation.");
       document.getElementById("services-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     if (!time) {
-      setError("Choisissez un créneau libre pour continuer.");
+      setError("Choisissez une heure libre.");
       document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
@@ -666,20 +740,21 @@ export function SalonPublic() {
     const trimmedName = name.trim();
     const digitsCount = phone.replace(/\D/g, "").length;
     if (trimmedName.length < 2) {
-      setError("Indiquez votre prénom pour préparer votre ticket.");
+      setEditingContact(true);
+      setError("Indiquez votre prénom.");
       document.getElementById("booking-name-input")?.focus();
       return;
     }
     if (digitsCount < 8) {
-      setError("Indiquez un numéro de téléphone valide (au moins 8 chiffres).");
+      setEditingContact(true);
+      setError("Numéro invalide (8 chiffres minimum).");
       document.getElementById("booking-phone-input")?.focus();
       return;
     }
 
     setSubmitting(true);
 
-    // Resolve actual gérante when client chose "Première libre"
-    const assignedStylist =
+    const fallbackStylist =
       selectedStylist === "any"
         ? findFirstFreeManager({
             slot: time,
@@ -692,35 +767,46 @@ export function SalonPublic() {
           })
         : selectedStylist;
 
-    const serviceLabel = selectedHairstyle ? `${service.name} · ${selectedHairstyle.title}` : service.name;
+    let finalServiceLabel = selectedHairstyle ? `${service.name} · ${selectedHairstyle.title}` : service.name;
+    let finalDuration = effectiveDuration;
+    let finalPrice = service.price;
+    let finalStylist = fallbackStylist;
+    let finalStaffId = selectedManager?.id;
+    let startsAtIso = `${date}T${time}:00.000Z`;
+    let endsAtIso = new Date(new Date(startsAtIso).getTime() + finalDuration * 60_000).toISOString();
     const defaultMinutesBefore = data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
 
     let reference = `NL-${makeId()}`;
     let token = `${makeId().toLowerCase()}${makeId().toLowerCase()}${makeId().toLowerCase()}`;
-    let persistedOnServer = false;
 
     if (/^\d+$/.test(service.id)) {
       try {
         const created = await trpcClient.booking.create.mutate({
           salonCode: salon.code,
           serviceId: Number(service.id),
+          photoId: selectedHairstyle?.photoId,
           date,
           time,
           clientName: trimmedName,
           clientPhone: phone.trim(),
-          stylist: assignedStylist,
-          durationMinutes: effectiveDuration,
+          staffId: selectedStaffId,
           whatsappOptIn,
           reminderMinutesBefore: defaultMinutesBefore,
         });
         reference = created.reference;
         token = created.ticketToken;
-        persistedOnServer = true;
+        finalStaffId = created.staffId;
+        finalStylist = created.stylist;
+        finalServiceLabel = created.serviceName;
+        finalDuration = created.durationMinutes;
+        finalPrice = created.priceXof;
+        startsAtIso = created.startsAt;
+        endsAtIso = created.endsAt;
       } catch (err) {
         const message =
           err instanceof Error && err.message
             ? err.message
-            : "Ce créneau n’est plus disponible. Choisissez-en un autre.";
+            : "Ce créneau vient d’être pris. Choisissez-en un autre.";
         setError(message);
         setSubmitting(false);
         return;
@@ -733,10 +819,11 @@ export function SalonPublic() {
       salonCode: salon.code,
       salonName: salon.name,
       serviceId: service.id,
-      serviceName: serviceLabel,
-      duration: effectiveDuration,
-      price: service.price,
-      stylist: assignedStylist,
+      serviceName: finalServiceLabel,
+      duration: finalDuration,
+      price: finalPrice,
+      staffId: finalStaffId,
+      stylist: finalStylist,
       date,
       time,
       clientName: trimmedName,
@@ -753,39 +840,37 @@ export function SalonPublic() {
     saveGuestContact(trimmedName, phone.trim());
     addNotification({
       title: "Nouveau ticket confirmé",
-      body: `${newBooking.clientName} · ${serviceLabel} avec ${assignedStylist} le ${formatDateFr(date)} à ${time}.`,
+      body: `${newBooking.clientName} · ${finalServiceLabel} avec ${finalStylist} le ${formatDateFr(date)} à ${time}.`,
       audience: "salon",
       salonCode: salon.code,
       kind: "booking_reminder",
       targetUrl: "/gestion",
     });
 
-    const startsAtIso = `${date}T${time}:00.000Z`;
-    const endsAtIso = new Date(new Date(startsAtIso).getTime() + effectiveDuration * 60_000).toISOString();
-    void whatsappOptIn;
-    void persistedOnServer;
-    void defaultMinutesBefore;
+    const ticketPayload = {
+      reference,
+      token,
+      salonCode: salon.code,
+      salonName: salon.name,
+      salonAddress: salon.address || salon.city,
+      serviceName: finalServiceLabel,
+      duration: finalDuration,
+      price: finalPrice,
+      staffId: finalStaffId,
+      stylist: finalStylist,
+      startsAt: startsAtIso,
+      endsAt: endsAtIso,
+      clientName: trimmedName,
+      clientPhone: phone.trim(),
+      status: "confirmed",
+      savedAt: new Date().toISOString(),
+    };
     try {
-      localStorage.setItem(
-        LAST_TICKET_KEY,
-        JSON.stringify({
-          reference,
-          token,
-          salonCode: salon.code,
-          salonName: salon.name,
-          salonAddress: salon.address || salon.city,
-          serviceName: serviceLabel,
-          duration: effectiveDuration,
-          price: service.price,
-          stylist: assignedStylist,
-          startsAt: startsAtIso,
-          endsAt: endsAtIso,
-          clientName: trimmedName,
-          clientPhone: phone.trim(),
-          status: "confirmed",
-          savedAt: new Date().toISOString(),
-        }),
-      );
+      localStorage.setItem(LAST_TICKET_KEY, JSON.stringify(ticketPayload));
+      const cacheRaw = localStorage.getItem("nalia-tickets-cache-v1");
+      const cache = cacheRaw ? (JSON.parse(cacheRaw) as Record<string, typeof ticketPayload>) : {};
+      cache[reference.toUpperCase()] = ticketPayload;
+      localStorage.setItem("nalia-tickets-cache-v1", JSON.stringify(cache));
     } catch {
       // ignore storage errors
     }
@@ -843,6 +928,17 @@ export function SalonPublic() {
           <ArrowLeft size={16} aria-hidden="true" /> Tous les salons
         </Link>
 
+        <div className="salon-hero-banner" aria-label={`Ambiance ${salon.name}`}>
+          <img
+            src={photos[0]?.imageUrl || "/editorial/hero-salon.jpg"}
+            alt={photos[0]?.title || `Intérieur du salon ${salon.name}`}
+            loading="eager"
+            decoding="async"
+            referrerPolicy="no-referrer"
+          />
+          <div className="salon-hero-banner-scrim" aria-hidden="true" />
+        </div>
+
         <section className="salon-cover">
           <div className={`salon-monogram ${sanitizeSafeUrl(salon.logoUrl) ? "salon-monogram-has-logo" : ""}`}>
             {sanitizeSafeUrl(salon.logoUrl) ? (
@@ -877,7 +973,7 @@ export function SalonPublic() {
         <nav className="salon-step-strip" aria-label="Étapes de réservation">
           <button
             type="button"
-            className={`salon-step-item ${!time ? "salon-step-active" : "salon-step-done"}`}
+            className={`salon-step-item ${!service ? "salon-step-active" : "salon-step-done"}`}
             onClick={() => document.getElementById("services-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
           >
             <span className="salon-step-num">{service ? <Check size={12} aria-hidden="true" /> : "1"}</span>
@@ -887,19 +983,28 @@ export function SalonPublic() {
           <button
             type="button"
             className={`salon-step-item ${service && !time ? "salon-step-active" : time ? "salon-step-done" : ""}`}
-            onClick={() => document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+            onClick={() => document.getElementById("stylist-picker-section")?.scrollIntoView({ behavior: "smooth", block: "center" })}
           >
             <span className="salon-step-num">{time ? <Check size={12} aria-hidden="true" /> : "2"}</span>
-            <span>Horaire</span>
+            <span>Gérante</span>
+          </button>
+          <span className="salon-step-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`salon-step-item ${service && !time ? "salon-step-active" : time ? "salon-step-done" : ""}`}
+            onClick={() => document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          >
+            <span className="salon-step-num">{time ? <Check size={12} aria-hidden="true" /> : "3"}</span>
+            <span>Créneau</span>
           </button>
           <span className="salon-step-sep" aria-hidden="true" />
           <button
             type="button"
             className={`salon-step-item ${canConfirmNow ? "salon-step-active" : ""}`}
-            onClick={() => document.getElementById("booking-name-input")?.focus()}
+            onClick={() => document.getElementById("booking-confirm-btn")?.scrollIntoView({ behavior: "smooth", block: "center" })}
           >
-            <span className="salon-step-num">3</span>
-            <span>Ticket</span>
+            <span className="salon-step-num">4</span>
+            <span>Confirmer</span>
           </button>
         </nav>
 
@@ -1022,7 +1127,7 @@ export function SalonPublic() {
                       <button
                         type="button"
                         key={photo.id}
-                        className={`public-photo-card photo-selectable ${selectedHairstyle?.title === photo.title ? "photo-selected" : ""}`}
+                        className={`public-photo-card photo-selectable ${selectedHairstyle?.photoId === photo.id ? "photo-selected" : ""}`}
                         onClick={() => chooseHairstyle(photo)}
                       >
                         <img
@@ -1088,29 +1193,29 @@ export function SalonPublic() {
             )}
 
             {salonManagers.length > 0 && (
-              <div className="stylist-picker">
+              <div className="stylist-picker" id="stylist-picker-section">
                 <span className="picker-label">
-                  <User size={15} aria-hidden="true" /> Gérante souhaitée
+                  <User size={15} aria-hidden="true" /> Gérante
                 </span>
                 <div className="stylist-chips">
                   <button
                     type="button"
-                    className={selectedStylist === "any" ? "stylist-chip-active" : ""}
+                    className={selectedStaffId === "any" ? "stylist-chip-active" : ""}
                     onClick={() => {
-                      setSelectedStylist("any");
+                      setSelectedStaffId("any");
                       setTime("");
                       setError("");
                     }}
                   >
-                    Première libre
+                    Peu importe
                   </button>
                   {salonManagers.map(manager => (
                     <button
                       type="button"
                       key={manager.id}
-                      className={selectedStylist === manager.name ? "stylist-chip-active" : ""}
+                      className={selectedStaffId === manager.id ? "stylist-chip-active" : ""}
                       onClick={() => {
-                        setSelectedStylist(manager.name);
+                        setSelectedStaffId(manager.id);
                         setTime("");
                         setError("");
                       }}
@@ -1174,36 +1279,54 @@ export function SalonPublic() {
             )}
 
             <form className="booking-form" onSubmit={handleFormSubmit} noValidate>
-              <label htmlFor="booking-name-input">
-                Votre prénom
-                <input
-                  id="booking-name-input"
-                  required
-                  autoComplete="given-name"
-                  placeholder="Ex. Aminata"
-                  value={name}
-                  onChange={event => {
-                    setName(event.target.value);
-                    if (error) setError("");
-                  }}
-                />
-              </label>
-              <label htmlFor="booking-phone-input">
-                Votre téléphone
-                <input
-                  id="booking-phone-input"
-                  required
-                  type="tel"
-                  inputMode="tel"
-                  autoComplete="tel"
-                  placeholder="77 000 00 00"
-                  value={phone}
-                  onChange={event => {
-                    setPhone(event.target.value);
-                    if (error) setError("");
-                  }}
-                />
-              </label>
+              {!editingContact && name.trim().length >= 2 && phone.replace(/\D/g, "").length >= 8 ? (
+                <div className="nalia-recap-box flex items-center justify-between gap-3">
+                  <div>
+                    <span className="eyebrow">Mémorisé sur cet appareil</span>
+                    <div className="text-sm font-semibold">{name.trim()} · {phone.trim()}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="button button-quiet button-small"
+                    onClick={() => setEditingContact(true)}
+                  >
+                    Modifier
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <label htmlFor="booking-name-input">
+                    Votre prénom
+                    <input
+                      id="booking-name-input"
+                      required
+                      autoComplete="given-name"
+                      placeholder="Ex. Aminata"
+                      value={name}
+                      onChange={event => {
+                        setName(event.target.value);
+                        if (error) setError("");
+                      }}
+                    />
+                  </label>
+                  <label htmlFor="booking-phone-input">
+                    Votre téléphone
+                    <input
+                      id="booking-phone-input"
+                      required
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="tel"
+                      placeholder="77 000 00 00"
+                      value={phone}
+                      onChange={event => {
+                        setPhone(event.target.value);
+                        if (error) setError("");
+                      }}
+                    />
+                  </label>
+                </>
+              )}
               <label className="nalia-reminder-optin">
                 <input
                   type="checkbox"
@@ -1221,20 +1344,24 @@ export function SalonPublic() {
                   {error}
                 </p>
               )}
-              {service && time && (
+              {service && (
                 <div className="nalia-recap-box" aria-label="Récapitulatif">
-                  <span className="eyebrow">Récapitulatif</span>
+                  <span className="eyebrow">Avant de confirmer</span>
                   <div>
-                    <span>{service.name}</span>
+                    <span>{selectedHairstyle ? `${service.name} · ${selectedHairstyle.title}` : service.name}</span>
                     <b className="nalia-tabular">{formatMoney(service.price)}</b>
                   </div>
                   <small className="nalia-tabular">
-                    {formatDateFr(date)} à {time} · {formatDuration(effectiveDuration)} ·{" "}
-                    {selectedStylist === "any" ? "Première gérante libre" : selectedStylist}
+                    Durée : {formatDuration(effectiveDuration)}
+                    {time && endTimeLabel
+                      ? ` · ${formatDateFr(date)} de ${time} à ${endTimeLabel}`
+                      : " · Choisissez une heure"}
+                    {` · ${selectedStylist === "any" ? "Peu importe (1re libre)" : selectedStylist}`}
                   </small>
                 </div>
               )}
               <button
+                id="booking-confirm-btn"
                 className="button button-primary button-wide nalia-desktop-confirm"
                 type="submit"
                 disabled={submitting || !service}
@@ -1243,7 +1370,7 @@ export function SalonPublic() {
                 <ArrowRight size={17} aria-hidden="true" />
               </button>
               <p className="privacy-note">
-                Aucun compte requis · Paiement sur place au salon · Votre ticket QR reste disponible hors ligne.
+                Aucun compte requis · Code PIN proposé après réservation · Ticket QR lisible hors ligne.
               </p>
             </form>
           </aside>
@@ -1255,8 +1382,8 @@ export function SalonPublic() {
         <div className="nalia-sticky-cta-summary">
           <b>{service ? formatMoney(service.price) : "Réservation"}</b>
           <span>
-            {time
-              ? `${formatDateFr(date, { weekday: "short", day: "numeric", month: "short" })} · ${time}`
+            {time && endTimeLabel
+              ? `${time} → ${endTimeLabel} · ${formatDuration(effectiveDuration)}`
               : service
                 ? formatDuration(effectiveDuration)
                 : "Sans compte"}

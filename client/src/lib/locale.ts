@@ -116,6 +116,18 @@ export function formatDuration(minutes: number): string {
 }
 
 /**
+ * Compute end time HH:mm from a start HH:mm and duration in minutes.
+ */
+export function formatEndTime(startHHmm: string, durationMinutes: number): string {
+  if (!/^\d{2}:\d{2}$/.test(startHHmm)) return "";
+  const [h, m] = startHHmm.split(":").map(Number);
+  const total = ((h * 60 + m + Math.max(0, Math.round(durationMinutes))) % 1440 + 1440) % 1440;
+  const endH = Math.floor(total / 60);
+  const endM = total % 60;
+  return `${String(endH).padStart(2, "0")}:${String(endM).padStart(2, "0")}`;
+}
+
+/**
  * Build upcoming selectable calendar days anchored in Africa/Dakar.
  */
 export function getUpcomingDakarDays(count = 7) {

@@ -32,6 +32,60 @@ type EditorialLook = {
 
 const EDITORIAL_LOOKS: EditorialLook[] = [
   {
+    id: "gallery-tresses-stitch-box-braids",
+    title: "Tresses stitch & box braids longues",
+    category: "Tresses",
+    serviceType: "coiffure",
+    durationLabel: "4 h – 5 h estimées",
+    imageUrl: "/gallery/tresses-stitch-box-braids-longues.png",
+    note: "Base stitch braids nette prolongée par des longueurs fines et brillantes.",
+  },
+  {
+    id: "gallery-nattes-couchees-vagues",
+    title: "Nattes couchées motifs vagues",
+    category: "Nattes",
+    serviceType: "coiffure",
+    durationLabel: "1 h 30 – 2 h 30 estimées",
+    imageUrl: "/gallery/nattes-couchees-motifs-vagues.png",
+    note: "Tracé courbe graphique en relief avec finitions soignées sur le contour.",
+  },
+  {
+    id: "gallery-vanilles-homme-twists",
+    title: "Vanilles homme (two-strand twists)",
+    category: "Homme",
+    serviceType: "coiffure",
+    durationLabel: "1 h 30 – 2 h estimées",
+    imageUrl: "/gallery/vanilles-homme-twists.png",
+    note: "Vanilles épaisses régulières et tracé carré structuré pour un rendu naturel.",
+  },
+  {
+    id: "gallery-nattes-collees-homme-degrade",
+    title: "Nattes collées homme & dégradé",
+    category: "Homme",
+    serviceType: "coiffure",
+    durationLabel: "1 h – 1 h 30 estimées",
+    imageUrl: "/gallery/nattes-collees-homme-degrade.png",
+    note: "Cornrows droits plaqués associés à un contour net et un dégradé propre.",
+  },
+  {
+    id: "gallery-trace-geometrique-knotless",
+    title: "Tracé géométrique & nattes knotless",
+    category: "Tresses",
+    serviceType: "coiffure",
+    durationLabel: "3 h – 4 h 30 estimées",
+    imageUrl: "/gallery/trace-geometrique-knotless.png",
+    note: "Quadrillage précis sans tension excessive à la racine pour un fini léger.",
+  },
+  {
+    id: "gallery-nattes-zigzag-freestyle",
+    title: "Nattes collées zig-zag & motifs",
+    category: "Nattes",
+    serviceType: "coiffure",
+    durationLabel: "1 h – 2 h estimées",
+    imageUrl: "/gallery/nattes-zigzag-freestyle.png",
+    note: "Nattes freestyle en zig-zag à la racine, idéales pour enfant comme adulte.",
+  },
+  {
     id: "editorial-braids",
     title: "Tresses knotless & finitions soignées",
     category: "Tresses",
@@ -110,7 +164,8 @@ export default function GalleryPublic() {
       if (!normalizedQuery) return true;
       return (
         item.title.toLowerCase().includes(normalizedQuery) ||
-        item.category.toLowerCase().includes(normalizedQuery)
+        item.category.toLowerCase().includes(normalizedQuery) ||
+        item.note.toLowerCase().includes(normalizedQuery)
       );
     });
   }, [filter, normalizedQuery]);
@@ -186,7 +241,7 @@ export default function GalleryPublic() {
           </label>
         </section>
 
-        {hasLivePhotos ? (
+        {hasLivePhotos && (
           filteredPhotos.length > 0 ? (
             <section className="public-gallery-grid" aria-label="Réalisations des salons">
               {filteredPhotos.map(photo => (
@@ -231,30 +286,37 @@ export default function GalleryPublic() {
               ))}
             </section>
           ) : (
-            <section className="public-empty-state">
-              <Images size={24} />
-              <h2>Aucune réalisation ne correspond à cette recherche</h2>
-              <p>Essayez un autre mot-clé ou réinitialisez les filtres.</p>
-              <button
-                type="button"
-                className="button button-secondary button-small"
-                onClick={() => {
-                  setFilter("all");
-                  setQuery("");
-                }}
-              >
-                Afficher toute la galerie
-              </button>
-            </section>
+            filteredEditorial.length === 0 && (
+              <section className="public-empty-state">
+                <Images size={24} />
+                <h2>Aucune réalisation ne correspond à cette recherche</h2>
+                <p>Essayez un autre mot-clé ou réinitialisez les filtres.</p>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => {
+                    setFilter("all");
+                    setQuery("");
+                  }}
+                >
+                  Afficher toute la galerie
+                </button>
+              </section>
+            )
           )
-        ) : (
-          <section className="public-editorial-section" aria-label="Inspiration éditoriale">
+        )}
+
+        {filteredEditorial.length > 0 ? (
+          <section
+            className={hasLivePhotos ? "public-editorial-section mt-9" : "public-editorial-section"}
+            aria-label="Inspiration & modèles de coiffures"
+          >
             <div className="public-editorial-banner">
               <Sparkles size={16} />
               <span>
-                <b>Inspiration éditoriale</b> — Aucune photo de salon validé n’est encore publiée
-                sur cet appareil. Les salons ajoutent leurs propres réalisations, tarifs et durées
-                depuis leur espace professionnel.
+                <b>Modèles &amp; inspirations</b> — {hasLivePhotos
+                  ? "Découvrez aussi notre sélection de références coiffure et maquillage à demander dans votre salon."
+                  : "Sélection de styles coiffure et maquillage avec durées estimées. Les salons ajoutent aussi leurs propres réalisations dès leur inscription."}
               </span>
             </div>
             <div className="public-gallery-grid">
@@ -268,7 +330,7 @@ export default function GalleryPublic() {
                       referrerPolicy="no-referrer"
                     />
                     <span className="public-media-duration">
-                      <Scissors size={12} /> Inspiration éditoriale
+                      <Scissors size={12} /> {item.category}
                     </span>
                   </div>
                   <div className="public-gallery-body">
@@ -294,6 +356,24 @@ export default function GalleryPublic() {
               ))}
             </div>
           </section>
+        ) : (
+          !hasLivePhotos && (
+            <section className="public-empty-state">
+              <Images size={24} />
+              <h2>Aucun modèle ne correspond à cette recherche</h2>
+              <p>Essayez un autre mot-clé ou réinitialisez les filtres.</p>
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                onClick={() => {
+                  setFilter("all");
+                  setQuery("");
+                }}
+              >
+                Afficher toute la galerie
+              </button>
+            </section>
+          )
         )}
       </main>
       <Footer />

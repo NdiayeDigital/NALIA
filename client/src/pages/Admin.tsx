@@ -1587,11 +1587,11 @@ function AdminConsole({
                 <div style={{ width: "100%", height: 240, marginTop: 12 }}>
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={dashboardStats.sixMonthSeries} margin={{ top: 10, right: 8, left: -12, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#e9e1da" />
-                      <XAxis dataKey="month" tick={{ fill: "#584e53", fontSize: 12 }} />
-                      <YAxis tick={{ fill: "#584e53", fontSize: 11 }} tickFormatter={v => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))} />
+                      <CartesianGrid strokeDasharray="3 3" stroke="#EADDD6" />
+                      <XAxis dataKey="month" tick={{ fill: "#6F5A52", fontSize: 12 }} />
+                      <YAxis tick={{ fill: "#6F5A52", fontSize: 11 }} tickFormatter={v => (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v))} />
                       <Tooltip formatter={val => [formatMoney(Number(Array.isArray(val) ? val[0] : (val ?? 0))), "Revenu validé"]} />
-                      <Area type="monotone" dataKey="revenue" stroke="#3b2438" fill="#e9d8d0" strokeWidth={2.5} />
+                      <Area type="monotone" dataKey="revenue" stroke="#2B2220" fill="#F3DCD3" strokeWidth={2.5} />
                     </AreaChart>
                   </ResponsiveContainer>
                 </div>
