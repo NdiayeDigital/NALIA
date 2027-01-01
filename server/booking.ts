@@ -511,6 +511,11 @@ export async function updateBookingStatusByAdmin(
 
 export async function registerSalonInDb(input: {
   ownerUserId: number;
+  ownerOpenId?: string;
+  ownerName?: string | null;
+  ownerEmail?: string | null;
+  ownerPhone?: string | null;
+  ownerLoginMethod?: string | null;
   name: string;
   city: string;
   address: string;
@@ -518,13 +523,14 @@ export async function registerSalonInDb(input: {
   plan: "free" | "monthly" | "annual";
   description?: string;
 }) {
-  const cleanName = input.name.trim();
-  const cleanCity = input.city.trim();
-  const cleanAddress = input.address.trim();
-  const cleanPhone = input.phone.trim();
-  const cleanDescription =
+  const cleanName = input.name.trim().slice(0, 160);
+  const cleanCity = input.city.trim().slice(0, 100);
+  const cleanAddress = input.address.trim().slice(0, 255);
+  const cleanPhone = input.phone.trim().slice(0, 32);
+  const cleanDescription = (
     input.description?.trim() ||
-    "Votre prochain rendez-vous, dans un espace pensé pour vous.";
+    "Votre prochain rendez-vous, dans un espace pensé pour vous."
+  ).slice(0, 1000);
 
   if (cleanName.length < 2) throw new Error("NAME_INVALID");
   if (cleanCity.length < 2) throw new Error("CITY_INVALID");
@@ -580,7 +586,7 @@ export async function registerSalonInDb(input: {
       salonCode: publicCode,
       kind: "system",
       targetUrl: "/#admin",
-    });
+    }).catch(() => undefined);
 
     return {
       id: salon.id,
@@ -610,6 +616,69 @@ export async function registerSalonInDb(input: {
     };
   }
 
+  // Ensure the owner user row really exists in PostgreSQL (prevents 23503 FK errors
+  // for Supabase Auth sessions or accounts whose earlier DB sync had failed).
+  let resolvedOwnerId: number | null = null;
+  const cleanOpenId = input.ownerOpenId?.trim().slice(0, 64);
+  if (cleanOpenId) {
+    const existingByOpenId = await db
+      .select({ id: users.id, accountType: users.accountType })
+      .from(users)
+      .where(eq(users.openId, cleanOpenId))
+      .limit(1);
+    if (existingByOpenId[0]) {
+      resolvedOwnerId = existingByOpenId[0].id;
+      if (existingByOpenId[0].accountType !== "salon") {
+        await db
+          .update(users)
+          .set({ accountType: "salon", updatedAt: new Date() })
+          .where(eq(users.id, resolvedOwnerId))
+          .catch(() => undefined);
+      }
+    } else {
+      const candidatePhone = (input.ownerPhone || cleanPhone || "").trim().slice(0, 32) || null;
+      const baseValues = {
+        openId: cleanOpenId,
+        name: (input.ownerName?.trim() || cleanName).slice(0, 120),
+        email: input.ownerEmail?.trim().slice(0, 320) || null,
+        accountType: "salon" as const,
+        accountStatus: "active" as const,
+        loginMethod: (input.ownerLoginMethod?.trim() || "phone").slice(0, 64),
+        role: "user" as const,
+        lastSignedIn: new Date(),
+      };
+      try {
+        await db
+          .insert(users)
+          .values({ ...baseValues, phone: candidatePhone })
+          .onConflictDoNothing({ target: users.openId });
+      } catch {
+        // Retry without phone if another user already holds that unique phone index
+        await db
+          .insert(users)
+          .values({ ...baseValues, phone: null })
+          .onConflictDoNothing({ target: users.openId });
+      }
+      const createdByOpenId = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.openId, cleanOpenId))
+        .limit(1);
+      resolvedOwnerId = createdByOpenId[0]?.id ?? null;
+    }
+  } else if (Number.isInteger(input.ownerUserId) && input.ownerUserId > 0) {
+    const existingById = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, input.ownerUserId))
+      .limit(1);
+    resolvedOwnerId = existingById[0]?.id ?? null;
+  }
+
+  if (!resolvedOwnerId) {
+    throw new Error("OWNER_NOT_FOUND");
+  }
+
   let publicCode = makeSalonCode();
   for (let attempt = 0; attempt < 5; attempt++) {
     const existing = await db
@@ -625,7 +694,7 @@ export async function registerSalonInDb(input: {
     const insertedSalons = await tx
       .insert(salons)
       .values({
-        ownerUserId: input.ownerUserId,
+        ownerUserId: resolvedOwnerId,
         name: cleanName,
         publicCode,
         description: cleanDescription,
@@ -656,7 +725,7 @@ export async function registerSalonInDb(input: {
       .insert(salonMembers)
       .values({
         salonId: salon.id,
-        userId: input.ownerUserId,
+        userId: resolvedOwnerId,
         role: "principal",
         active: true,
       })
@@ -698,7 +767,7 @@ export async function registerSalonInDb(input: {
     salonCode: publicCode,
     kind: "system",
     targetUrl: "/#admin",
-  });
+  }).catch(() => undefined);
 
   return {
     id: created.salon.id,

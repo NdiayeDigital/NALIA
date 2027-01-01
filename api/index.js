@@ -2018,11 +2018,11 @@ async function updateBookingStatusByAdmin(reference, status) {
   return { success: true, reference: updated[0].reference, status: updated[0].status };
 }
 async function registerSalonInDb(input) {
-  const cleanName = input.name.trim();
-  const cleanCity = input.city.trim();
-  const cleanAddress = input.address.trim();
-  const cleanPhone = input.phone.trim();
-  const cleanDescription = input.description?.trim() || "Votre prochain rendez-vous, dans un espace pens\xE9 pour vous.";
+  const cleanName = input.name.trim().slice(0, 160);
+  const cleanCity = input.city.trim().slice(0, 100);
+  const cleanAddress = input.address.trim().slice(0, 255);
+  const cleanPhone = input.phone.trim().slice(0, 32);
+  const cleanDescription = (input.description?.trim() || "Votre prochain rendez-vous, dans un espace pens\xE9 pour vous.").slice(0, 1e3);
   if (cleanName.length < 2) throw new Error("NAME_INVALID");
   if (cleanCity.length < 2) throw new Error("CITY_INVALID");
   const requestedPlan = input.plan;
@@ -2066,7 +2066,7 @@ async function registerSalonInDb(input) {
       salonCode: publicCode3,
       kind: "system",
       targetUrl: "/#admin"
-    });
+    }).catch(() => void 0);
     return {
       id: salon.id,
       ownerUserId: input.ownerUserId,
@@ -2094,6 +2094,42 @@ async function registerSalonInDb(input) {
       ]
     };
   }
+  let resolvedOwnerId = null;
+  const cleanOpenId = input.ownerOpenId?.trim().slice(0, 64);
+  if (cleanOpenId) {
+    const existingByOpenId = await db.select({ id: users.id, accountType: users.accountType }).from(users).where(eq5(users.openId, cleanOpenId)).limit(1);
+    if (existingByOpenId[0]) {
+      resolvedOwnerId = existingByOpenId[0].id;
+      if (existingByOpenId[0].accountType !== "salon") {
+        await db.update(users).set({ accountType: "salon", updatedAt: /* @__PURE__ */ new Date() }).where(eq5(users.id, resolvedOwnerId)).catch(() => void 0);
+      }
+    } else {
+      const candidatePhone = (input.ownerPhone || cleanPhone || "").trim().slice(0, 32) || null;
+      const baseValues = {
+        openId: cleanOpenId,
+        name: (input.ownerName?.trim() || cleanName).slice(0, 120),
+        email: input.ownerEmail?.trim().slice(0, 320) || null,
+        accountType: "salon",
+        accountStatus: "active",
+        loginMethod: (input.ownerLoginMethod?.trim() || "phone").slice(0, 64),
+        role: "user",
+        lastSignedIn: /* @__PURE__ */ new Date()
+      };
+      try {
+        await db.insert(users).values({ ...baseValues, phone: candidatePhone }).onConflictDoNothing({ target: users.openId });
+      } catch {
+        await db.insert(users).values({ ...baseValues, phone: null }).onConflictDoNothing({ target: users.openId });
+      }
+      const createdByOpenId = await db.select({ id: users.id }).from(users).where(eq5(users.openId, cleanOpenId)).limit(1);
+      resolvedOwnerId = createdByOpenId[0]?.id ?? null;
+    }
+  } else if (Number.isInteger(input.ownerUserId) && input.ownerUserId > 0) {
+    const existingById = await db.select({ id: users.id }).from(users).where(eq5(users.id, input.ownerUserId)).limit(1);
+    resolvedOwnerId = existingById[0]?.id ?? null;
+  }
+  if (!resolvedOwnerId) {
+    throw new Error("OWNER_NOT_FOUND");
+  }
   let publicCode2 = makeSalonCode();
   for (let attempt = 0; attempt < 5; attempt++) {
     const existing = await db.select({ id: salons.id }).from(salons).where(eq5(salons.publicCode, publicCode2)).limit(1);
@@ -2102,7 +2138,7 @@ async function registerSalonInDb(input) {
   }
   const created = await db.transaction(async (tx) => {
     const insertedSalons = await tx.insert(salons).values({
-      ownerUserId: input.ownerUserId,
+      ownerUserId: resolvedOwnerId,
       name: cleanName,
       publicCode: publicCode2,
       description: cleanDescription,
@@ -2129,7 +2165,7 @@ async function registerSalonInDb(input) {
     const salon = insertedSalons[0];
     await tx.insert(salonMembers).values({
       salonId: salon.id,
-      userId: input.ownerUserId,
+      userId: resolvedOwnerId,
       role: "principal",
       active: true
     }).onConflictDoNothing();
@@ -2159,7 +2195,7 @@ async function registerSalonInDb(input) {
     salonCode: publicCode2,
     kind: "system",
     targetUrl: "/#admin"
-  });
+  }).catch(() => void 0);
   return {
     id: created.salon.id,
     ownerUserId: created.salon.ownerUserId,
@@ -4622,6 +4658,11 @@ var appRouter = router({
       try {
         return await registerSalonInDb({
           ownerUserId: Number(ctx.user.id),
+          ownerOpenId: ctx.user.openId,
+          ownerName: ctx.user.name,
+          ownerEmail: ctx.user.email,
+          ownerPhone: ctx.user.phone,
+          ownerLoginMethod: ctx.user.loginMethod,
           name: input.name,
           city: input.city,
           address: input.address,
@@ -4634,7 +4675,13 @@ var appRouter = router({
         if (msg === "NAME_INVALID" || msg === "CITY_INVALID") {
           throw new TRPCError2({ code: "BAD_REQUEST", message: "Renseignez le nom et la ville du salon." });
         }
-        throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019enregistrer ce salon." });
+        if (msg === "OWNER_NOT_FOUND") {
+          throw new TRPCError2({
+            code: "UNAUTHORIZED",
+            message: "Votre session a expir\xE9. Reconnectez-vous puis r\xE9essayez."
+          });
+        }
+        throw toSafeInternalError("publicSalon.register", error, "Impossible d\u2019enregistrer ce salon.");
       }
     })
   }),

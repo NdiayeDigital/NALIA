@@ -607,6 +607,11 @@ export const appRouter = router({
         try {
           return await registerSalonInDb({
             ownerUserId: Number(ctx.user.id),
+            ownerOpenId: ctx.user.openId,
+            ownerName: ctx.user.name,
+            ownerEmail: ctx.user.email,
+            ownerPhone: ctx.user.phone,
+            ownerLoginMethod: ctx.user.loginMethod,
             name: input.name,
             city: input.city,
             address: input.address,
@@ -619,7 +624,13 @@ export const appRouter = router({
           if (msg === "NAME_INVALID" || msg === "CITY_INVALID") {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Renseignez le nom et la ville du salon." });
           }
-          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d’enregistrer ce salon." });
+          if (msg === "OWNER_NOT_FOUND") {
+            throw new TRPCError({
+              code: "UNAUTHORIZED",
+              message: "Votre session a expiré. Reconnectez-vous puis réessayez.",
+            });
+          }
+          throw toSafeInternalError("publicSalon.register", error, "Impossible d’enregistrer ce salon.");
         }
       }),
   }),
