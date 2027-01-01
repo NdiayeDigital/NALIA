@@ -2,7 +2,6 @@ import { Link, useLocation } from "wouter";
 import {
   ArrowUpRight,
   CalendarDays,
-  Crown,
   Download,
   Home as HomeIcon,
   LogIn,

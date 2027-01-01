@@ -55,6 +55,7 @@ import {
   makeId,
   managerLimitForPlan,
   PLAN_DETAILS,
+  sanitizeSafeUrl,
   useDemo,
   WEEKDAY_LABELS,
   type BlockedRange,
@@ -213,6 +214,7 @@ function DashboardInner() {
   const [newServiceCategory, setNewServiceCategory] = useState<ServiceCategory>("coiffure");
   const [newServicePhoto, setNewServicePhoto] = useState<string>("");
   const [servicePhotoBusy, setServicePhotoBusy] = useState(false);
+  const [logoBusy, setLogoBusy] = useState(false);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState("");
@@ -267,6 +269,7 @@ function DashboardInner() {
             trialDaysRemaining: summary.salon.trialDaysRemaining ?? existing?.trialDaysRemaining,
             portfolioCategories: existing?.portfolioCategories ?? [],
             portfolioPhotos: existing?.portfolioPhotos ?? [],
+            logoUrl: existing?.logoUrl,
             services: summary.salon.services.map(srv => {
               const localSrv = existing?.services.find(ls => ls.id === srv.id);
               return {
@@ -809,6 +812,45 @@ function DashboardInner() {
     }
   };
 
+  const handleSalonLogoPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!/^image\/(jpeg|png|webp)$/i.test(file.type)) {
+      showToast("Format requis pour le logo : JPG, PNG ou WebP.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      showToast("Logo trop lourd (maximum 5 Mo).");
+      return;
+    }
+    setLogoBusy(true);
+    try {
+      const logoDataUrl = await compressLogo(file);
+      setData(prev => ({
+        ...prev,
+        salons: prev.salons.map(item =>
+          item.id === salon.id ? { ...item, logoUrl: logoDataUrl } : item,
+        ),
+      }));
+      showToast("Logo du salon enregistré ! Il s’affiche sur votre page code et QR.");
+    } catch {
+      showToast("Impossible de lire ce logo.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const removeSalonLogo = () => {
+    setData(prev => ({
+      ...prev,
+      salons: prev.salons.map(item =>
+        item.id === salon.id ? { ...item, logoUrl: undefined } : item,
+      ),
+    }));
+    showToast("Logo retiré — les initiales du salon s’affichent à nouveau.");
+  };
+
   const resetServiceForm = (categoryOverride?: ServiceCategory) => {
     setEditingServiceId(null);
     setNewServiceName("");
@@ -1331,6 +1373,45 @@ function DashboardInner() {
                       >
                         <MessageCircle size={14} aria-hidden="true" /> Partager WhatsApp
                       </a>
+                    </div>
+                  </div>
+                  <div className="salon-logo-editor" aria-label="Logo du salon">
+                    <div className="salon-logo-preview">
+                      {sanitizeSafeUrl(salon.logoUrl) ? (
+                        <img src={sanitizeSafeUrl(salon.logoUrl)} alt={`Logo de ${salon.name}`} />
+                      ) : (
+                        <span aria-hidden="true">{salon.name.slice(0, 1).toUpperCase()}</span>
+                      )}
+                    </div>
+                    <div className="salon-logo-copy">
+                      <b>Logo du salon</b>
+                      <small>Visible quand vos clientes entrent votre code ou scannent votre QR.</small>
+                      <div className="salon-logo-actions">
+                        <label
+                          className={`button button-secondary button-small ${logoBusy ? "upload-disabled" : ""}`}
+                          htmlFor="salon-logo-input"
+                        >
+                          <Upload size={14} aria-hidden="true" />{" "}
+                          {logoBusy ? "Traitement…" : salon.logoUrl ? "Changer le logo" : "Ajouter un logo"}
+                          <input
+                            id="salon-logo-input"
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={handleSalonLogoPick}
+                            disabled={logoBusy}
+                            style={{ display: "none" }}
+                          />
+                        </label>
+                        {salon.logoUrl && (
+                          <button
+                            type="button"
+                            className="button button-quiet button-small"
+                            onClick={removeSalonLogo}
+                          >
+                            <Trash2 size={13} aria-hidden="true" /> Retirer
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                   <div className="quick-actions">
@@ -2848,3 +2929,30 @@ async function compressImage(file: File): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+async function compressLogo(file: File): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const size = 256;
+  const side = Math.min(bitmap.width, bitmap.height);
+  const sx = Math.max(0, Math.round((bitmap.width - side) / 2));
+  const sy = Math.max(0, Math.round((bitmap.height - side) / 2));
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const context = canvas.getContext("2d");
+  if (!context) {
+    bitmap.close();
+    throw new Error("Canvas indisponible");
+  }
+  context.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/webp", 0.85));
+  if (!blob) throw new Error("Compression impossible");
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Lecture impossible")));
+    reader.onerror = () => reject(reader.error ?? new Error("Lecture impossible"));
+    reader.readAsDataURL(blob);
+  });
+}
+

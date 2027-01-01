@@ -97,6 +97,7 @@ export type Salon = {
   trialDaysRemaining?: number;
   portfolioCategories: string[];
   portfolioPhotos: PortfolioPhoto[];
+  logoUrl?: string;
 };
 
 export type Booking = {
@@ -266,6 +267,7 @@ export function normalizeAppData(value: unknown): AppData {
           plan: isSalonPlan(salon.plan) ? salon.plan : "free",
           portfolioCategories,
           portfolioPhotos,
+          logoUrl: sanitizeSafeUrl(salon.logoUrl),
         };
       })
     : [];
@@ -512,3 +514,64 @@ export function getLastTicketUrl(): string | null {
     return null;
   }
 }
+
+export const RECENT_SALONS_KEY = "nalia-recent-salons";
+export type RecentSalonEntry = {
+  code: string;
+  name: string;
+  city: string;
+  logoUrl?: string;
+  visitedAt: number;
+};
+
+export function readRecentSalons(): RecentSalonEntry[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(RECENT_SALONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is RecentSalonEntry =>
+          Boolean(item) && typeof item.code === "string" && typeof item.name === "string",
+      )
+      .slice(0, 4)
+      .map(item => ({
+        code: item.code.toUpperCase(),
+        name: item.name,
+        city: typeof item.city === "string" ? item.city : "",
+        logoUrl: sanitizeSafeUrl(item.logoUrl),
+        visitedAt: typeof item.visitedAt === "number" ? item.visitedAt : 0,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentSalon(salon: {
+  code: string;
+  name: string;
+  city: string;
+  logoUrl?: string;
+}) {
+  if (typeof window === "undefined" || !salon.code) return;
+  try {
+    const upper = salon.code.toUpperCase();
+    const prev = readRecentSalons().filter(item => item.code !== upper);
+    const next: RecentSalonEntry[] = [
+      {
+        code: upper,
+        name: salon.name,
+        city: salon.city,
+        logoUrl: sanitizeSafeUrl(salon.logoUrl),
+        visitedAt: Date.now(),
+      },
+      ...prev,
+    ].slice(0, 4);
+    localStorage.setItem(RECENT_SALONS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+

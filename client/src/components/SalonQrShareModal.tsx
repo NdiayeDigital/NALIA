@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { jsPDF } from "jspdf";
 import { Check, Copy, Download, FileText, Share2, X } from "lucide-react";
-import type { Salon } from "@/lib/demoStore";
+import { sanitizeSafeUrl, type Salon } from "@/lib/demoStore";
 
 type Props = {
   salon: Salon;
@@ -41,15 +41,42 @@ async function buildPosterCanvas(salon: Salon, url: string): Promise<HTMLCanvasE
   ctx.fill();
   ctx.stroke();
 
+  // Optional salon logo above name
+  const safeLogo = sanitizeSafeUrl(salon.logoUrl);
+  let titleOffsetY = 365;
+  if (safeLogo) {
+    try {
+      const logoImg = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = safeLogo;
+      });
+      ctx.save();
+      roundRect(ctx, 490, 286, 100, 100, 24);
+      ctx.clip();
+      ctx.drawImage(logoImg, 490, 286, 100, 100);
+      ctx.restore();
+      ctx.strokeStyle = "#e6dfd8";
+      ctx.lineWidth = 3;
+      roundRect(ctx, 490, 286, 100, 100, 24);
+      ctx.stroke();
+      titleOffsetY = 430;
+    } catch {
+      // Fallback without logo if CORS blocks external image
+    }
+  }
+
   // Salon name & location
   ctx.fillStyle = "#352d33";
-  ctx.font = "bold 58px Georgia, serif";
-  ctx.fillText(salon.name.slice(0, 26), 540, 365);
+  ctx.font = "bold 54px Georgia, serif";
+  ctx.fillText(salon.name.slice(0, 26), 540, titleOffsetY);
 
   ctx.fillStyle = "#7a7074";
   ctx.font = "28px sans-serif";
   const loc = [salon.address, salon.city].filter(Boolean).join(" · ").slice(0, 48);
-  ctx.fillText(loc || "Rendez-vous sur NALIA", 540, 418);
+  ctx.fillText(loc || "Rendez-vous sur NALIA", 540, titleOffsetY + 46);
 
   // QR code centered
   const qrCanvas = document.createElement("canvas");
@@ -211,6 +238,13 @@ export default function SalonQrShareModal({ salon, onClose }: Props) {
             <img src="/brand/nalia-app-icon.png" alt="NALIA" />
             <span>NALIA</span>
           </div>
+          {sanitizeSafeUrl(salon.logoUrl) && (
+            <img
+              src={sanitizeSafeUrl(salon.logoUrl)}
+              alt={`Logo ${salon.name}`}
+              className="qr-poster-logo"
+            />
+          )}
           <h3 id="qr-share-title">{salon.name}</h3>
           <p className="qr-poster-loc">{salon.city}{salon.address ? ` · ${salon.address}` : ""}</p>
           <div className="qr-poster-frame">

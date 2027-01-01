@@ -2,7 +2,6 @@ import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from "./_core/env";
 
 // Supabase/Postgres connection.
 // In serverless environments, prefer Supabase's connection pooler URI.

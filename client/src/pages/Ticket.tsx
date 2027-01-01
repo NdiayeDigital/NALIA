@@ -24,7 +24,7 @@ import { Footer, Header } from "@/components/Site";
 import { OfflineBanner, ScreenStatePanel, useNetworkStatus } from "@/components/ScreenState";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { getCandidateSlotsForDay, isSlotBlocked } from "@/lib/availability";
-import { formatDuration, formatMoney, LAST_TICKET_KEY, useDemo } from "@/lib/demoStore";
+import { formatDuration, formatMoney, LAST_TICKET_KEY, sanitizeSafeUrl, useDemo } from "@/lib/demoStore";
 import { formatDateFr, formatTimeFr, getDakarTodayIso, getUpcomingDakarDays } from "@/lib/locale";
 import { enableNotifications } from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
@@ -653,11 +653,22 @@ export default function TicketPage() {
               <span className="nalia-status-text">{statusLabel}</span>
             </div>
             <div className="ticket-shop">
-              <span className="eyebrow">Votre salon</span>
-              <h2>{display.salonName}</h2>
-              <p>
-                <MapPin size={15} aria-hidden="true" /> {display.salonAddress}
-              </p>
+              <div className="ticket-shop-head">
+                {sanitizeSafeUrl(salonForContact?.logoUrl) && (
+                  <img
+                    src={sanitizeSafeUrl(salonForContact?.logoUrl)}
+                    alt={`Logo ${display.salonName}`}
+                    className="ticket-salon-logo"
+                  />
+                )}
+                <div>
+                  <span className="eyebrow">Votre salon</span>
+                  <h2>{display.salonName}</h2>
+                  <p>
+                    <MapPin size={15} aria-hidden="true" /> {display.salonAddress}
+                  </p>
+                </div>
+              </div>
             </div>
             <div className="full-ticket-separator" aria-hidden="true">
               <span />

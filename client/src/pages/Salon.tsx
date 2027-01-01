@@ -21,13 +21,14 @@ import { useAuthSession } from "@/contexts/AuthContext";
 import QrScannerModal, { extractSalonCodeFromQr } from "@/components/QrScannerModal";
 import { readClientProfile, toggleFavoriteSalon } from "@/lib/clientProfile";
 import {
-  DEFAULT_SLOTS,
   formatDuration,
   formatMoney,
   isSalonPlan,
   LAST_TICKET_KEY,
   makeId,
   normalizeServiceCategory,
+  recordRecentSalon,
+  sanitizeSafeUrl,
   useDemo,
 } from "@/lib/demoStore";
 import {
@@ -216,6 +217,7 @@ export function SalonSearch() {
                 const hasHair = salon.services.some(s => s.category === "coiffure");
                 const hasMakeup = salon.services.some(s => s.category === "maquillage");
                 const cover = salon.portfolioPhotos[0]?.imageUrl;
+                const safeLogo = sanitizeSafeUrl(salon.logoUrl);
                 const nextSlot = getNextAvailableSlot({
                   salon,
                   managers: data.managers,
@@ -237,8 +239,24 @@ export function SalonSearch() {
                           decoding="async"
                           referrerPolicy="no-referrer"
                         />
+                      ) : safeLogo ? (
+                        <img
+                          src={safeLogo}
+                          alt={`Logo de ${salon.name}`}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                        />
                       ) : (
                         <Scissors size={28} aria-hidden="true" />
+                      )}
+                      {cover && safeLogo && (
+                        <img
+                          src={safeLogo}
+                          alt={`Logo ${salon.name}`}
+                          className="directory-logo-badge"
+                          loading="lazy"
+                        />
                       )}
                       <span className="directory-code">{salon.code}</span>
                     </div>
@@ -335,6 +353,7 @@ export function SalonPublic() {
             plan: isSalonPlan(remote.plan) ? remote.plan : (existing?.plan ?? "free"),
             portfolioCategories: existing?.portfolioCategories ?? [],
             portfolioPhotos: existing?.portfolioPhotos ?? [],
+            logoUrl: existing?.logoUrl,
             services: remote.services.map(srv => ({
               id: String(srv.id),
               name: srv.name,
@@ -374,6 +393,16 @@ export function SalonPublic() {
       active = false;
     };
   }, [code, salon, setData]);
+
+  useEffect(() => {
+    if (!salon) return;
+    recordRecentSalon({
+      code: salon.code,
+      name: salon.name,
+      city: salon.city,
+      logoUrl: salon.logoUrl,
+    });
+  }, [salon]);
 
   const days = useMemo(() => getUpcomingDakarDays(7), []);
   const [serviceId, setServiceId] = useState("");
@@ -768,8 +797,16 @@ export function SalonPublic() {
         </Link>
 
         <section className="salon-cover">
-          <div className="salon-monogram" aria-hidden="true">
-            {salon.name.slice(0, 1)}
+          <div className={`salon-monogram ${sanitizeSafeUrl(salon.logoUrl) ? "salon-monogram-has-logo" : ""}`}>
+            {sanitizeSafeUrl(salon.logoUrl) ? (
+              <img
+                src={sanitizeSafeUrl(salon.logoUrl)}
+                alt={`Logo ${salon.name}`}
+                className="salon-logo-img"
+              />
+            ) : (
+              <span aria-hidden="true">{salon.name.slice(0, 1)}</span>
+            )}
           </div>
           <div className="salon-cover-copy">
             <span className="eyebrow">Salon validé · {salon.code}</span>
@@ -789,6 +826,35 @@ export function SalonPublic() {
             <span>{isFavorite ? "Favori" : "Garder"}</span>
           </button>
         </section>
+
+        <nav className="salon-step-strip" aria-label="Étapes de réservation">
+          <button
+            type="button"
+            className={`salon-step-item ${!time ? "salon-step-active" : "salon-step-done"}`}
+            onClick={() => document.getElementById("services-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          >
+            <span className="salon-step-num">{service ? <Check size={12} aria-hidden="true" /> : "1"}</span>
+            <span>Prestation</span>
+          </button>
+          <span className="salon-step-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`salon-step-item ${service && !time ? "salon-step-active" : time ? "salon-step-done" : ""}`}
+            onClick={() => document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" })}
+          >
+            <span className="salon-step-num">{time ? <Check size={12} aria-hidden="true" /> : "2"}</span>
+            <span>Horaire</span>
+          </button>
+          <span className="salon-step-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className={`salon-step-item ${canConfirmNow ? "salon-step-active" : ""}`}
+            onClick={() => document.getElementById("booking-name-input")?.focus()}
+          >
+            <span className="salon-step-num">3</span>
+            <span>Ticket</span>
+          </button>
+        </nav>
 
         <div className="salon-content">
           <section className="salon-services" id="services-section">
