@@ -262,6 +262,9 @@ function DashboardInner() {
             description: summary.salon.description || existing?.description || "",
             plan: summary.salon.plan,
             requestedPlan: summary.salon.requestedPlan ?? summary.salon.plan,
+            trialEndsAt: summary.salon.trialEndsAt ?? existing?.trialEndsAt,
+            trialActive: summary.salon.trialActive ?? existing?.trialActive,
+            trialDaysRemaining: summary.salon.trialDaysRemaining ?? existing?.trialDaysRemaining,
             portfolioCategories: existing?.portfolioCategories ?? [],
             portfolioPhotos: existing?.portfolioPhotos ?? [],
             services: summary.salon.services.map(srv => {
@@ -1149,16 +1152,39 @@ function DashboardInner() {
         <div className="dashboard-content">
           <OfflineBanner message="Vous êtes hors ligne. Vous pouvez consulter les tickets déjà enregistrés. Reconnectez-vous pour synchroniser." />
           <PinResetBanner />
-          {salon.status === "pending" && isPrincipal && (
+          {salon.status === "approved" && effectivePlan === "free" && isPrincipal && (
             <div className="pending-banner" role="status" style={{ marginBottom: 16 }}>
               <span className="pending-dot" aria-hidden="true" />
               <div>
-                <b>Mode Gratuit actif · Paiement en attente de validation</b>
+                <b>
+                  Essai 1 mois gratuit actif · QR code déjà ouvert aux clientes
+                  {typeof salon.trialDaysRemaining === "number"
+                    ? ` (${salon.trialDaysRemaining} jour${salon.trialDaysRemaining > 1 ? "s" : ""} restant${salon.trialDaysRemaining > 1 ? "s" : ""})`
+                    : ""}
+                </b>
                 <small>
-                  Votre tableau de bord est ouvert en forfait <b>Gratuit</b> (10 clients/mois, 2 gérantes).
+                  Votre adhésion est validée automatiquement : vos clientes peuvent déjà scanner votre QR code et réserver.
+                  {salon.trialEndsAt ? ` Fin de l’essai : ${formatDate(salon.trialEndsAt)}.` : ""}
                   {requestedPlan !== "free"
-                    ? ` Votre forfait ${PLAN_DETAILS[requestedPlan].name} (${formatMoney(PLAN_DETAILS[requestedPlan].price)}${PLAN_DETAILS[requestedPlan].period}) s’activera automatiquement dès validation du paiement par l’administrateur.`
-                    : " Configurez vos prestations, votre galerie et vos gérantes dès maintenant."}
+                    ? ` Votre pack ${PLAN_DETAILS[requestedPlan].name} (${formatMoney(PLAN_DETAILS[requestedPlan].price)}${PLAN_DETAILS[requestedPlan].period}) sera activé par l’administrateur après validation de votre paiement.`
+                    : " Choisissez un pack Mensuel ou Annuel à tout moment pour continuer après votre mois offert."}
+                </small>
+              </div>
+            </div>
+          )}
+          {salon.status !== "approved" && isPrincipal && (
+            <div className="pending-banner" role="status" style={{ marginBottom: 16 }}>
+              <span className="pending-dot" aria-hidden="true" />
+              <div>
+                <b>
+                  {salon.status === "suspended"
+                    ? "Salon temporairement suspendu"
+                    : salon.status === "rejected"
+                      ? "Salon non publié"
+                      : "Activation en cours"}
+                </b>
+                <small>
+                  Contactez l’administrateur pour rétablir la visibilité publique de votre salon et de votre QR code.
                 </small>
               </div>
             </div>
@@ -1237,7 +1263,7 @@ function DashboardInner() {
                 </a>
                 <button type="button" className="dash-quick-btn" onClick={() => setUpgradeModalOpen(true)}>
                   <Crown size={16} aria-hidden="true" />{" "}
-                  <span>{salon.status === "pending" ? "Gratuit (en attente)" : PLAN_DETAILS[effectivePlan].name}</span>
+                  <span>{effectivePlan === "free" ? "Essai 1 mois" : PLAN_DETAILS[effectivePlan].name}</span>
                 </button>
               </div>
 
@@ -2193,24 +2219,30 @@ function DashboardInner() {
           salonName={salon.name}
           onSelectPlan={plan => {
             if (plan === "free") {
-              setData(prev => ({
-                ...prev,
-                salons: prev.salons.map(item => (item.id === salon.id ? { ...item, plan } : item)),
-              }));
               setUpgradeModalOpen(false);
-              showToast("Formule Gratuit maintenue.");
               return;
             }
+            void trpcClient.salonDashboard.requestPlanActivation
+              .mutate({ plan })
+              .catch(() => {
+                // Keep local notification fallback when offline
+              });
+            setData(prev => ({
+              ...prev,
+              salons: prev.salons.map(item =>
+                item.id === salon.id ? { ...item, requestedPlan: plan } : item,
+              ),
+            }));
             addNotification({
               title: `Demande d’activation ${PLAN_DETAILS[plan].name}`,
-              body: `Le salon ${salon.name} (${salon.code}) signale avoir effectué le paiement SasPay (${formatMoney(PLAN_DETAILS[plan].price)}${PLAN_DETAILS[plan].period}).`,
+              body: `Le salon ${salon.name} (${salon.code}) signale avoir effectué le paiement (${formatMoney(PLAN_DETAILS[plan].price)}${PLAN_DETAILS[plan].period}).`,
               audience: "salon",
               salonCode: salon.code,
               kind: "system",
               targetUrl: "/gestion",
             });
             setUpgradeModalOpen(false);
-            showToast("Demande envoyée ! L’administrateur activera votre formule après vérification du paiement.");
+            showToast("Demande envoyée ! L’administrateur activera votre pack après vérification du paiement.");
           }}
           onClose={() => setUpgradeModalOpen(false)}
         />
@@ -2320,9 +2352,8 @@ function UpgradePlanModal({
   onSelectPlan: (plan: SalonPlan) => void;
   onClose: () => void;
 }) {
-  const [chosen, setChosen] = useState<SalonPlan>(currentPlan === "free" ? "annual" : currentPlan);
-  const [payMethod, setPayMethod] = useState<"Wave" | "Orange Money" | "Carte bancaire">("Wave");
-  const plans: SalonPlan[] = ["free", "monthly", "annual"];
+  const [chosen, setChosen] = useState<SalonPlan>(currentPlan === "free" ? "monthly" : currentPlan);
+  const plans: SalonPlan[] = ["monthly", "annual"];
 
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
@@ -2331,9 +2362,9 @@ function UpgradePlanModal({
           <span className="eyebrow">ABONNEMENT SALON</span>
           <button type="button" onClick={onClose} aria-label="Fermer"><X size={19} /></button>
         </div>
-        <h3>Choisir la formule pour {salonName}</h3>
+        <h3>Activer votre pack pour {salonName}</h3>
         <p className="small-muted">
-          Le mode gratuit est actif par défaut. Passez à l’offre Mensuel ou Annuel (clients illimités) quand vous le souhaitez.
+          Votre adhésion est déjà validée avec 1 mois gratuit d’essai. Sélectionnez un pack payant pour que l’administrateur l’active après vérification du paiement.
         </p>
 
         <div className="upgrade-plan-list">
@@ -2377,7 +2408,7 @@ function UpgradePlanModal({
               </a>
             )}
             <small className="small-muted" style={{ display: "block", marginTop: 10 }}>
-              Une fois le paiement effectué, cliquez ci-dessous pour notifier l’administrateur et activer votre formule.
+              Une fois le paiement effectué, cliquez ci-dessous pour notifier l’administrateur et activer votre pack.
             </small>
           </div>
         )}
@@ -2389,7 +2420,7 @@ function UpgradePlanModal({
             className="button button-secondary"
             onClick={() => onSelectPlan(chosen)}
           >
-            <Crown size={15} /> {chosen === "free" ? "Rester en Gratuit" : "J’ai déjà payé"}
+            <Crown size={15} /> J’ai payé — demander l’activation
           </button>
         </div>
       </section>

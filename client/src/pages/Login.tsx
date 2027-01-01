@@ -354,7 +354,7 @@ export default function LoginPage() {
                 <h3 style={{ margin: "8px 0 4px" }}>Compte créé !</h3>
                 <p className="small-muted" style={{ margin: 0 }}>
                   Connectez-vous dès maintenant avec votre numéro et votre code PIN à 6 chiffres.
-                  Votre salon démarre en <b>forfait Gratuit</b> en attendant la validation du paiement par l’administrateur.
+                  Votre salon est validé automatiquement avec <b>1 mois gratuit d’essai</b> : votre QR code est actif immédiatement.
                 </p>
                 <button type="button" className="button button-primary button-wide nalia-touch-btn" onClick={() => switchMode("login")}>
                   Me connecter <ArrowRight size={16} />

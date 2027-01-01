@@ -7668,10 +7668,48 @@ h1, h2, h3 {
 }
 
 .hero-editorial {
-  align-items: stretch !important;
-  gap: clamp(28px, 4.5vw, 64px) !important;
+  position: relative;
+  isolation: isolate;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr) !important;
+  align-items: center !important;
+  height: auto !important;
+  gap: clamp(28px, 4vw, 56px) !important;
   padding-top: clamp(28px, 4vw, 54px) !important;
-  padding-bottom: clamp(28px, 4vw, 52px) !important;
+  padding-bottom: clamp(32px, 4vw, 56px) !important;
+  border-radius: 28px;
+}
+
+.hero-editorial::before {
+  content: "";
+  position: absolute;
+  inset: -16px 0 -10px;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 36px;
+  background:
+    radial-gradient(58% 64% at 76% 42%, rgba(168, 102, 58, 0.30) 0%, rgba(126, 70, 38, 0.14) 42%, rgba(126, 70, 38, 0) 76%),
+    radial-gradient(52% 58% at 18% 36%, rgba(198, 134, 82, 0.24) 0%, rgba(154, 92, 52, 0.08) 48%, rgba(154, 92, 52, 0) 78%),
+    radial-gradient(46% 42% at 52% 84%, rgba(112, 62, 34, 0.14) 0%, rgba(112, 62, 34, 0) 72%);
+  filter: blur(18px);
+}
+
+.hero-editorial .hero-copy {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hero-editorial .home-quick-buttons.home-quick-buttons-4 {
+  max-width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hero-editorial .home-quick-btn {
+  padding: 0 10px;
+  white-space: nowrap;
+  font-size: 12.5px;
+  justify-content: center;
 }
 
 .hero-editorial h1 {
@@ -7681,11 +7719,18 @@ h1, h2, h3 {
   line-height: 1.04;
 }
 
+.hero-editorial h1 em {
+  color: #8b4f31;
+  text-shadow: 0 6px 26px rgba(176, 108, 60, 0.24);
+}
+
 .hero-micro-meta {
   margin: 10px 0 0;
   font-size: 12px;
-  color: #74696f;
+  color: #6d5850;
   letter-spacing: 0.01em;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }
 
 .hero-editorial-media {
@@ -7693,18 +7738,24 @@ h1, h2, h3 {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  min-height: 360px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
 }
 
 .hero-photo-frame {
   position: relative;
+  width: 100%;
+  height: auto;
   border-radius: 22px;
   overflow: hidden;
   aspect-ratio: 4 / 3;
-  height: 100%;
   max-height: 500px;
-  background: #eae2da;
-  box-shadow: 0 28px 64px rgba(59, 36, 56, 0.16);
+  background: #eaded3;
+  box-shadow:
+    0 28px 66px rgba(78, 42, 24, 0.24),
+    0 0 72px rgba(186, 118, 66, 0.28),
+    inset 0 0 0 1px rgba(255, 232, 208, 0.36);
 }
 
 .hero-photo-frame img {
@@ -7722,7 +7773,9 @@ h1, h2, h3 {
 .hero-photo-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(25, 16, 24, 0.04) 40%, rgba(25, 16, 24, 0.66) 100%);
+  background:
+    radial-gradient(64% 58% at 24% 18%, rgba(224, 158, 96, 0.16) 0%, rgba(224, 158, 96, 0) 62%),
+    linear-gradient(180deg, rgba(64, 34, 18, 0.05) 38%, rgba(44, 22, 12, 0.68) 100%);
   pointer-events: none;
 }
 
@@ -7736,13 +7789,15 @@ h1, h2, h3 {
   gap: 2px;
   color: #fbf9f6;
   text-align: right;
+  max-width: 56%;
+  margin-left: auto;
 }
 
 .hero-photo-caption span {
   font-size: 11px;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: rgba(251, 249, 246, 0.82);
+  color: rgba(251, 241, 229, 0.88);
 }
 
 .hero-photo-caption strong {
@@ -7754,15 +7809,45 @@ h1, h2, h3 {
 .hero-floating-ticket {
   position: absolute;
   left: -18px;
-  bottom: 24px;
-  width: min(260px, 76%);
-  background: rgba(255, 255, 255, 0.96);
+  bottom: -24px;
+  width: min(248px, 72%);
+  background: rgba(255, 251, 246, 0.96);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid #ece3db;
+  border: 1px solid #ead8c6;
   border-radius: 16px;
   padding: 13px 14px;
-  box-shadow: 0 20px 44px rgba(59, 36, 56, 0.22);
+  box-shadow:
+    0 20px 44px rgba(72, 38, 22, 0.22),
+    0 0 34px rgba(190, 122, 70, 0.18);
+}
+
+@media (max-width: 1080px) {
+  .hero-editorial .home-quick-buttons.home-quick-buttons-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .hero-section.hero-editorial {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .hero-editorial .hero-lead,
+  .hero-editorial .code-search,
+  .hero-editorial .hero-actions,
+  .hero-editorial .home-quick-buttons.home-quick-buttons-4 {
+    width: 100%;
+    max-width: 100%;
+  }
+  .hero-editorial .hero-actions .button {
+    width: 100%;
+    justify-content: center;
+  }
+  .hero-floating-ticket {
+    left: 12px;
+    bottom: 12px;
+    width: min(240px, calc(100% - 24px));
+  }
 }
 
 .hero-ticket-top {

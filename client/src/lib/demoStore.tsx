@@ -11,7 +11,7 @@ export type SalonPlanDetails = {
   id: SalonPlan;
   name: string;
   price: number;
-  period: "/mois" | "/an";
+  period: "/1er mois" | "/mois" | "/an";
   /** null means unlimited clients */
   clientLimit: number | null;
   managerLimit: number;
@@ -23,13 +23,13 @@ export type SalonPlanDetails = {
 export const PLAN_DETAILS: Record<SalonPlan, SalonPlanDetails> = {
   free: {
     id: "free",
-    name: "Gratuit",
+    name: "1 mois gratuit",
     price: 0,
-    period: "/mois",
+    period: "/1er mois",
     clientLimit: 10,
     managerLimit: 2,
     featured: false,
-    badge: "Pour démarrer",
+    badge: "Essai offert",
   },
   monthly: {
     id: "monthly",
@@ -92,6 +92,9 @@ export type Salon = {
   services: Service[];
   plan: SalonPlan;
   requestedPlan?: SalonPlan;
+  trialEndsAt?: string;
+  trialActive?: boolean;
+  trialDaysRemaining?: number;
   portfolioCategories: string[];
   portfolioPhotos: PortfolioPhoto[];
 };

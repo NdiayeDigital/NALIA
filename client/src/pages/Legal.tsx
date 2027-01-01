@@ -158,13 +158,14 @@ export default function LegalPage() {
               <section>
                 <h2>3. Formules professionnelles</h2>
                 <ul>
-                  <li><strong>Gratuit (0 FCFA/mois) :</strong> jusqu’à 10 nouveaux clients/mois et 2 gérantes.</li>
+                  <li><strong>1 mois gratuit (essai offert) :</strong> jusqu’à 10 nouveaux clients/mois et 2 gérantes pendant 30 jours.</li>
                   <li><strong>Mensuel (4 900 FCFA/mois) :</strong> jusqu’à 100 nouveaux clients/mois et 5 gérantes.</li>
                   <li><strong>Annuel (39 900 FCFA/an) :</strong> clients illimités et jusqu’à 10 gérantes avec créneaux individuels.</li>
                 </ul>
                 <p>
-                  La publication publique d’un salon sur la plateforme est soumise à validation par l’équipe
-                  NALIA. Les prestations réservées sont réglées directement auprès du salon.
+                  L’adhésion d’un salon et son QR code sont activés automatiquement à l’inscription. L’activation
+                  des forfaits payants (Mensuel ou Annuel) est validée par l’équipe NALIA après réception du paiement.
+                  Les prestations réservées sont réglées directement auprès du salon.
                 </p>
               </section>
               <section>

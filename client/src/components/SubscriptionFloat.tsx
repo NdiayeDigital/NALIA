@@ -55,7 +55,7 @@ export default function SubscriptionFloat({
           aria-expanded="false"
         >
           <Crown size={14} />
-          <span>Mode gratuit · Passer à Pro</span>
+          <span>1 mois gratuit · Activer un pack</span>
           <ChevronUp size={14} />
         </button>
       </div>
@@ -67,7 +67,7 @@ export default function SubscriptionFloat({
       <div className="sub-float-card">
         <div className="sub-float-head">
           <span className="sub-float-badge">
-            <Sparkles size={12} /> {planName ? `Offre ${planName}` : "Mode gratuit actif"}
+            <Sparkles size={12} /> {planName ? `Essai · ${planName}` : "1 mois gratuit d’essai"}
           </span>
           <button
             type="button"

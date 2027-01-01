@@ -48,7 +48,7 @@ function SeoManager() {
     } else if (path === "/inscrire") {
       metadata = {
         title: "Inscrire mon salon | NALIA",
-        description: "Comparez les offres NALIA (Gratuit, 4 900 FCFA/mois, 39 900 FCFA/an clients illimités) puis inscrivez votre salon.",
+        description: "Profitez de 1 mois gratuit puis activez votre forfait NALIA (4 900 FCFA/mois ou 39 900 FCFA/an clients illimités).",
         noindex: false,
       };
     } else if (path === "/salon") {

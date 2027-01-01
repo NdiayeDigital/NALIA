@@ -956,31 +956,48 @@ function listMockNotifications() {
 function pushInAppNotification(input) {
   return createBroadcastNotification(input);
 }
+var TRIAL_DURATION_DAYS = 30;
+function computeTrialInfo(createdAt, plan) {
+  const start = createdAt instanceof Date ? createdAt : new Date(createdAt);
+  const startMs = Number.isNaN(start.getTime()) ? Date.now() : start.getTime();
+  const ends = new Date(startMs + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1e3);
+  const remainingMs = ends.getTime() - Date.now();
+  const trialDaysRemaining = Math.max(0, Math.ceil(remainingMs / (24 * 60 * 60 * 1e3)));
+  return {
+    trialEndsAt: ends.toISOString(),
+    trialActive: plan === "free" && remainingMs > 0,
+    trialDaysRemaining: plan === "free" ? trialDaysRemaining : 0
+  };
+}
 async function listAllSalonsForAdmin() {
   const db = await getDb();
   if (!db) {
-    return [...mockSalons].reverse().map((salon) => ({
-      id: salon.id,
-      ownerUserId: salon.ownerUserId ?? 0,
-      name: salon.name,
-      code: salon.publicCode,
-      description: salon.description ?? "",
-      city: salon.city,
-      address: salon.address ?? "",
-      phone: salon.phone ?? "",
-      status: salon.status,
-      plan: salon.plan,
-      submittedAt: (salon.createdAt ?? /* @__PURE__ */ new Date()).toISOString().slice(0, 10),
-      services: mockServices.filter((service) => service.salonId === salon.id).map((service) => ({
-        id: service.id,
-        name: service.name,
-        description: service.description ?? "",
-        category: service.category,
-        duration: service.durationMinutes,
-        price: service.priceXof,
-        active: service.active
-      }))
-    }));
+    return [...mockSalons].reverse().map((salon) => {
+      const createdAt = salon.createdAt ?? /* @__PURE__ */ new Date();
+      return {
+        id: salon.id,
+        ownerUserId: salon.ownerUserId ?? 0,
+        name: salon.name,
+        code: salon.publicCode,
+        description: salon.description ?? "",
+        city: salon.city,
+        address: salon.address ?? "",
+        phone: salon.phone ?? "",
+        status: salon.status,
+        plan: salon.plan,
+        submittedAt: createdAt.toISOString().slice(0, 10),
+        ...computeTrialInfo(createdAt, salon.plan),
+        services: mockServices.filter((service) => service.salonId === salon.id).map((service) => ({
+          id: service.id,
+          name: service.name,
+          description: service.description ?? "",
+          category: service.category,
+          duration: service.durationMinutes,
+          price: service.priceXof,
+          active: service.active
+        }))
+      };
+    });
   }
   const allSalons = await db.select().from(salons).orderBy(desc2(salons.createdAt));
   const allServices = await db.select().from(services);
@@ -996,6 +1013,7 @@ async function listAllSalonsForAdmin() {
     status: salon.status,
     plan: salon.plan,
     submittedAt: salon.createdAt.toISOString().slice(0, 10),
+    ...computeTrialInfo(salon.createdAt, salon.plan),
     services: allServices.filter((service) => service.salonId === salon.id).map((service) => ({
       id: service.id,
       name: service.name,
@@ -1011,6 +1029,11 @@ var PLAN_PRICE_XOF = {
   free: 0,
   monthly: 4900,
   annual: 39900
+};
+var PLAN_LABEL_FR = {
+  free: "1 mois gratuit d\u2019essai",
+  monthly: "Mensuel (4 900 FCFA/mois)",
+  annual: "Annuel (39 900 FCFA/an)"
 };
 async function listAllBookingsForAdmin() {
   const db = await getDb();
@@ -1143,12 +1166,14 @@ async function registerSalonInDb(input) {
   const cleanDescription = input.description?.trim() || "Votre prochain rendez-vous, dans un espace pens\xE9 pour vous.";
   if (cleanName.length < 2) throw new Error("NAME_INVALID");
   if (cleanCity.length < 2) throw new Error("CITY_INVALID");
+  const requestedPlan = input.plan;
   const db = await getDb();
   if (!db) {
     let publicCode3 = makeSalonCode();
     while (mockSalons.some((item) => item.publicCode === publicCode3)) {
       publicCode3 = makeSalonCode();
     }
+    const createdAt = /* @__PURE__ */ new Date();
     const salon = {
       id: nextMockSalonId++,
       ownerUserId: input.ownerUserId,
@@ -1158,10 +1183,10 @@ async function registerSalonInDb(input) {
       city: cleanCity,
       address: cleanAddress,
       phone: cleanPhone,
-      status: "pending",
-      plan: input.plan,
+      status: "approved",
+      plan: "free",
       stylists: [],
-      createdAt: /* @__PURE__ */ new Date()
+      createdAt
     };
     mockSalons.push(salon);
     const defaultService = {
@@ -1176,9 +1201,10 @@ async function registerSalonInDb(input) {
     };
     mockServices.push(defaultService);
     await pushInAppNotification({
-      title: "Nouveau salon en attente",
-      body: `${cleanName} (${cleanCity} \xB7 ${publicCode3}) attend la validation du paiement.`,
+      title: requestedPlan !== "free" ? `Nouveau salon \xB7 Demande forfait ${requestedPlan === "annual" ? "Annuel" : "Mensuel"}` : "Nouveau salon inscrit (essai 1 mois gratuit)",
+      body: requestedPlan !== "free" ? `${cleanName} (${cleanCity} \xB7 ${publicCode3}) est actif en essai 1 mois gratuit et demande l\u2019activation du pack ${PLAN_LABEL_FR[requestedPlan]}.` : `${cleanName} (${cleanCity} \xB7 ${publicCode3}) est actif imm\xE9diatement avec 1 mois gratuit d\u2019essai.`,
       audience: "salons",
+      salonCode: publicCode3,
       kind: "system",
       targetUrl: "/#admin"
     });
@@ -1193,7 +1219,9 @@ async function registerSalonInDb(input) {
       description: salon.description ?? "",
       status: salon.status,
       plan: salon.plan,
-      submittedAt: (salon.createdAt ?? /* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      requestedPlan,
+      ...computeTrialInfo(createdAt, salon.plan),
+      submittedAt: createdAt.toISOString().slice(0, 10),
       services: [
         {
           id: defaultService.id,
@@ -1222,8 +1250,10 @@ async function registerSalonInDb(input) {
       city: cleanCity,
       address: cleanAddress || null,
       phone: cleanPhone || null,
-      status: "pending",
-      plan: input.plan
+      // Membership is auto-approved so QR code works immediately across all devices.
+      // Only paid plan activation (monthly/annual) requires admin validation.
+      status: "approved",
+      plan: "free"
     }).returning();
     const salon = insertedSalons[0];
     await tx.insert(salonMembers).values({
@@ -1244,9 +1274,10 @@ async function registerSalonInDb(input) {
     return { salon, service: insertedServices[0] };
   });
   await pushInAppNotification({
-    title: "Nouveau salon inscrit (mode Gratuit)",
-    body: `${cleanName} (${cleanCity} \xB7 ${publicCode2}) est en mode Gratuit en attendant la validation du paiement.`,
+    title: requestedPlan !== "free" ? `Nouveau salon \xB7 Demande forfait ${requestedPlan === "annual" ? "Annuel" : "Mensuel"}` : "Nouveau salon inscrit (essai 1 mois gratuit)",
+    body: requestedPlan !== "free" ? `${cleanName} (${cleanCity} \xB7 ${publicCode2}) est actif en essai 1 mois gratuit et demande l\u2019activation du pack ${PLAN_LABEL_FR[requestedPlan]}.` : `${cleanName} (${cleanCity} \xB7 ${publicCode2}) est actif imm\xE9diatement avec 1 mois gratuit d\u2019essai.`,
     audience: "salons",
+    salonCode: publicCode2,
     kind: "system",
     targetUrl: "/#admin"
   });
@@ -1261,6 +1292,8 @@ async function registerSalonInDb(input) {
     description: created.salon.description ?? "",
     status: created.salon.status,
     plan: created.salon.plan,
+    requestedPlan,
+    ...computeTrialInfo(created.salon.createdAt, created.salon.plan),
     submittedAt: created.salon.createdAt.toISOString().slice(0, 10),
     services: [
       {
@@ -1305,6 +1338,56 @@ async function decideSalonInDb(id, status) {
     targetUrl: "/gestion"
   });
   return { success: true, id: salon.id, code: salon.publicCode, status };
+}
+async function updateSalonPlanInDb(id, plan) {
+  const db = await getDb();
+  if (!db) {
+    const salon2 = mockSalons.find((item) => item.id === id);
+    if (!salon2) throw new Error("SALON_NOT_FOUND");
+    salon2.plan = plan;
+    if (salon2.status === "pending") {
+      salon2.status = "approved";
+    }
+    const trial = computeTrialInfo(salon2.createdAt ?? /* @__PURE__ */ new Date(), salon2.plan);
+    await pushInAppNotification({
+      title: plan === "free" ? "Essai 1 mois gratuit activ\xE9" : `Forfait ${plan === "annual" ? "Annuel" : "Mensuel"} activ\xE9 !`,
+      body: plan === "free" ? `Le salon ${salon2.name} (${salon2.publicCode}) est repass\xE9 sur la formule 1 mois gratuit d\u2019essai.` : `Votre paiement est valid\xE9 : le forfait ${PLAN_LABEL_FR[plan]} est d\xE9sormais actif pour ${salon2.name} (${salon2.publicCode}).`,
+      audience: "salon",
+      salonCode: salon2.publicCode,
+      kind: "system",
+      targetUrl: "/gestion"
+    });
+    return {
+      success: true,
+      id: salon2.id,
+      code: salon2.publicCode,
+      plan: salon2.plan,
+      status: salon2.status,
+      ...trial
+    };
+  }
+  const existing = await db.select({ status: salons.status, createdAt: salons.createdAt }).from(salons).where(eq3(salons.id, id)).limit(1);
+  if (!existing[0]) throw new Error("SALON_NOT_FOUND");
+  const nextStatus = existing[0].status === "pending" ? "approved" : existing[0].status;
+  const updated = await db.update(salons).set({ plan, status: nextStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(salons.id, id)).returning();
+  const salon = updated[0];
+  if (!salon) throw new Error("SALON_NOT_FOUND");
+  await pushInAppNotification({
+    title: plan === "free" ? "Essai 1 mois gratuit activ\xE9" : `Forfait ${plan === "annual" ? "Annuel" : "Mensuel"} activ\xE9 !`,
+    body: plan === "free" ? `Le salon ${salon.name} (${salon.publicCode}) est repass\xE9 sur la formule 1 mois gratuit d\u2019essai.` : `Votre paiement est valid\xE9 : le forfait ${PLAN_LABEL_FR[plan]} est d\xE9sormais actif pour ${salon.name} (${salon.publicCode}).`,
+    audience: "salon",
+    salonCode: salon.publicCode,
+    kind: "system",
+    targetUrl: "/gestion"
+  });
+  return {
+    success: true,
+    id: salon.id,
+    code: salon.publicCode,
+    plan: salon.plan,
+    status: salon.status,
+    ...computeTrialInfo(salon.createdAt, salon.plan)
+  };
 }
 async function listPublicSalons() {
   const db = await getDb();
@@ -1365,6 +1448,23 @@ async function getPublicSalon(publicCode2) {
   if (!salon) return null;
   const serviceRows = await db.select().from(services).where(and3(eq3(services.salonId, salon.id), eq3(services.active, true)));
   return { salon, services: serviceRows };
+}
+async function getPublicSalonStatus(publicCode2) {
+  const normalizedCode = publicCode2.trim().toUpperCase();
+  const db = await getDb();
+  if (!db) {
+    const salon2 = mockSalons.find((item) => item.publicCode === normalizedCode);
+    if (!salon2) return { state: "not_found" };
+    if (salon2.status === "approved") return { state: "approved", name: salon2.name };
+    if (salon2.status === "pending") return { state: "pending", name: salon2.name };
+    return { state: "unavailable" };
+  }
+  const rows = await db.select({ status: salons.status, name: salons.name }).from(salons).where(eq3(salons.publicCode, normalizedCode)).limit(1);
+  const salon = rows[0];
+  if (!salon) return { state: "not_found" };
+  if (salon.status === "approved") return { state: "approved", name: salon.name };
+  if (salon.status === "pending") return { state: "pending", name: salon.name };
+  return { state: "unavailable" };
 }
 async function getReservedStarts(salonId, from, to) {
   const db = await getDb();
@@ -1879,6 +1979,8 @@ async function syncAccountToDb(account, salonDetails) {
           publicCode: publicCode2,
           city: salonDetails.city,
           phone: account.phone,
+          // Auto-approve membership so QR code works immediately.
+          // Self-service signup passes plan: "free" (1-month trial); admin creation passes chosen plan.
           status: targetSalonStatus,
           plan: salonDetails.plan
         });
@@ -1999,6 +2101,7 @@ async function registerPendingAccount(input) {
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
   const { salt, hash } = hashSecretPin(cleanPin);
   const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
+  const requestedPlan = input.plan ?? "free";
   const account = {
     id: nextAccountId++,
     openId,
@@ -2019,13 +2122,13 @@ async function registerPendingAccount(input) {
   const salonDetails = input.accountType === "salon" ? {
     salonName: (input.salonName?.trim() || cleanName).slice(0, 160),
     city: (input.city?.trim() || "Dakar").slice(0, 100),
-    plan: input.plan ?? "free"
+    plan: "free"
   } : void 0;
   await syncAccountToDb(account, salonDetails);
   const maskedPhone = `${normalized.slice(0, 4)}****${normalized.slice(-2)}`;
   await createBroadcastNotification({
-    title: input.accountType === "salon" ? "Nouveau salon inscrit (mode Gratuit)" : "Nouveau compte inscrit",
-    body: `${cleanName} (${maskedPhone})${salonDetails ? ` \xB7 ${salonDetails.salonName} (${salonDetails.city})` : ""} acc\xE8de en mode Gratuit en attendant la validation du paiement.`,
+    title: input.accountType === "salon" ? requestedPlan !== "free" ? `Nouveau salon \xB7 Essai 1 mois (pack ${requestedPlan === "annual" ? "Annuel" : "Mensuel"} demand\xE9)` : "Nouveau salon inscrit (essai 1 mois gratuit)" : "Nouveau compte inscrit",
+    body: `${cleanName} (${maskedPhone})${salonDetails ? ` \xB7 ${salonDetails.salonName} (${salonDetails.city})` : ""}${input.accountType === "salon" ? " est actif imm\xE9diatement en essai 1 mois gratuit." : " a cr\xE9\xE9 son compte."}`,
     audience: "salons",
     salonCode: account.salonCode ?? void 0,
     kind: "system",
@@ -3244,6 +3347,13 @@ var appRouter = router({
         }))
       };
     }),
+    checkStatus: publicProcedure.input(z2.object({ code: publicCode })).query(async ({ input }) => {
+      try {
+        return await getPublicSalonStatus(input.code);
+      } catch (error) {
+        throw toSafeInternalError("publicSalon.checkStatus", error, "Impossible de v\xE9rifier ce code salon pour le moment.");
+      }
+    }),
     reservedStarts: publicProcedure.input(z2.object({ code: publicCode, from: z2.string().datetime(), to: z2.string().datetime() })).query(async ({ input }) => {
       try {
         const value = await getPublicSalon(input.code);
@@ -3503,8 +3613,9 @@ var appRouter = router({
             status: salon.status,
             submittedAt: salon.createdAt.toISOString().slice(0, 10),
             description: salon.description ?? "",
-            plan: salon.status === "approved" ? salon.plan : "free",
+            plan: salon.plan,
             requestedPlan: salon.plan,
+            ...computeTrialInfo(salon.createdAt, salon.plan),
             portfolioCategories: [],
             portfolioPhotos: [],
             services: serviceRows.map((service) => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category }))
@@ -3515,6 +3626,29 @@ var appRouter = router({
         };
       } catch (error) {
         throw toSafeInternalError("salonDashboard.summary", error, "Impossible de charger votre tableau de bord pour le moment.");
+      }
+    }),
+    requestPlanActivation: protectedProcedure.input(z2.object({
+      plan: z2.enum(["monthly", "annual"])
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const ownerRows = await db.select({ name: salons.name, publicCode: salons.publicCode, city: salons.city }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(1);
+        const salon = ownerRows[0];
+        if (!salon) throw new TRPCError2({ code: "NOT_FOUND", message: "Aucun salon associ\xE9 \xE0 ce compte." });
+        const label = input.plan === "annual" ? "Annuel (39 900 FCFA/an)" : "Mensuel (4 900 FCFA/mois)";
+        await pushInAppNotification({
+          title: `Paiement signal\xE9 \xB7 Pack ${input.plan === "annual" ? "Annuel" : "Mensuel"}`,
+          body: `${salon.name} (${salon.city} \xB7 ${salon.publicCode}) signale avoir r\xE9gl\xE9 le forfait ${label}. Activez son pack dans l\u2019admin.`,
+          audience: "salons",
+          salonCode: salon.publicCode,
+          kind: "system",
+          targetUrl: "/#admin"
+        });
+        return { ok: true };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.requestPlanActivation", error, "Impossible d\u2019envoyer votre demande pour le moment.");
       }
     }),
     createService: protectedProcedure.input(z2.object({
@@ -3745,6 +3879,20 @@ var appRouter = router({
           throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable." });
         }
         throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre \xE0 jour ce salon." });
+      }
+    }),
+    updateSalonPlan: adminProcedure.input(z2.object({
+      id: z2.number().int().positive(),
+      plan: z2.enum(["free", "monthly", "annual"])
+    })).mutation(async ({ input }) => {
+      try {
+        return await updateSalonPlanInDb(input.id, input.plan);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "SALON_NOT_FOUND") {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable." });
+        }
+        throw toSafeInternalError("admin.updateSalonPlan", error, "Impossible d\u2019activer ce forfait pour le moment.");
       }
     }),
     listAccounts: adminProcedure.query(async () => {

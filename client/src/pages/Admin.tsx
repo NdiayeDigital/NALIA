@@ -1255,6 +1255,61 @@ function AdminConsole({
     }
   };
 
+  const activateSalonPlan = async (
+    salonId: string,
+    salonDbId: number | undefined,
+    salonName: string,
+    plan: "free" | "monthly" | "annual",
+  ) => {
+    setPaymentsError("");
+    setSendError("");
+    if (salonDbId) {
+      try {
+        const result = await trpcClient.admin.updateSalonPlan.mutate({ id: salonDbId, plan });
+        setData(prev => ({
+          ...prev,
+          salons: prev.salons.map(s =>
+            s.id === salonId || s.dbId === salonDbId
+              ? {
+                  ...s,
+                  plan: result.plan,
+                  status: result.status,
+                  trialEndsAt: result.trialEndsAt,
+                  trialActive: result.trialActive,
+                  trialDaysRemaining: result.trialDaysRemaining,
+                }
+              : s,
+          ),
+        }));
+        await Promise.all([loadSalons(), loadPayments()]);
+        flashNotice(
+          plan === "free"
+            ? `${salonName} repassé en essai 1 mois gratuit.`
+            : `Pack ${PLAN_DETAILS[plan].name} activé pour ${salonName}.`,
+        );
+        return;
+      } catch (error) {
+        if (isAdminForbiddenError(error)) {
+          onSessionExpired();
+          return;
+        }
+        const msg = extractTrpcMessage(error, "Impossible d’activer ce pack pour le moment.");
+        setPaymentsError(msg);
+        setSendError(msg);
+        return;
+      }
+    }
+    setData(prev => ({
+      ...prev,
+      salons: prev.salons.map(s => (s.id === salonId ? { ...s, plan, status: "approved" } : s)),
+    }));
+    flashNotice(
+      plan === "free"
+        ? `${salonName} repassé en essai 1 mois gratuit.`
+        : `Pack ${PLAN_DETAILS[plan].name} activé pour ${salonName}.`,
+    );
+  };
+
   const broadcast = async (event: React.FormEvent) => {
     event.preventDefault();
     setSendError("");
@@ -1568,7 +1623,7 @@ function AdminConsole({
                         <div>
                           <b>{salon.name} ({salon.code})</b>
                           <small>
-                            {salon.city} · Mode Gratuit · Demandé : {PLAN_DETAILS[salon.plan].name} ({formatMoney(PLAN_DETAILS[salon.plan].price)})
+                            {salon.city} · Essai 1 mois gratuit · Demandé : {PLAN_DETAILS[salon.plan].name} ({formatMoney(PLAN_DETAILS[salon.plan].price)})
                           </small>
                         </div>
                         <div className="reminder-actions">
@@ -1599,7 +1654,7 @@ function AdminConsole({
                   {[
                     { label: "Mensuel (5 gérantes)", count: dashboardStats.monthlyCount },
                     { label: "Annuel (10 gérantes)", count: dashboardStats.annualCount },
-                    { label: "Gratuit", count: dashboardStats.freeCount },
+                    { label: "Essai 1 mois gratuit", count: dashboardStats.freeCount },
                   ].map(item => {
                     const total = Math.max(1, dashboardStats.approvedCount);
                     const pct = Math.round((item.count / total) * 100);
@@ -1696,11 +1751,16 @@ function AdminConsole({
                     <div className="application-date">
                       {formatDate(salon.submittedAt)}
                       <span className="nalia-tabular">
-                        {salon.status === "pending"
-                          ? `Gratuit → ${PLAN_DETAILS[salon.plan].name} (${formatMoney(PLAN_DETAILS[salon.plan].price)}${PLAN_DETAILS[salon.plan].period})`
+                        {salon.plan === "free"
+                          ? `Essai 1 mois gratuit${typeof salon.trialDaysRemaining === "number" ? ` · ${salon.trialDaysRemaining} j restants` : ""}`
                           : `${PLAN_DETAILS[salon.plan].name} · ${formatMoney(PLAN_DETAILS[salon.plan].price)}${PLAN_DETAILS[salon.plan].period}`}
                       </span>
-                      {salon.subscriptionExpiresAt && (
+                      {salon.plan === "free" && salon.trialEndsAt && (
+                        <small className="nalia-meta-line" style={{ margin: "4px 0 0" }}>
+                          Fin essai : {formatDate(salon.trialEndsAt)}
+                        </small>
+                      )}
+                      {salon.plan !== "free" && salon.subscriptionExpiresAt && (
                         <small className="nalia-meta-line" style={{ margin: "4px 0 0" }}>
                           Expire le {formatDate(salon.subscriptionExpiresAt)}
                         </small>
@@ -1718,10 +1778,37 @@ function AdminConsole({
                       <span>{statusLabel(salon.status)}</span>
                       <b className="nalia-tabular">{salon.code}</b>
                     </div>
-                    <div className="application-actions">
+                    <div className="application-actions" style={{ flexWrap: "wrap" }}>
+                      {salon.plan !== "monthly" && (
+                        <button
+                          type="button"
+                          className="approve-btn"
+                          onClick={() => void activateSalonPlan(salon.id, salon.dbId, salon.name, "monthly")}
+                        >
+                          <Check size={14} aria-hidden="true" /> Activer Mensuel
+                        </button>
+                      )}
+                      {salon.plan !== "annual" && (
+                        <button
+                          type="button"
+                          className="approve-btn"
+                          onClick={() => void activateSalonPlan(salon.id, salon.dbId, salon.name, "annual")}
+                        >
+                          <Check size={14} aria-hidden="true" /> Activer Annuel
+                        </button>
+                      )}
+                      {salon.plan !== "free" && (
+                        <button
+                          type="button"
+                          className="button button-secondary button-small"
+                          onClick={() => void activateSalonPlan(salon.id, salon.dbId, salon.name, "free")}
+                        >
+                          Essai 1 mois
+                        </button>
+                      )}
                       {salon.status !== "approved" && (
                         <button type="button" className="approve-btn" onClick={() => decide(salon.id, "approved")}>
-                          <Check size={15} aria-hidden="true" /> Valider
+                          <Check size={15} aria-hidden="true" /> Réactiver
                         </button>
                       )}
                       {salon.status === "approved" && (
@@ -1940,7 +2027,7 @@ function AdminConsole({
               <div className="admin-kpi-mini">
                 <span>En attente de validation</span>
                 <b className="nalia-tabular">{formatMoney(dashboardStats.pendingRevenue)}</b>
-                <small>{dashboardStats.pendingPaymentsCount} demande{dashboardStats.pendingPaymentsCount > 1 ? "s" : ""} (en mode Gratuit)</small>
+                <small>{dashboardStats.pendingPaymentsCount} demande{dashboardStats.pendingPaymentsCount > 1 ? "s" : ""} (essai 1 mois gratuit)</small>
               </div>
               <div className="admin-kpi-mini">
                 <span>Refusés / suspendus</span>
@@ -2012,7 +2099,7 @@ function AdminConsole({
                       p.status === "validated"
                         ? "Paiement validé"
                         : p.status === "pending"
-                          ? "En attente (Gratuit)"
+                          ? "En attente (essai 1 mois)"
                           : p.salonStatus === "suspended"
                             ? "Suspendu"
                             : "Refusé";
@@ -2031,7 +2118,7 @@ function AdminConsole({
                             {p.salonCity} · {p.salonPhone || "—"} · {p.status === "validated" ? `Validé le ${formatDate(p.paidAt)}` : `Demandé le ${formatDate(p.submittedAt)}`}
                           </small>
                         </div>
-                        <div className="reminder-actions">
+                        <div className="reminder-actions" style={{ flexWrap: "wrap" }}>
                           {p.salonStatus !== "approved" && (
                             <button
                               type="button"
@@ -2039,6 +2126,24 @@ function AdminConsole({
                               onClick={() => void decideBySalonDbId(p.salonId, p.salonName, "approved")}
                             >
                               <Check size={14} aria-hidden="true" /> Valider le paiement
+                            </button>
+                          )}
+                          {p.plan !== "annual" && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => void activateSalonPlan(`salon-${p.salonId}`, p.salonId, p.salonName, "annual")}
+                            >
+                              Passer Annuel
+                            </button>
+                          )}
+                          {p.plan !== "monthly" && (
+                            <button
+                              type="button"
+                              className="button button-secondary button-small"
+                              onClick={() => void activateSalonPlan(`salon-${p.salonId}`, p.salonId, p.salonName, "monthly")}
+                            >
+                              Passer Mensuel
                             </button>
                           )}
                           {p.salonStatus === "approved" && (
@@ -2063,6 +2168,58 @@ function AdminConsole({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+
+            <div className="panel data-panel" style={{ marginTop: 18 }}>
+              <div className="panel-heading">
+                <div>
+                  <span className="eyebrow">Activer un pack vendeur</span>
+                  <h2>Salons en essai (1 mois gratuit)</h2>
+                </div>
+                <span className="small-muted nalia-tabular">
+                  {data.salons.filter(s => s.plan === "free" && s.status === "approved").length}
+                </span>
+              </div>
+              {data.salons.filter(s => s.plan === "free" && s.status === "approved").length === 0 ? (
+                <p className="notif-empty">Aucun salon en essai 1 mois gratuit actuellement.</p>
+              ) : (
+                <div className="reminder-list">
+                  {data.salons
+                    .filter(s => s.plan === "free" && s.status === "approved")
+                    .map(s => (
+                      <div className="reminder-row" key={s.id}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <b>{s.name}</b>
+                            <span className="admin-account-badge badge-pending">Essai 1 mois gratuit</span>
+                            <span className="small-muted nalia-tabular">{s.code}</span>
+                          </div>
+                          <small className="small-muted">
+                            {s.city} · {s.phone || "—"}
+                            {typeof s.trialDaysRemaining === "number" ? ` · ${s.trialDaysRemaining} j restants` : ""}
+                            {s.trialEndsAt ? ` · Fin le ${formatDate(s.trialEndsAt)}` : ""}
+                          </small>
+                        </div>
+                        <div className="reminder-actions" style={{ flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="approve-btn"
+                            onClick={() => void activateSalonPlan(s.id, s.dbId, s.name, "monthly")}
+                          >
+                            <Check size={14} aria-hidden="true" /> Activer Mensuel (4 900)
+                          </button>
+                          <button
+                            type="button"
+                            className="approve-btn"
+                            onClick={() => void activateSalonPlan(s.id, s.dbId, s.name, "annual")}
+                          >
+                            <Check size={14} aria-hidden="true" /> Activer Annuel (39 900)
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                 </div>
               )}
             </div>
@@ -2489,7 +2646,7 @@ function AdminConsole({
                             value={accPlan}
                             onChange={e => setAccPlan(e.target.value as "free" | "monthly" | "annual")}
                           >
-                            <option value="free">Gratuit</option>
+                            <option value="free">1 mois gratuit (essai)</option>
                             <option value="monthly">Mensuel (4 900 FCFA)</option>
                             <option value="annual">Annuel (39 900 FCFA)</option>
                           </select>

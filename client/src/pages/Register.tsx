@@ -26,6 +26,8 @@ export default function Register() {
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [principalPin, setPrincipalPin] = useState("");
   const [pinError, setPinError] = useState("");
+  const [submitError, setSubmitError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const formRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -52,13 +54,13 @@ export default function Register() {
       return;
     }
     setPinError("");
+    setSubmitError("");
+    setSubmitting(true);
     const pinHash = await hashPin(cleanPin);
 
-    let salonCode = makeId();
+    let salonCode = "";
     let dbId: number | undefined;
-    let initialServices: Array<{ id: string; name: string; description: string; duration: number; price: number; category: "coiffure" | "maquillage" }> = [
-      { id: `srv-${makeId().toLowerCase()}`, name: "Coupe & coiffage", description: "Prestation personnalisée.", duration: 45, price: 10000, category: "coiffure" },
-    ];
+    let initialServices: Array<{ id: string; name: string; description: string; duration: number; price: number; category: "coiffure" | "maquillage" }> = [];
     const managerId = `m-${makeId().toLowerCase()}`;
     const cleanName = name.trim();
     const cleanOwner = ownerName.trim() || user.name || "Responsable salon";
@@ -73,20 +75,26 @@ export default function Register() {
       });
       dbId = created.id;
       salonCode = created.code;
-      if (created.services.length > 0) {
-        initialServices = created.services.map(s => ({
-          id: String(s.id),
-          name: s.name,
-          description: s.description || "Prestation personnalisée.",
-          duration: s.duration,
-          price: s.price,
-          category: s.category === "maquillage" ? ("maquillage" as const) : ("coiffure" as const),
-        }));
-      }
-    } catch {
-      // Offline or DB not configured in local preview: continue with local store
+      initialServices = created.services.map(s => ({
+        id: String(s.id),
+        name: s.name,
+        description: s.description || "Prestation personnalisée.",
+        duration: s.duration,
+        price: s.price,
+        category: s.category === "maquillage" ? ("maquillage" as const) : ("coiffure" as const),
+      }));
+    } catch (err) {
+      setSubmitting(false);
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : "Impossible d’enregistrer votre salon pour le moment. Vérifiez votre connexion et réessayez.",
+      );
+      return;
     }
+    setSubmitting(false);
 
+    const defaultTrialEnds = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     const salon = {
       id: dbId ? `salon-${dbId}` : `salon-${makeId().toLowerCase()}`,
       dbId,
@@ -96,12 +104,15 @@ export default function Register() {
       address: address.trim(),
       phone: phone.trim(),
       ownerOpenId: user.openId,
-      status: "pending" as const,
+      status: "approved" as const,
       submittedAt: new Date().toISOString().slice(0, 10),
       description: "Votre prochain rendez-vous, dans un espace pensé pour vous.",
       services: initialServices,
-      plan: selectedPlan,
+      plan: "free" as SalonPlan,
       requestedPlan: selectedPlan,
+      trialEndsAt: defaultTrialEnds,
+      trialActive: true,
+      trialDaysRemaining: 30,
       portfolioCategories: ["Tresses", "Maquillage"],
       portfolioPhotos: [],
     };
@@ -139,8 +150,8 @@ export default function Register() {
     }));
 
     addNotification({
-      title: "Demande d’inscription reçue",
-      body: `${cleanName} (${salonCode}) est en attente de validation. Configurez vos offres, votre galerie et votre QR code.`,
+      title: "Salon activé · 1 mois gratuit offert",
+      body: `${cleanName} (${salonCode}) est validé automatiquement ! Votre QR code fonctionne déjà sur tous les téléphones. L’administrateur activera votre pack ${PLAN_DETAILS[selectedPlan].name} dès réception du paiement.`,
       audience: "salon",
       salonCode,
       kind: "system",
@@ -157,9 +168,9 @@ export default function Register() {
         <section className="pricing-section" aria-labelledby="pricing-title">
           <Link href="/" className="back-link"><ArrowLeft size={15} /> Retour à l’accueil</Link>
           <div className="pricing-heading">
-            <span className="eyebrow">Étape 01 / 02 · Forfait salon</span>
-            <h1 id="pricing-title">Choisissez votre forfait <em>dès l’inscription.</em></h1>
-            <p>Sélectionnez la formule adaptée à votre salon, puis créez votre espace professionnel juste en dessous.</p>
+            <span className="eyebrow">Étape 01 / 02 · 1 mois gratuit inclus</span>
+            <h1 id="pricing-title">Testez 1 mois gratuit, puis <em>choisissez votre pack.</em></h1>
+            <p>Votre adhésion et votre QR code sont validés automatiquement à l’inscription. Seule l’activation de votre paiement mensuel ou annuel est confirmée par l’administrateur.</p>
           </div>
           <div className="pricing-grid">
             {plans.map(planId => {
@@ -214,8 +225,8 @@ export default function Register() {
           <div ref={formRef} className="form-page" id="salon-registration-form">
             <div className="form-aside">
               <span className="eyebrow">Étape 02 / 02</span>
-              <h1>Votre salon mérite une journée <em>bien organisée.</em></h1>
-              <p>Dès la vérification de votre numéro et l’envoi du formulaire, vous accédez immédiatement à votre espace salon pour configurer vos offres, votre galerie et votre QR code.</p>
+              <h1>Votre salon est ouvert <em>immédiatement.</em></h1>
+              <p>Votre adhésion est validée automatiquement avec <b>1 mois gratuit d’essai</b> : vos clientes peuvent scanner votre QR code dès aujourd’hui. Votre pack {PLAN_DETAILS[selectedPlan].name} sera activé par l’administrateur après paiement.</p>
               <div className="aside-benefits">
                 <div><span><Scissors size={17} /></span><div><b>Votre vitrine en ligne</b><small>QR code imprimable en PDF ou PNG.</small></div></div>
                 <div><span><Clock3 size={17} /></span><div><b>Créneaux par gérante</b><small>Chaque gérante gère ses disponibilités.</small></div></div>
@@ -278,8 +289,11 @@ export default function Register() {
                     />
                   </label>
                   {pinError && <span className="form-message" role="alert">{pinError}</span>}
+                  {submitError && <span className="form-message" role="alert">{submitError}</span>}
                   <label className="check-label"><input type="checkbox" required /><span>J’accepte les <Link href="/cgu">CGU</Link> et je confirme être autorisé·e à inscrire ce salon.</span></label>
-                  <button className="button button-primary button-wide" type="submit">Ouvrir mon espace <ArrowRight size={16} /></button>
+                  <button className="button button-primary button-wide" type="submit" disabled={submitting}>
+                    {submitting ? "Création en cours…" : <>Ouvrir mon espace <ArrowRight size={16} /></>}
+                  </button>
                 </form>
               )}
             </div>

@@ -18,8 +18,9 @@ import {
 import { Footer, Header } from "@/components/Site";
 import { OfflineBanner } from "@/components/ScreenState";
 import QrScannerModal, { extractSalonCodeFromQr } from "@/components/QrScannerModal";
-import { formatDuration, getLastTicketUrl, LAST_TICKET_KEY, PLAN_DETAILS, useDemo } from "@/lib/demoStore";
+import { formatDuration, getLastTicketUrl, isSalonPlan, LAST_TICKET_KEY, normalizeServiceCategory, PLAN_DETAILS, useDemo } from "@/lib/demoStore";
 import { formatDateFr, formatTimeFr } from "@/lib/locale";
+import { trpcClient } from "@/lib/trpcClient";
 
 type SavedTicketPreview = {
   reference: string;
@@ -48,7 +49,8 @@ export default function Home() {
   const [codeError, setCodeError] = useState("");
   const [scannerOpen, setScannerOpen] = useState(false);
   const [, navigate] = useLocation();
-  const { data } = useDemo();
+  const { data, setData } = useDemo();
+  const [searchingCode, setSearchingCode] = useState(false);
   const ticketUrl = getLastTicketUrl() ?? "/ticket";
   const nextAppt = readNextAppointment();
 
@@ -81,7 +83,7 @@ export default function Home() {
     )
     .slice(0, 4);
 
-  const findSalon = (event: React.FormEvent) => {
+  const findSalon = async (event: React.FormEvent) => {
     event.preventDefault();
     setCodeError("");
     const cleaned = code.trim().toUpperCase();
@@ -90,11 +92,58 @@ export default function Home() {
       return;
     }
     const found = approvedSalons.find(s => s.code.toUpperCase() === cleaned);
-    if (!found) {
-      setCodeError(`Code « ${cleaned} » introuvable. Vérifiez le code du salon ou scannez son QR code.`);
+    if (found) {
+      navigate(`/salon/${encodeURIComponent(found.code)}`);
       return;
     }
-    navigate(`/salon/${encodeURIComponent(found.code)}`);
+    setSearchingCode(true);
+    try {
+      const remote = await trpcClient.publicSalon.byCode.query({ code: cleaned });
+      setData(prev => {
+        const merged = {
+          id: `salon-${remote.id}`,
+          dbId: remote.id,
+          name: remote.name,
+          code: remote.code,
+          city: remote.city,
+          address: remote.address,
+          phone: remote.phone,
+          status: "approved" as const,
+          submittedAt: new Date().toISOString().slice(0, 10),
+          description: remote.description || "",
+          plan: isSalonPlan(remote.plan) ? remote.plan : "free",
+          portfolioCategories: [],
+          portfolioPhotos: [],
+          services: remote.services.map(srv => ({
+            id: String(srv.id),
+            name: srv.name,
+            description: srv.description || "Prestation réalisée sur rendez-vous.",
+            duration: srv.duration,
+            price: srv.price,
+            category: normalizeServiceCategory(srv.category),
+            active: true,
+          })),
+        };
+        const others = prev.salons.filter(s => s.code.toUpperCase() !== remote.code.toUpperCase());
+        return { ...prev, salons: [merged, ...others] };
+      });
+      navigate(`/salon/${encodeURIComponent(remote.code)}`);
+    } catch {
+      try {
+        const status = await trpcClient.publicSalon.checkStatus.query({ code: cleaned });
+        if (status.state === "pending") {
+          setCodeError(`Le salon « ${status.name || cleaned} » est en attente de validation avant ouverture aux réservations.`);
+        } else if (status.state === "unavailable") {
+          setCodeError(`Le salon « ${cleaned} » est temporairement indisponible.`);
+        } else {
+          setCodeError(`Code « ${cleaned} » introuvable. Vérifiez le code du salon ou scannez son QR code.`);
+        }
+      } catch {
+        setCodeError(`Code « ${cleaned} » introuvable. Vérifiez votre connexion ou scannez le QR code du salon.`);
+      }
+    } finally {
+      setSearchingCode(false);
+    }
   };
 
   const handleQrDetected = (raw: string) => {
@@ -133,7 +182,7 @@ export default function Home() {
                 placeholder="Code salon"
                 aria-label="Code salon"
               />
-              <button type="submit" aria-label="Ouvrir le salon">
+              <button type="submit" disabled={searchingCode} aria-label="Ouvrir le salon">
                 <ArrowRight size={20} aria-hidden="true" />
               </button>
             </form>

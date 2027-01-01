@@ -450,6 +450,8 @@ async function syncAccountToDb(
           publicCode,
           city: salonDetails.city,
           phone: account.phone,
+          // Auto-approve membership so QR code works immediately.
+          // Self-service signup passes plan: "free" (1-month trial); admin creation passes chosen plan.
           status: targetSalonStatus,
           plan: salonDetails.plan,
         });
@@ -612,8 +614,9 @@ export async function registerPendingAccount(input: {
   const { salt, hash } = hashSecretPin(cleanPin);
   const salonCode = input.accountType === "salon" ? generateSalonPublicCode() : null;
 
-  // Accounts can log in immediately to access their dashboard on the FREE plan.
-  // Any paid salon plan stays locked in "pending" (effective plan: free) until admin validates payment.
+  // Accounts are approved immediately with a 1-month free trial ("free") for salons.
+  // Paid salon packs (monthly / annual) are activated by the administrator after payment verification.
+  const requestedPlan = input.plan ?? "free";
   const account: AccountRecord = {
     id: nextAccountId++,
     openId,
@@ -637,7 +640,7 @@ export async function registerPendingAccount(input: {
       ? {
           salonName: (input.salonName?.trim() || cleanName).slice(0, 160),
           city: (input.city?.trim() || "Dakar").slice(0, 100),
-          plan: input.plan ?? "free",
+          plan: "free" as const,
         }
       : undefined;
 
@@ -645,8 +648,13 @@ export async function registerPendingAccount(input: {
 
   const maskedPhone = `${normalized.slice(0, 4)}****${normalized.slice(-2)}`;
   await createBroadcastNotification({
-    title: input.accountType === "salon" ? "Nouveau salon inscrit (mode Gratuit)" : "Nouveau compte inscrit",
-    body: `${cleanName} (${maskedPhone})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""} accède en mode Gratuit en attendant la validation du paiement.`,
+    title:
+      input.accountType === "salon"
+        ? requestedPlan !== "free"
+          ? `Nouveau salon · Essai 1 mois (pack ${requestedPlan === "annual" ? "Annuel" : "Mensuel"} demandé)`
+          : "Nouveau salon inscrit (essai 1 mois gratuit)"
+        : "Nouveau compte inscrit",
+    body: `${cleanName} (${maskedPhone})${salonDetails ? ` · ${salonDetails.salonName} (${salonDetails.city})` : ""}${input.accountType === "salon" ? " est actif immédiatement en essai 1 mois gratuit." : " a créé son compte."}`,
     audience: "salons",
     salonCode: account.salonCode ?? undefined,
     kind: "system",

@@ -154,7 +154,7 @@ describe("notificationsHub persistence fallback", () => {
 describe("manual payment validation & admin auth", () => {
   beforeEach(() => resetRateLimitsForTest());
 
-  it("autorise la connexion immédiate à l’inscription (mode Gratuit) puis bloque immédiatement en cas de refus ou mise en attente admin", async () => {
+  it("autorise la connexion immédiate à l’inscription (essai 1 mois gratuit) puis bloque immédiatement en cas de refus ou mise en attente admin", async () => {
     const phone = "+221779990011";
     const reg = await registerPendingAccount({
       phone,
@@ -233,7 +233,7 @@ describe("manual payment validation & admin auth", () => {
 });
 
 describe("salons & bookings lifecycle + notification filtering", () => {
-  it("crée un salon en attente, le valide via admin, le publie et accepte une réservation", async () => {
+  it("valide automatiquement le salon (essai 1 mois gratuit, QR immédiat), puis permet à l’admin d’activer le pack mensuel", async () => {
     const created = await registerSalonInDb({
       ownerUserId: 42,
       name: "Atelier Dakar Test",
@@ -242,23 +242,36 @@ describe("salons & bookings lifecycle + notification filtering", () => {
       phone: "+221770001122",
       plan: "monthly",
     });
-    expect(created.status).toBe("pending");
+    expect(created.status).toBe("approved");
+    expect(created.plan).toBe("free");
+    expect(created.requestedPlan).toBe("monthly");
+    expect(created.trialActive).toBe(true);
+    expect(created.trialDaysRemaining).toBeGreaterThanOrEqual(29);
     expect(created.services.length).toBeGreaterThan(0);
 
-    // Pending salons must NOT appear in public list
-    const publicBefore = await listPublicSalons();
-    expect(publicBefore.some(s => s.code === created.code)).toBe(false);
+    // Newly registered salons are immediately visible and scannable on any phone
+    const { getPublicSalonStatus, updateSalonPlanInDb } = await import("./booking");
+    const publicImmediately = await listPublicSalons();
+    expect(publicImmediately.some(s => s.code === created.code)).toBe(true);
+    expect((await getPublicSalonStatus(created.code)).state).toBe("approved");
+    expect((await getPublicSalonStatus("NL-NOPE99")).state).toBe("not_found");
 
-    // Admin list MUST see the pending salon
+    // Admin list sees the approved salon on 1-month free trial
     const adminList = await listAllSalonsForAdmin();
-    expect(adminList.some(s => s.code === created.code && s.status === "pending")).toBe(true);
+    expect(adminList.some(s => s.code === created.code && s.status === "approved" && s.plan === "free")).toBe(true);
 
-    // Approve salon
-    const decided = await decideSalonInDb(created.id, "approved");
-    expect(decided.status).toBe("approved");
+    // Admin can suspend a salon and restore it
+    const suspended = await decideSalonInDb(created.id, "suspended");
+    expect(suspended.status).toBe("suspended");
+    expect((await getPublicSalonStatus(created.code)).state).toBe("unavailable");
+    const restored = await decideSalonInDb(created.id, "approved");
+    expect(restored.status).toBe("approved");
+    expect((await getPublicSalonStatus(created.code)).state).toBe("approved");
 
-    const publicAfter = await listPublicSalons();
-    expect(publicAfter.some(s => s.code === created.code)).toBe(true);
+    // Admin activates the paid monthly pack after payment verification
+    const activated = await updateSalonPlanInDb(created.id, "monthly");
+    expect(activated.plan).toBe("monthly");
+    expect(activated.trialActive).toBe(false);
 
     // Create a public booking for tomorrow
     const startsAt = new Date(Date.now() + 24 * 60 * 60 * 1000);

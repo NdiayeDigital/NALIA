@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useRoute } from "wouter";
 import {
   ArrowLeft,
@@ -23,8 +23,10 @@ import {
   DEFAULT_SLOTS,
   formatDuration,
   formatMoney,
+  isSalonPlan,
   LAST_TICKET_KEY,
   makeId,
+  normalizeServiceCategory,
   useDemo,
 } from "@/lib/demoStore";
 import {
@@ -299,6 +301,79 @@ export function SalonPublic() {
     [data.managers, code],
   );
 
+  const [lookupState, setLookupState] = useState<"idle" | "loading" | "pending" | "unavailable" | "not_found" | "error">("idle");
+  const [lookupSalonName, setLookupSalonName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!code || salon) {
+      setLookupState("idle");
+      return;
+    }
+    let active = true;
+    setLookupState("loading");
+    setLookupSalonName(null);
+    trpcClient.publicSalon.byCode
+      .query({ code })
+      .then(remote => {
+        if (!active || !remote) return;
+        setData(prev => {
+          const existing = prev.salons.find(s => s.code.toUpperCase() === remote.code.toUpperCase());
+          const merged = {
+            id: existing?.id ?? `salon-${remote.id}`,
+            dbId: remote.id,
+            name: remote.name,
+            code: remote.code,
+            city: remote.city,
+            address: remote.address,
+            phone: remote.phone,
+            ownerOpenId: existing?.ownerOpenId,
+            status: "approved" as const,
+            submittedAt: existing?.submittedAt ?? new Date().toISOString().slice(0, 10),
+            subscriptionExpiresAt: existing?.subscriptionExpiresAt,
+            description: remote.description || existing?.description || "",
+            plan: isSalonPlan(remote.plan) ? remote.plan : (existing?.plan ?? "free"),
+            portfolioCategories: existing?.portfolioCategories ?? [],
+            portfolioPhotos: existing?.portfolioPhotos ?? [],
+            services: remote.services.map(srv => ({
+              id: String(srv.id),
+              name: srv.name,
+              description: srv.description || "Prestation réalisée sur rendez-vous.",
+              duration: srv.duration,
+              price: srv.price,
+              category: normalizeServiceCategory(srv.category),
+              active: true,
+            })),
+          };
+          const others = prev.salons.filter(s => s.code.toUpperCase() !== remote.code.toUpperCase());
+          return { ...prev, salons: [merged, ...others] };
+        });
+        setLookupState("idle");
+      })
+      .catch(async () => {
+        if (!active) return;
+        try {
+          const status = await trpcClient.publicSalon.checkStatus.query({ code });
+          if (!active) return;
+          if (status.state === "pending") {
+            setLookupSalonName(status.name ?? null);
+            setLookupState("pending");
+          } else if (status.state === "unavailable") {
+            setLookupState("unavailable");
+          } else if (status.state === "not_found") {
+            setLookupState("not_found");
+          } else {
+            setLookupState("error");
+          }
+        } catch {
+          if (!active) return;
+          setLookupState("error");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [code, salon, setData]);
+
   const days = useMemo(() => getUpcomingDakarDays(7), []);
   const [serviceId, setServiceId] = useState("");
   const [selectedHairstyle, setSelectedHairstyle] = useState<{ title: string; durationMinutes: number } | null>(null);
@@ -409,6 +484,37 @@ export function SalonPublic() {
   }
 
   if (!salon) {
+    if (lookupState === "loading" || (lookupState === "idle" && code && isOnline)) {
+      return (
+        <div className="page-frame">
+          <Header active="find" />
+          <main className="salon-page nalia-mobile-main">
+            <ScreenStatePanel
+              kind="loading"
+              title="Recherche du salon"
+              message={`Nous vérifions le code « ${code} »…`}
+            />
+          </main>
+          <Footer />
+        </div>
+      );
+    }
+    const isPending = lookupState === "pending";
+    const isUnavailable = lookupState === "unavailable";
+    const title = !isOnline
+      ? "Salon indisponible hors ligne"
+      : isPending
+        ? `${lookupSalonName || `Salon ${code}`} est en attente de validation`
+        : isUnavailable
+          ? "Salon temporairement indisponible"
+          : `Code « ${code || "—"} » introuvable`;
+    const message = !isOnline
+      ? "Ce salon n’est pas enregistré sur votre téléphone. Reconnectez-vous pour consulter ses créneaux."
+      : isPending
+        ? "Ce salon a bien été créé mais n’est pas encore ouvert aux réservations en ligne. Son espace public s’activera dès validation par l’administrateur."
+        : isUnavailable
+          ? "Ce salon ne reçoit pas de réservations pour le moment. Choisissez un autre salon dans la liste."
+          : "Vérifiez le code ou assurez-vous que le salon est bien validé. Vous pouvez aussi choisir un salon dans la liste.";
     return (
       <div className="page-frame">
         <Header active="find" />
@@ -416,12 +522,8 @@ export function SalonPublic() {
           <OfflineBanner />
           <ScreenStatePanel
             kind={isOnline ? "empty" : "offline"}
-            title={isOnline ? `Code « ${code || "—"} » introuvable` : "Salon indisponible hors ligne"}
-            message={
-              isOnline
-                ? "Ce code est incorrect ou le salon n’est pas encore validé. Choisissez un autre salon dans la liste."
-                : "Ce salon n’est pas enregistré sur votre téléphone. Reconnectez-vous pour consulter ses créneaux."
-            }
+            title={title}
+            message={message}
             actionLabel="Voir les salons disponibles"
             onAction={() => navigate("/salon")}
           />

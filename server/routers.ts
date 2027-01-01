@@ -4,11 +4,13 @@ import { COOKIE_NAME } from "@shared/const";
 import { bookings, clients, salonMembers, salons, services, users } from "../drizzle/schema";
 import { describeDbQueryError, getDb, safeDbErrorCode } from "./db";
 import {
+  computeTrialInfo,
   createPublicBooking,
   decideSalonInDb,
   filterNotificationsForViewer,
   getPublicBooking,
   getPublicSalon,
+  getPublicSalonStatus,
   getReservedIntervals,
   getReservedStarts,
   listAllBookingsForAdmin,
@@ -19,6 +21,7 @@ import {
   pushInAppNotification,
   registerSalonInDb,
   updateBookingStatusByAdmin,
+  updateSalonPlanInDb,
 } from "./booking";
 import {
   cancelBookingReminder,
@@ -438,6 +441,13 @@ export const appRouter = router({
         })),
       };
     }),
+    checkStatus: publicProcedure.input(z.object({ code: publicCode })).query(async ({ input }) => {
+      try {
+        return await getPublicSalonStatus(input.code);
+      } catch (error) {
+        throw toSafeInternalError("publicSalon.checkStatus", error, "Impossible de vérifier ce code salon pour le moment.");
+      }
+    }),
     reservedStarts: publicProcedure.input(z.object({ code: publicCode, from: z.string().datetime(), to: z.string().datetime() })).query(async ({ input }) => {
       try {
         const value = await getPublicSalon(input.code);
@@ -699,8 +709,20 @@ export const appRouter = router({
           .where(and(eq(salonMembers.salonId, salon.id), eq(salonMembers.active, true)));
         return {
           salon: {
-            id: String(salon.id), name: salon.name, code: salon.publicCode, city: salon.city, address: salon.address ?? "", phone: salon.phone ?? "", status: salon.status, submittedAt: salon.createdAt.toISOString().slice(0, 10), description: salon.description ?? "", plan: salon.status === "approved" ? salon.plan : "free", requestedPlan: salon.plan,
-            portfolioCategories: [], portfolioPhotos: [],
+            id: String(salon.id),
+            name: salon.name,
+            code: salon.publicCode,
+            city: salon.city,
+            address: salon.address ?? "",
+            phone: salon.phone ?? "",
+            status: salon.status,
+            submittedAt: salon.createdAt.toISOString().slice(0, 10),
+            description: salon.description ?? "",
+            plan: salon.plan,
+            requestedPlan: salon.plan,
+            ...computeTrialInfo(salon.createdAt, salon.plan),
+            portfolioCategories: [],
+            portfolioPhotos: [],
             services: serviceRows.map(service => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category })),
           },
           services: serviceRows,
@@ -711,6 +733,35 @@ export const appRouter = router({
         throw toSafeInternalError("salonDashboard.summary", error, "Impossible de charger votre tableau de bord pour le moment.");
       }
     }),
+    requestPlanActivation: protectedProcedure
+      .input(z.object({
+        plan: z.enum(["monthly", "annual"]),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
+          const ownerRows = await db
+            .select({ name: salons.name, publicCode: salons.publicCode, city: salons.city })
+            .from(salons)
+            .where(eq(salons.ownerUserId, Number(ctx.user.id)))
+            .limit(1);
+          const salon = ownerRows[0];
+          if (!salon) throw new TRPCError({ code: "NOT_FOUND", message: "Aucun salon associé à ce compte." });
+          const label = input.plan === "annual" ? "Annuel (39 900 FCFA/an)" : "Mensuel (4 900 FCFA/mois)";
+          await pushInAppNotification({
+            title: `Paiement signalé · Pack ${input.plan === "annual" ? "Annuel" : "Mensuel"}`,
+            body: `${salon.name} (${salon.city} · ${salon.publicCode}) signale avoir réglé le forfait ${label}. Activez son pack dans l’admin.`,
+            audience: "salons",
+            salonCode: salon.publicCode,
+            kind: "system",
+            targetUrl: "/#admin",
+          });
+          return { ok: true as const };
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.requestPlanActivation", error, "Impossible d’envoyer votre demande pour le moment.");
+        }
+      }),
     createService: protectedProcedure
       .input(z.object({
         salonId: z.number().int().positive(),
@@ -960,6 +1011,22 @@ export const appRouter = router({
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible de mettre à jour ce salon." });
       }
     }),
+    updateSalonPlan: adminProcedure
+      .input(z.object({
+        id: z.number().int().positive(),
+        plan: z.enum(["free", "monthly", "annual"]),
+      }))
+      .mutation(async ({ input }) => {
+        try {
+          return await updateSalonPlanInDb(input.id, input.plan);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "SALON_NOT_FOUND") {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable." });
+          }
+          throw toSafeInternalError("admin.updateSalonPlan", error, "Impossible d’activer ce forfait pour le moment.");
+        }
+      }),
     listAccounts: adminProcedure.query(async () => {
       try {
         return await listAccountsForAdmin();
