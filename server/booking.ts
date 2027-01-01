@@ -8,6 +8,11 @@ import {
   scheduleBookingReminder,
   type BroadcastNotification,
 } from "./notificationsHub";
+import {
+  loadWorkspaceMapForSalons,
+  toPublicStaff,
+  loadServicePhotosMap,
+} from "./salonWorkspace";
 
 export function normalizePhone(value: string) {
   return value.replace(/[^\d+]/g, "").replace(/^00/, "+");
@@ -160,8 +165,11 @@ export function listMockNotifications() {
   return listBroadcastNotifications();
 }
 
-export function pushInAppNotification(input: Omit<InAppNotification, "id" | "createdAt">) {
-  return createBroadcastNotification(input);
+export function pushInAppNotification(
+  input: Omit<InAppNotification, "id" | "createdAt">,
+  options?: { targetClientPhone?: string; awaitWebPush?: boolean },
+) {
+  return createBroadcastNotification(input, options);
 }
 
 export const TRIAL_DURATION_DAYS = 30;
@@ -215,8 +223,34 @@ export async function listAllSalonsForAdmin() {
     });
   }
 
-  const allSalons = await db.select().from(salons).orderBy(desc(salons.createdAt));
-  const allServices = await db.select().from(services);
+  const allSalons = await db
+    .select({
+      id: salons.id,
+      ownerUserId: salons.ownerUserId,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      description: salons.description,
+      city: salons.city,
+      address: salons.address,
+      phone: salons.phone,
+      status: salons.status,
+      plan: salons.plan,
+      createdAt: salons.createdAt,
+    })
+    .from(salons)
+    .orderBy(desc(salons.createdAt));
+  const allServices = await db
+    .select({
+      id: services.id,
+      salonId: services.salonId,
+      name: services.name,
+      description: services.description,
+      category: services.category,
+      durationMinutes: services.durationMinutes,
+      priceXof: services.priceXof,
+      active: services.active,
+    })
+    .from(services);
   return allSalons.map(salon => ({
     id: salon.id,
     ownerUserId: salon.ownerUserId,
@@ -332,8 +366,14 @@ export async function listAllBookingsForAdmin(): Promise<AdminBookingRow[]> {
   const rows = await db
     .select({
       booking: bookings,
-      salon: salons,
-      service: services,
+      salon: {
+        id: salons.id,
+        publicCode: salons.publicCode,
+        name: salons.name,
+      },
+      service: {
+        name: services.name,
+      },
       client: clients,
     })
     .from(bookings)
@@ -401,7 +441,20 @@ export async function listSubscriptionPaymentsForAdmin(): Promise<AdminSubscript
       });
   }
 
-  const allSalons = await db.select().from(salons).orderBy(desc(salons.updatedAt));
+  const allSalons = await db
+    .select({
+      id: salons.id,
+      publicCode: salons.publicCode,
+      name: salons.name,
+      city: salons.city,
+      phone: salons.phone,
+      plan: salons.plan,
+      status: salons.status,
+      createdAt: salons.createdAt,
+      updatedAt: salons.updatedAt,
+    })
+    .from(salons)
+    .orderBy(desc(salons.updatedAt));
   return allSalons
     .filter(salon => salon.plan === "monthly" || salon.plan === "annual")
     .map(salon => {
@@ -584,7 +637,19 @@ export async function registerSalonInDb(input: {
         status: "approved",
         plan: "free",
       })
-      .returning();
+      .returning({
+        id: salons.id,
+        ownerUserId: salons.ownerUserId,
+        name: salons.name,
+        publicCode: salons.publicCode,
+        description: salons.description,
+        city: salons.city,
+        address: salons.address,
+        phone: salons.phone,
+        status: salons.status,
+        plan: salons.plan,
+        createdAt: salons.createdAt,
+      });
     const salon = insertedSalons[0]!;
 
     await tx
@@ -608,7 +673,15 @@ export async function registerSalonInDb(input: {
         priceXof: 10000,
         active: true,
       })
-      .returning();
+      .returning({
+        id: services.id,
+        name: services.name,
+        description: services.description,
+        category: services.category,
+        durationMinutes: services.durationMinutes,
+        priceXof: services.priceXof,
+        active: services.active,
+      });
     return { salon, service: insertedServices[0]! };
   });
 
@@ -690,7 +763,13 @@ export async function decideSalonInDb(
     .update(salons)
     .set({ status, updatedAt: new Date() })
     .where(eq(salons.id, id))
-    .returning();
+    .returning({
+      id: salons.id,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      ownerUserId: salons.ownerUserId,
+      status: salons.status,
+    });
   const salon = updated[0];
   if (!salon) throw new Error("SALON_NOT_FOUND");
 
@@ -769,7 +848,14 @@ export async function updateSalonPlanInDb(
     .update(salons)
     .set({ plan, status: nextStatus, updatedAt: new Date() })
     .where(eq(salons.id, id))
-    .returning();
+    .returning({
+      id: salons.id,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      plan: salons.plan,
+      status: salons.status,
+      createdAt: salons.createdAt,
+    });
   const salon = updated[0];
   if (!salon) throw new Error("SALON_NOT_FOUND");
 
@@ -801,9 +887,15 @@ export async function updateSalonPlanInDb(
 export async function listPublicSalons() {
   const db = await getDb();
   if (!db) {
-    return mockSalons
-      .filter(item => item.status === "approved")
-      .map(salon => ({
+    const approved = mockSalons.filter(item => item.status === "approved");
+    const ids = approved.map(s => s.id);
+    const [workspaceMap, servicePhotoMap] = await Promise.all([
+      loadWorkspaceMapForSalons(ids),
+      loadServicePhotosMap(ids),
+    ]);
+    return approved.map(salon => {
+      const ws = workspaceMap.get(salon.id);
+      return {
         id: salon.id,
         name: salon.name,
         code: salon.publicCode,
@@ -812,7 +904,12 @@ export async function listPublicSalons() {
         address: salon.address ?? "",
         phone: salon.phone ?? "",
         plan: salon.plan,
-        stylists: salon.stylists,
+        logoUrl: ws?.logoUrl,
+        portfolioCategories: ws?.portfolioCategories ?? [],
+        portfolioPhotos: ws?.portfolioPhotos ?? [],
+        staff: ws ? toPublicStaff(ws.staff) : [],
+        blockedRanges: ws?.blockedRanges ?? [],
+        stylists: ws && ws.staff.length > 0 ? ws.staff.map(m => m.name) : salon.stylists,
         services: mockServices
           .filter(service => service.salonId === salon.id && service.active)
           .map(service => ({
@@ -822,33 +919,74 @@ export async function listPublicSalons() {
             category: service.category,
             duration: service.durationMinutes,
             price: service.priceXof,
+            photoUrl: servicePhotoMap.get(service.id),
           })),
-      }));
+      };
+    });
   }
 
-  const approvedSalons = await db.select().from(salons).where(eq(salons.status, "approved"));
-  const allServices = await db.select().from(services).where(eq(services.active, true));
-  return approvedSalons.map(salon => ({
-    id: salon.id,
-    name: salon.name,
-    code: salon.publicCode,
-    description: salon.description ?? "",
-    city: salon.city,
-    address: salon.address ?? "",
-    phone: salon.phone ?? "",
-    plan: salon.plan,
-    stylists: [] as string[],
-    services: allServices
-      .filter(service => service.salonId === salon.id)
-      .map(service => ({
-        id: service.id,
-        name: service.name,
-        description: service.description ?? "",
-        category: service.category,
-        duration: service.durationMinutes,
-        price: service.priceXof,
-      })),
-  }));
+  const approvedSalons = await db
+    .select({
+      id: salons.id,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      description: salons.description,
+      city: salons.city,
+      address: salons.address,
+      phone: salons.phone,
+      plan: salons.plan,
+    })
+    .from(salons)
+    .where(eq(salons.status, "approved"));
+  const allServices = await db
+    .select({
+      id: services.id,
+      salonId: services.salonId,
+      name: services.name,
+      description: services.description,
+      category: services.category,
+      durationMinutes: services.durationMinutes,
+      priceXof: services.priceXof,
+    })
+    .from(services)
+    .where(eq(services.active, true));
+
+  const ids = approvedSalons.map(s => s.id);
+  const [workspaceMap, servicePhotoMap] = await Promise.all([
+    loadWorkspaceMapForSalons(ids),
+    loadServicePhotosMap(ids),
+  ]);
+
+  return approvedSalons.map(salon => {
+    const ws = workspaceMap.get(salon.id);
+    return {
+      id: salon.id,
+      name: salon.name,
+      code: salon.publicCode,
+      description: salon.description ?? "",
+      city: salon.city,
+      address: salon.address ?? "",
+      phone: salon.phone ?? "",
+      plan: salon.plan,
+      logoUrl: ws?.logoUrl,
+      portfolioCategories: ws?.portfolioCategories ?? [],
+      portfolioPhotos: ws?.portfolioPhotos ?? [],
+      staff: ws ? toPublicStaff(ws.staff) : [],
+      blockedRanges: ws?.blockedRanges ?? [],
+      stylists: ws ? ws.staff.map(m => m.name) : ([] as string[]),
+      services: allServices
+        .filter(service => service.salonId === salon.id)
+        .map(service => ({
+          id: service.id,
+          name: service.name,
+          description: service.description ?? "",
+          category: service.category,
+          duration: service.durationMinutes,
+          price: service.priceXof,
+          photoUrl: servicePhotoMap.get(service.id),
+        })),
+    };
+  });
 }
 
 export async function getPublicSalon(publicCode: string) {
@@ -858,13 +996,58 @@ export async function getPublicSalon(publicCode: string) {
     const salon = mockSalons.find(item => item.publicCode === normalizedCode && item.status === "approved");
     if (!salon) return null;
     const salonServices = mockServices.filter(item => item.salonId === salon.id && item.active);
-    return { salon, services: salonServices };
+    const [workspaceMap, servicePhotoMap] = await Promise.all([
+      loadWorkspaceMapForSalons([salon.id]),
+      loadServicePhotosMap([salon.id]),
+    ]);
+    return {
+      salon,
+      services: salonServices,
+      workspace: workspaceMap.get(salon.id),
+      servicePhotoMap,
+    };
   }
-  const salonRows = await db.select().from(salons).where(and(eq(salons.publicCode, normalizedCode), eq(salons.status, "approved"))).limit(1);
+  const salonRows = await db
+    .select({
+      id: salons.id,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      description: salons.description,
+      city: salons.city,
+      address: salons.address,
+      phone: salons.phone,
+      status: salons.status,
+      plan: salons.plan,
+      createdAt: salons.createdAt,
+    })
+    .from(salons)
+    .where(and(eq(salons.publicCode, normalizedCode), eq(salons.status, "approved")))
+    .limit(1);
   const salon = salonRows[0];
   if (!salon) return null;
-  const serviceRows = await db.select().from(services).where(and(eq(services.salonId, salon.id), eq(services.active, true)));
-  return { salon, services: serviceRows };
+  const serviceRows = await db
+    .select({
+      id: services.id,
+      salonId: services.salonId,
+      name: services.name,
+      description: services.description,
+      category: services.category,
+      durationMinutes: services.durationMinutes,
+      priceXof: services.priceXof,
+      active: services.active,
+    })
+    .from(services)
+    .where(and(eq(services.salonId, salon.id), eq(services.active, true)));
+  const [workspaceMap, servicePhotoMap] = await Promise.all([
+    loadWorkspaceMapForSalons([salon.id]),
+    loadServicePhotosMap([salon.id]),
+  ]);
+  return {
+    salon,
+    services: serviceRows,
+    workspace: workspaceMap.get(salon.id),
+    servicePhotoMap,
+  };
 }
 
 export async function getPublicSalonStatus(publicCode: string): Promise<{
@@ -1061,10 +1244,33 @@ export async function createPublicBooking(input: {
   }
 
   const result = await db.transaction(async tx => {
-    const salonRows = await tx.select().from(salons).where(and(eq(salons.publicCode, input.publicCode.trim().toUpperCase()), eq(salons.status, "approved"))).limit(1);
+    const salonRows = await tx
+      .select({
+        id: salons.id,
+        name: salons.name,
+        publicCode: salons.publicCode,
+        city: salons.city,
+        address: salons.address,
+        phone: salons.phone,
+        status: salons.status,
+      })
+      .from(salons)
+      .where(and(eq(salons.publicCode, input.publicCode.trim().toUpperCase()), eq(salons.status, "approved")))
+      .limit(1);
     const salon = salonRows[0];
     if (!salon) throw new Error("SALON_NOT_FOUND");
-    const serviceRows = await tx.select().from(services).where(and(eq(services.id, input.serviceId), eq(services.salonId, salon.id), eq(services.active, true))).limit(1);
+    const serviceRows = await tx
+      .select({
+        id: services.id,
+        salonId: services.salonId,
+        name: services.name,
+        durationMinutes: services.durationMinutes,
+        priceXof: services.priceXof,
+        active: services.active,
+      })
+      .from(services)
+      .where(and(eq(services.id, input.serviceId), eq(services.salonId, salon.id), eq(services.active, true)))
+      .limit(1);
     const service = serviceRows[0];
     if (!service) throw new Error("SERVICE_NOT_FOUND");
 
@@ -1143,11 +1349,31 @@ export async function getPublicBooking(reference: string, rawToken: string) {
     if (!salon || !service || !client) return null;
     return { booking, salon, service, client };
   }
-  const rows = await db.select({ booking: bookings, salon: salons, service: services, client: clients }).from(bookings)
+  const rows = await db
+    .select({
+      booking: bookings,
+      salon: {
+        id: salons.id,
+        publicCode: salons.publicCode,
+        name: salons.name,
+        address: salons.address,
+        city: salons.city,
+        phone: salons.phone,
+      },
+      service: {
+        id: services.id,
+        name: services.name,
+        durationMinutes: services.durationMinutes,
+        priceXof: services.priceXof,
+      },
+      client: clients,
+    })
+    .from(bookings)
     .innerJoin(salons, eq(bookings.salonId, salons.id))
     .innerJoin(services, eq(bookings.serviceId, services.id))
     .innerJoin(clients, eq(bookings.clientId, clients.id))
-    .where(and(eq(bookings.reference, reference), eq(bookings.ticketTokenHash, tokenHash))).limit(1);
+    .where(and(eq(bookings.reference, reference), eq(bookings.ticketTokenHash, tokenHash)))
+    .limit(1);
   return rows[0] ?? null;
 }
 
@@ -1211,8 +1437,16 @@ export async function listBookingsForClientPhone(rawPhone: string): Promise<Clie
   const rows = await db
     .select({
       booking: bookings,
-      salon: salons,
-      service: services,
+      salon: {
+        publicCode: salons.publicCode,
+        name: salons.name,
+        address: salons.address,
+        city: salons.city,
+      },
+      service: {
+        name: services.name,
+        durationMinutes: services.durationMinutes,
+      },
       client: clients,
     })
     .from(bookings)

@@ -1,8 +1,28 @@
-// Client-side notification preference helper using Service Worker, browser Notifications API, and subtle chime.
+// Client-side notification preference helper using Service Worker, Web Push (VAPID), browser Notifications API, and subtle chime.
+import { trpcClient } from "./trpcClient";
 
 const PREF_KEY = "nalia-notifications-enabled";
 
 export type NotificationPermissionState = "granted" | "denied" | "default" | "unsupported";
+
+export type PushSubscriptionContext = {
+  salonCode?: string;
+  reference?: string;
+  ticketToken?: string;
+  clientPhone?: string;
+};
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 export function getNotificationPermissionState(): NotificationPermissionState {
   if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
@@ -18,9 +38,66 @@ export function areNotificationsEnabled(): boolean {
   }
 }
 
-export async function enableNotifications(): Promise<{
+export function isWebPushSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    "Notification" in window &&
+    "serviceWorker" in navigator &&
+    "PushManager" in window
+  );
+}
+
+export async function syncPushSubscription(
+  context?: PushSubscriptionContext,
+): Promise<{ subscribed: boolean; reason?: "unsupported" | "permission" | "not_configured" | "error" }> {
+  if (!isWebPushSupported()) {
+    return { subscribed: false, reason: "unsupported" };
+  }
+  if (Notification.permission !== "granted") {
+    return { subscribed: false, reason: "permission" };
+  }
+  try {
+    const config = await trpcClient.notifications.vapidPublicKey.query();
+    if (!config.configured || !config.publicKey) {
+      return { subscribed: false, reason: "not_configured" };
+    }
+    const registration = await navigator.serviceWorker.ready;
+    if (!registration?.pushManager) {
+      return { subscribed: false, reason: "unsupported" };
+    }
+    const applicationServerKey = urlBase64ToUint8Array(config.publicKey);
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      });
+    }
+    const json = subscription.toJSON();
+    const endpoint = json.endpoint ?? subscription.endpoint;
+    const p256dh = json.keys?.p256dh;
+    const auth = json.keys?.auth;
+    if (!endpoint || !p256dh || !auth) {
+      return { subscribed: false, reason: "error" };
+    }
+    await trpcClient.notifications.subscribePush.mutate({
+      endpoint,
+      keys: { p256dh, auth },
+      salonCode: context?.salonCode,
+      clientPhone: context?.clientPhone,
+      reference: context?.reference,
+      ticketToken: context?.ticketToken,
+    });
+    return { subscribed: true };
+  } catch {
+    return { subscribed: false, reason: "error" };
+  }
+}
+
+export async function enableNotifications(context?: PushSubscriptionContext): Promise<{
   enabled: boolean;
   permission: NotificationPermissionState;
+  backgroundSubscribed?: boolean;
   reason?: "unsupported" | "denied";
 }> {
   if (typeof window === "undefined") {
@@ -34,22 +111,26 @@ export async function enableNotifications(): Promise<{
   if (!("Notification" in window)) {
     return { enabled: true, permission: "unsupported", reason: "unsupported" };
   }
-  if (Notification.permission === "granted") {
-    return { enabled: true, permission: "granted" };
+  let permission: NotificationPermissionState = Notification.permission;
+  if (permission === "default") {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      permission = getNotificationPermissionState();
+    }
   }
-  if (Notification.permission === "denied") {
-    return { enabled: true, permission: "denied", reason: "denied" };
+  if (permission === "denied") {
+    return { enabled: true, permission: "denied", backgroundSubscribed: false, reason: "denied" };
   }
-  try {
-    const permission = await Notification.requestPermission();
+  if (permission === "granted") {
+    const pushRes = await syncPushSubscription(context);
     return {
       enabled: true,
-      permission,
-      reason: permission === "denied" ? "denied" : undefined,
+      permission: "granted",
+      backgroundSubscribed: pushRes.subscribed,
     };
-  } catch {
-    return { enabled: true, permission: getNotificationPermissionState() };
   }
+  return { enabled: true, permission };
 }
 
 export function playNotificationChime() {
@@ -156,9 +237,6 @@ export function showBrowserNotification(
 }
 
 // Keep backward-compatible export name used in existing views
-export async function enablePushNotifications(_input?: {
-  salonCode?: string;
-  clientPhone?: string;
-}) {
-  return enableNotifications();
+export async function enablePushNotifications(input?: PushSubscriptionContext) {
+  return enableNotifications(input);
 }

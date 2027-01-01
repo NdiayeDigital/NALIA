@@ -3,7 +3,12 @@ import { X } from "lucide-react";
 import { useLocation } from "wouter";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { sanitizeSafeUrl, useDemo } from "@/lib/demoStore";
-import { playNotificationChime, showBrowserNotification } from "@/lib/push";
+import {
+  getNotificationPermissionState,
+  playNotificationChime,
+  showBrowserNotification,
+  syncPushSubscription,
+} from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
 
 export type IncomingNotification = {
@@ -69,6 +74,14 @@ export default function RealtimeNotifications() {
 
   roleRef.current = user?.role;
   salonCodeRef.current = data.activeSalonCode;
+
+  useEffect(() => {
+    if (getNotificationPermissionState() !== "granted") return;
+    void syncPushSubscription({
+      salonCode: data.activeSalonCode,
+      clientPhone: user?.phone || undefined,
+    });
+  }, [user?.openId, user?.role, user?.phone, data.activeSalonCode]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts(prev => prev.filter(item => item.id !== id));

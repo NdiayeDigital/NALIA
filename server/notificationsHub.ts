@@ -10,6 +10,11 @@ import {
 } from "../drizzle/schema";
 import { getDb, safeDbErrorCode } from "./db";
 import { ENV } from "./_core/env";
+import {
+  getVapidPublicKey,
+  isWebPushConfigured,
+  sendWebPushForNotification,
+} from "./webPush";
 
 export type NotificationChannel = "push" | "whatsapp" | "both";
 export type ReminderDeliveryStatus =
@@ -175,6 +180,7 @@ export async function listBroadcastNotifications(limit = 100): Promise<Broadcast
 
 export async function createBroadcastNotification(
   input: Omit<BroadcastNotification, "id" | "createdAt">,
+  options?: { targetClientPhone?: string; awaitWebPush?: boolean },
 ): Promise<BroadcastNotification> {
   const now = new Date();
   const cleanSalonCode = input.salonCode?.trim() ? input.salonCode.trim().toUpperCase().slice(0, 32) : undefined;
@@ -190,6 +196,7 @@ export async function createBroadcastNotification(
     createdAt: now.toISOString(),
   };
 
+  let persisted = item;
   const db = await getDb();
   if (db) {
     try {
@@ -206,18 +213,28 @@ export async function createBroadcastNotification(
           createdAt: now,
         })
         .returning();
-      const persisted = inserted[0] ? rowToNotification(inserted[0]) : item;
+      persisted = inserted[0] ? rowToNotification(inserted[0]) : item;
       emitRealtimeNotification(persisted);
-      return persisted;
     } catch (error) {
       warnDbFallback("createBroadcastNotification", error);
+      memoryNotifications.unshift(item);
+      if (memoryNotifications.length > 100) memoryNotifications.length = 100;
+      emitRealtimeNotification(item);
     }
+  } else {
+    memoryNotifications.unshift(item);
+    if (memoryNotifications.length > 100) memoryNotifications.length = 100;
+    emitRealtimeNotification(item);
   }
 
-  memoryNotifications.unshift(item);
-  if (memoryNotifications.length > 100) memoryNotifications.length = 100;
-  emitRealtimeNotification(item);
-  return item;
+  const pushPromise = sendWebPushForNotification(persisted, {
+    targetClientPhone: options?.targetClientPhone,
+  }).catch(() => undefined);
+  if (options?.awaitWebPush) {
+    await pushPromise;
+  }
+
+  return persisted;
 }
 
 export function getReminderPolicy(): ReminderPolicy {
@@ -634,16 +651,19 @@ export async function dispatchReminder(record: ScheduledReminder): Promise<Sched
   let pushOk = false;
   let waStatus: "sent_whatsapp" | "pending_manual" | "failed" | "skipped" = "skipped";
 
-  // 1) Push / SSE real-time notification persisted in database
+  // 1) Push / SSE real-time notification persisted in database + Web Push background delivery
   if (record.channel === "push" || record.channel === "both") {
-    await createBroadcastNotification({
-      title: `Rappel RDV (${shortDelay}) · ${record.salonName}`,
-      body: `${record.clientName}, votre rendez-vous « ${record.serviceName} » commence dans ${shortDelay} (réf. ${record.reference}).`,
-      audience: "clients",
-      salonCode: record.salonCode,
-      kind: "booking_reminder",
-      targetUrl: `/ticket/${encodeURIComponent(record.reference)}`,
-    });
+    await createBroadcastNotification(
+      {
+        title: `Rappel RDV (${shortDelay}) · ${record.salonName}`,
+        body: `${record.clientName}, votre rendez-vous « ${record.serviceName} » commence dans ${shortDelay} (réf. ${record.reference}).`,
+        audience: "clients",
+        salonCode: record.salonCode,
+        kind: "booking_reminder",
+        targetUrl: `/ticket/${encodeURIComponent(record.reference)}`,
+      },
+      { targetClientPhone: record.clientPhone, awaitWebPush: true },
+    );
     record.pushSentAt = nowIso;
     pushOk = true;
   }
@@ -793,6 +813,8 @@ export async function getNotificationCapabilities() {
   const db = await getDb();
   return {
     realtimeStream: true,
+    webPushConfigured: isWebPushConfigured(),
+    vapidPublicKey: getVapidPublicKey(),
     whatsappAutoConfigured: ENV.isWhatsappConfigured,
     defaultMinutesBefore: currentPolicy.minutesBefore,
     policy: currentPolicy,

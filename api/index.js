@@ -1,8 +1,8 @@
 // server/_core/app.ts
-import crypto6 from "node:crypto";
+import crypto7 from "node:crypto";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { eq as eq7 } from "drizzle-orm";
+import { eq as eq9 } from "drizzle-orm";
 
 // drizzle/schema.ts
 import {
@@ -83,6 +83,8 @@ var salons = pgTable(
     phone: varchar("phone", { length: 32 }),
     status: salonStatusEnum("status").default("pending").notNull(),
     plan: salonPlanEnum("plan").default("free").notNull(),
+    logoUrl: text("logoUrl"),
+    portfolioCategories: text("portfolioCategories").default("[]").notNull(),
     createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
   },
@@ -115,6 +117,7 @@ var services = pgTable("services", {
   category: serviceCategoryEnum("category").notNull(),
   durationMinutes: integer("durationMinutes").notNull(),
   priceXof: integer("priceXof").notNull(),
+  photoUrl: text("photoUrl"),
   active: boolean("active").default(true).notNull(),
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
@@ -168,6 +171,8 @@ var pushSubscriptions = pgTable("push_subscriptions", {
   p256dh: varchar("p256dh", { length: 255 }).notNull(),
   auth: varchar("auth", { length: 255 }).notNull(),
   salonId: integer("salonId").references(() => salons.id),
+  salonCode: varchar("salonCode", { length: 32 }),
+  scopeRole: varchar("scopeRole", { length: 16 }).default("client").notNull(),
   clientPhoneNormalized: varchar("clientPhoneNormalized", { length: 32 }),
   userId: integer("userId").references(() => users.id),
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
@@ -227,10 +232,44 @@ var adminAuthChallenges = pgTable("admin_auth_challenges", {
   expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
   createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull()
 });
+var salonPortfolioPhotos = pgTable("salon_portfolio_photos", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
+  title: varchar("title", { length: 160 }).notNull(),
+  category: varchar("category", { length: 80 }).notNull(),
+  serviceType: varchar("serviceType", { length: 16 }).default("coiffure").notNull(),
+  linkedServiceId: integer("linkedServiceId").references(() => services.id),
+  imageUrl: text("imageUrl").notNull(),
+  durationMinutes: integer("durationMinutes").default(60).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull()
+});
+var salonStaff = pgTable("salon_staff", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
+  name: varchar("name", { length: 120 }).notNull(),
+  email: varchar("email", { length: 320 }),
+  phone: varchar("phone", { length: 32 }),
+  role: varchar("role", { length: 32 }).default("Planning").notNull(),
+  pinHash: varchar("pinHash", { length: 256 }),
+  availableDays: text("availableDays").default("[1,2,3,4,5,6]").notNull(),
+  availableSlots: text("availableSlots").default('["09:00","09:45","10:30","11:15","13:00","14:30"]').notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true }).defaultNow().$onUpdate(() => /* @__PURE__ */ new Date()).notNull()
+});
+var salonBlockedRanges = pgTable("salon_blocked_ranges", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  salonId: integer("salonId").notNull().references(() => salons.id),
+  managerName: varchar("managerName", { length: 120 }).default("all").notNull(),
+  date: varchar("date", { length: 10 }).notNull(),
+  startTime: varchar("startTime", { length: 5 }).notNull(),
+  endTime: varchar("endTime", { length: 5 }).notNull(),
+  reason: varchar("reason", { length: 240 }),
+  createdAt: timestamp("createdAt", { withTimezone: true }).defaultNow().notNull()
+});
 
 // server/booking.ts
-import crypto3 from "node:crypto";
-import { and as and3, desc as desc2, eq as eq3, gt, lt } from "drizzle-orm";
+import crypto4 from "node:crypto";
+import { and as and4, desc as desc2, eq as eq5, gt, lt } from "drizzle-orm";
 
 // server/db.ts
 import { and, eq, isNull } from "drizzle-orm";
@@ -283,7 +322,7 @@ function describeDbQueryError(error, contextLabel) {
 // server/notificationsHub.ts
 import crypto2 from "node:crypto";
 import { EventEmitter } from "node:events";
-import { and as and2, asc, desc, eq as eq2, lte } from "drizzle-orm";
+import { and as and2, asc, desc, eq as eq3, lte } from "drizzle-orm";
 
 // server/_core/env.ts
 import crypto from "node:crypto";
@@ -344,10 +383,350 @@ var ENV = {
   get isEmailOtpConfigured() {
     return Boolean(this.resendApiKey);
   },
+  get vapidPublicKey() {
+    return (process.env.VAPID_PUBLIC_KEY ?? "").trim();
+  },
+  get vapidPrivateKey() {
+    return (process.env.VAPID_PRIVATE_KEY ?? "").trim();
+  },
+  get vapidSubject() {
+    const raw = (process.env.VAPID_SUBJECT ?? "").trim();
+    if (raw && (raw.startsWith("mailto:") || raw.startsWith("https://"))) return raw;
+    if (this.ownerEmail) return `mailto:${this.ownerEmail}`;
+    return "mailto:support@nalia.sn";
+  },
+  get isWebPushConfigured() {
+    return Boolean(this.vapidPublicKey && this.vapidPrivateKey);
+  },
   get isProduction() {
     return process.env.NODE_ENV === "production";
   }
 };
+
+// server/webPush.ts
+import { sendNotification, setVapidDetails } from "web-push";
+import { eq as eq2 } from "drizzle-orm";
+var memorySubscriptions = /* @__PURE__ */ new Map();
+var configuredKeyFingerprint = "";
+function normalizePhoneTail(raw) {
+  if (!raw) return "";
+  const digits = raw.replace(/\D/g, "");
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+function normalizeScopeRole(raw) {
+  if (raw === "admin" || raw === "salon") return raw;
+  return "client";
+}
+function isMissingColumnError(error) {
+  const code = safeDbErrorCode(error);
+  return code === "42703" || code === "42P01";
+}
+function isPrivateOrLocalHostname(hostname) {
+  const host = hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || host === "[::1]" || host === "0.0.0.0") {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+function isValidPushEndpoint(endpoint) {
+  if (typeof endpoint !== "string") return false;
+  const trimmed = endpoint.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    if (isPrivateOrLocalHostname(parsed.hostname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isValidBase64UrlKey(value, minLen = 16, maxLen = 255) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed.length < minLen || trimmed.length > maxLen) return false;
+  return /^[A-Za-z0-9+/=_-]+$/.test(trimmed);
+}
+function isWebPushConfigured() {
+  return ENV.isWebPushConfigured;
+}
+function getVapidPublicKey() {
+  return ENV.vapidPublicKey || null;
+}
+function ensureVapidConfigured() {
+  if (!ENV.isWebPushConfigured) return false;
+  const fingerprint = `${ENV.vapidPublicKey}:${ENV.vapidSubject}`;
+  if (configuredKeyFingerprint === fingerprint) return true;
+  try {
+    setVapidDetails(ENV.vapidSubject, ENV.vapidPublicKey, ENV.vapidPrivateKey);
+    configuredKeyFingerprint = fingerprint;
+    return true;
+  } catch (error) {
+    console.warn(`[NALIA WebPush] Configuration VAPID invalide (${safeDbErrorCode(error)}).`);
+    return false;
+  }
+}
+function sanitizeNotificationUrl(raw) {
+  if (typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\")) {
+    return raw.slice(0, 240);
+  }
+  return "/";
+}
+function selectPushTargetsForNotification(subscriptions, notification, options) {
+  const isAdminAlert = notification.targetUrl === "/#admin";
+  const targetSalonCode = notification.salonCode?.trim().toUpperCase() || null;
+  const targetPhoneTail = normalizePhoneTail(options?.targetClientPhone);
+  return subscriptions.filter((sub) => {
+    if (!isValidPushEndpoint(sub.endpoint)) return false;
+    const isAdmin = sub.scopeRole === "admin";
+    const isSalon = sub.scopeRole === "salon" || sub.salonId !== null || Boolean(sub.salonCode);
+    if (isAdminAlert) return isAdmin;
+    if (notification.audience === "all") return true;
+    if (notification.audience === "salons") {
+      return isAdmin || isSalon;
+    }
+    if (notification.audience === "salon") {
+      if (isAdmin) return true;
+      if (!targetSalonCode) return isSalon;
+      return Boolean(sub.salonCode && sub.salonCode.toUpperCase() === targetSalonCode);
+    }
+    if (notification.audience === "clients") {
+      if (isAdmin) return true;
+      if (targetPhoneTail.length >= 8) {
+        return normalizePhoneTail(sub.clientPhoneNormalized) === targetPhoneTail;
+      }
+      return sub.scopeRole === "client" || Boolean(sub.clientPhoneNormalized);
+    }
+    return false;
+  });
+}
+async function savePushSubscription(input) {
+  const endpoint = input.endpoint.trim();
+  const p256dh = input.p256dh.trim();
+  const auth = input.auth.trim();
+  if (!isValidPushEndpoint(endpoint)) throw new Error("INVALID_ENDPOINT");
+  if (!isValidBase64UrlKey(p256dh, 20, 255) || !isValidBase64UrlKey(auth, 12, 255)) {
+    throw new Error("INVALID_KEYS");
+  }
+  const now = /* @__PURE__ */ new Date();
+  const scopeRole = normalizeScopeRole(input.scopeRole);
+  const cleanSalonCode = input.salonCode?.trim() ? input.salonCode.trim().toUpperCase().slice(0, 32) : null;
+  const cleanPhone = input.clientPhoneNormalized?.trim() ? input.clientPhoneNormalized.trim().replace(/[^\d+]/g, "").slice(0, 32) : null;
+  const salonId = typeof input.salonId === "number" && Number.isInteger(input.salonId) && input.salonId > 0 ? input.salonId : null;
+  const userId = typeof input.userId === "number" && Number.isInteger(input.userId) && input.userId > 0 ? input.userId : null;
+  const record = {
+    endpoint,
+    p256dh,
+    auth,
+    salonId,
+    salonCode: cleanSalonCode,
+    scopeRole,
+    clientPhoneNormalized: cleanPhone,
+    userId,
+    createdAt: now.toISOString(),
+    lastUsedAt: now.toISOString()
+  };
+  const db = await getDb();
+  if (db) {
+    try {
+      await db.insert(pushSubscriptions).values({
+        endpoint,
+        p256dh,
+        auth,
+        salonId,
+        salonCode: cleanSalonCode,
+        scopeRole,
+        clientPhoneNormalized: cleanPhone,
+        userId,
+        createdAt: now,
+        lastUsedAt: now
+      }).onConflictDoUpdate({
+        target: pushSubscriptions.endpoint,
+        set: {
+          p256dh,
+          auth,
+          salonId,
+          salonCode: cleanSalonCode,
+          scopeRole,
+          clientPhoneNormalized: cleanPhone,
+          userId,
+          lastUsedAt: now
+        }
+      });
+      memorySubscriptions.set(endpoint, record);
+      return { saved: true, endpoint };
+    } catch (error) {
+      if (isMissingColumnError(error)) {
+        try {
+          await db.insert(pushSubscriptions).values({
+            endpoint,
+            p256dh,
+            auth,
+            salonId,
+            clientPhoneNormalized: cleanPhone,
+            userId,
+            createdAt: now,
+            lastUsedAt: now
+          }).onConflictDoUpdate({
+            target: pushSubscriptions.endpoint,
+            set: {
+              p256dh,
+              auth,
+              salonId,
+              clientPhoneNormalized: cleanPhone,
+              userId,
+              lastUsedAt: now
+            }
+          });
+          memorySubscriptions.set(endpoint, record);
+          return { saved: true, endpoint };
+        } catch (fallbackErr) {
+          console.warn(`[NALIA WebPush] Base save fallback failed (code=${safeDbErrorCode(fallbackErr)}).`);
+        }
+      } else {
+        console.warn(`[NALIA WebPush] Save failed (code=${safeDbErrorCode(error)}).`);
+      }
+    }
+  }
+  memorySubscriptions.set(endpoint, record);
+  return { saved: true, endpoint };
+}
+async function removePushSubscription(endpointRaw) {
+  const endpoint = endpointRaw.trim();
+  const existed = memorySubscriptions.delete(endpoint);
+  const db = await getDb();
+  if (db) {
+    try {
+      await db.delete(pushSubscriptions).where(eq2(pushSubscriptions.endpoint, endpoint));
+      return { removed: true };
+    } catch (error) {
+      if (!isMissingColumnError(error)) {
+        console.warn(`[NALIA WebPush] Delete failed (code=${safeDbErrorCode(error)}).`);
+      }
+    }
+  }
+  return { removed: existed };
+}
+async function listPushSubscriptionsForDelivery() {
+  const db = await getDb();
+  if (db) {
+    try {
+      const rows = await db.select({
+        endpoint: pushSubscriptions.endpoint,
+        p256dh: pushSubscriptions.p256dh,
+        auth: pushSubscriptions.auth,
+        salonId: pushSubscriptions.salonId,
+        salonCode: pushSubscriptions.salonCode,
+        scopeRole: pushSubscriptions.scopeRole,
+        clientPhoneNormalized: pushSubscriptions.clientPhoneNormalized,
+        userId: pushSubscriptions.userId,
+        createdAt: pushSubscriptions.createdAt,
+        lastUsedAt: pushSubscriptions.lastUsedAt
+      }).from(pushSubscriptions);
+      return rows.map((row) => ({
+        endpoint: row.endpoint,
+        p256dh: row.p256dh,
+        auth: row.auth,
+        salonId: row.salonId ?? null,
+        salonCode: row.salonCode ?? null,
+        scopeRole: normalizeScopeRole(row.scopeRole),
+        clientPhoneNormalized: row.clientPhoneNormalized ?? null,
+        userId: row.userId ?? null,
+        createdAt: row.createdAt.toISOString(),
+        lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null
+      }));
+    } catch (error) {
+      if (isMissingColumnError(error)) {
+        try {
+          const rows = await db.select({
+            endpoint: pushSubscriptions.endpoint,
+            p256dh: pushSubscriptions.p256dh,
+            auth: pushSubscriptions.auth,
+            salonId: pushSubscriptions.salonId,
+            clientPhoneNormalized: pushSubscriptions.clientPhoneNormalized,
+            userId: pushSubscriptions.userId,
+            createdAt: pushSubscriptions.createdAt,
+            lastUsedAt: pushSubscriptions.lastUsedAt
+          }).from(pushSubscriptions);
+          return rows.map((row) => ({
+            endpoint: row.endpoint,
+            p256dh: row.p256dh,
+            auth: row.auth,
+            salonId: row.salonId ?? null,
+            salonCode: null,
+            scopeRole: row.salonId ? "salon" : "client",
+            clientPhoneNormalized: row.clientPhoneNormalized ?? null,
+            userId: row.userId ?? null,
+            createdAt: row.createdAt.toISOString(),
+            lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null
+          }));
+        } catch (fallbackErr) {
+          console.warn(`[NALIA WebPush] Base list fallback failed (code=${safeDbErrorCode(fallbackErr)}).`);
+        }
+      } else {
+        console.warn(`[NALIA WebPush] List failed (code=${safeDbErrorCode(error)}).`);
+      }
+    }
+  }
+  return Array.from(memorySubscriptions.values());
+}
+async function sendWebPushForNotification(notification, options) {
+  if (!ensureVapidConfigured()) {
+    return { sent: 0, failed: 0, pruned: 0, skipped: true };
+  }
+  const allSubs = await listPushSubscriptionsForDelivery();
+  const targets = selectPushTargetsForNotification(allSubs, notification, options);
+  if (targets.length === 0) {
+    return { sent: 0, failed: 0, pruned: 0 };
+  }
+  const payloadJson = JSON.stringify({
+    title: notification.title,
+    body: notification.body,
+    url: sanitizeNotificationUrl(notification.targetUrl),
+    tag: notification.id
+  });
+  let sent = 0;
+  let failed = 0;
+  let pruned = 0;
+  const BATCH_SIZE = 20;
+  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+    const batch = targets.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      batch.map(async (sub) => {
+        try {
+          await sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.p256dh, auth: sub.auth }
+            },
+            payloadJson,
+            { TTL: 86400, urgency: "high" }
+          );
+          sent += 1;
+        } catch (error) {
+          const statusCode = error?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            await removePushSubscription(sub.endpoint);
+            pruned += 1;
+          } else {
+            failed += 1;
+          }
+        }
+      })
+    );
+  }
+  return { sent, failed, pruned };
+}
 
 // server/notificationsHub.ts
 var notificationEmitter = new EventEmitter();
@@ -440,7 +819,7 @@ async function listBroadcastNotifications(limit = 100) {
   }
   return [...memoryNotifications].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, safeLimit);
 }
-async function createBroadcastNotification(input) {
+async function createBroadcastNotification(input, options) {
   const now = /* @__PURE__ */ new Date();
   const cleanSalonCode = input.salonCode?.trim() ? input.salonCode.trim().toUpperCase().slice(0, 32) : void 0;
   const cleanTargetUrl = safeTargetUrl(input.targetUrl);
@@ -454,6 +833,7 @@ async function createBroadcastNotification(input) {
     targetUrl: cleanTargetUrl,
     createdAt: now.toISOString()
   };
+  let persisted = item;
   const db = await getDb();
   if (db) {
     try {
@@ -467,23 +847,32 @@ async function createBroadcastNotification(input) {
         targetUrl: item.targetUrl ?? null,
         createdAt: now
       }).returning();
-      const persisted = inserted[0] ? rowToNotification(inserted[0]) : item;
+      persisted = inserted[0] ? rowToNotification(inserted[0]) : item;
       emitRealtimeNotification(persisted);
-      return persisted;
     } catch (error) {
       warnDbFallback("createBroadcastNotification", error);
+      memoryNotifications.unshift(item);
+      if (memoryNotifications.length > 100) memoryNotifications.length = 100;
+      emitRealtimeNotification(item);
     }
+  } else {
+    memoryNotifications.unshift(item);
+    if (memoryNotifications.length > 100) memoryNotifications.length = 100;
+    emitRealtimeNotification(item);
   }
-  memoryNotifications.unshift(item);
-  if (memoryNotifications.length > 100) memoryNotifications.length = 100;
-  emitRealtimeNotification(item);
-  return item;
+  const pushPromise = sendWebPushForNotification(persisted, {
+    targetClientPhone: options?.targetClientPhone
+  }).catch(() => void 0);
+  if (options?.awaitWebPush) {
+    await pushPromise;
+  }
+  return persisted;
 }
 async function loadReminderPolicy() {
   const db = await getDb();
   if (db) {
     try {
-      const rows = await db.select().from(notificationSettings).where(eq2(notificationSettings.id, 1)).limit(1);
+      const rows = await db.select().from(notificationSettings).where(eq3(notificationSettings.id, 1)).limit(1);
       const row = rows[0];
       if (row) {
         policy = {
@@ -624,7 +1013,7 @@ async function persistReminderState(record) {
       whatsappSentAt: record.whatsappSentAt ? new Date(record.whatsappSentAt) : null,
       whatsappError: record.whatsappError ? record.whatsappError.slice(0, 120) : null,
       updatedAt: new Date(record.updatedAt)
-    }).where(eq2(bookingReminders.reference, record.reference));
+    }).where(eq3(bookingReminders.reference, record.reference));
   } catch (error) {
     warnDbFallback("persistReminderState", error);
   }
@@ -657,7 +1046,7 @@ async function scheduleBookingReminder(input) {
   const db = await getDb();
   if (db) {
     try {
-      const existingRows = await db.select().from(bookingReminders).where(eq2(bookingReminders.reference, ref)).limit(1);
+      const existingRows = await db.select().from(bookingReminders).where(eq3(bookingReminders.reference, ref)).limit(1);
       const existing2 = existingRows[0];
       if (existing2 && existing2.status !== "scheduled" && existing2.status !== "cancelled") {
         const mapped = rowToReminder(existing2);
@@ -678,7 +1067,7 @@ async function scheduleBookingReminder(input) {
           status: "scheduled",
           scheduledFor: scheduledForDate,
           updatedAt: now
-        }).where(eq2(bookingReminders.reference, ref)).returning();
+        }).where(eq3(bookingReminders.reference, ref)).returning();
         const saved2 = updatedRows[0] ? rowToReminder(updatedRows[0]) : record;
         remindersByRef.set(ref, saved2);
         return saved2;
@@ -718,7 +1107,7 @@ async function cancelBookingReminder(reference) {
   const db = await getDb();
   if (db) {
     try {
-      await db.update(bookingReminders).set({ status: "cancelled", updatedAt: now }).where(eq2(bookingReminders.reference, ref));
+      await db.update(bookingReminders).set({ status: "cancelled", updatedAt: now }).where(eq3(bookingReminders.reference, ref));
     } catch (error) {
       warnDbFallback("cancelBookingReminder", error);
     }
@@ -769,14 +1158,17 @@ async function dispatchReminder(record) {
   let pushOk = false;
   let waStatus = "skipped";
   if (record.channel === "push" || record.channel === "both") {
-    await createBroadcastNotification({
-      title: `Rappel RDV (${shortDelay}) \xB7 ${record.salonName}`,
-      body: `${record.clientName}, votre rendez-vous \xAB ${record.serviceName} \xBB commence dans ${shortDelay} (r\xE9f. ${record.reference}).`,
-      audience: "clients",
-      salonCode: record.salonCode,
-      kind: "booking_reminder",
-      targetUrl: `/ticket/${encodeURIComponent(record.reference)}`
-    });
+    await createBroadcastNotification(
+      {
+        title: `Rappel RDV (${shortDelay}) \xB7 ${record.salonName}`,
+        body: `${record.clientName}, votre rendez-vous \xAB ${record.serviceName} \xBB commence dans ${shortDelay} (r\xE9f. ${record.reference}).`,
+        audience: "clients",
+        salonCode: record.salonCode,
+        kind: "booking_reminder",
+        targetUrl: `/ticket/${encodeURIComponent(record.reference)}`
+      },
+      { targetClientPhone: record.clientPhone, awaitWebPush: true }
+    );
     record.pushSentAt = nowIso;
     pushOk = true;
   }
@@ -817,7 +1209,7 @@ async function dispatchReminderByReference(reference) {
   const db = await getDb();
   if (db) {
     try {
-      const rows = await db.select().from(bookingReminders).where(eq2(bookingReminders.reference, ref)).limit(1);
+      const rows = await db.select().from(bookingReminders).where(eq3(bookingReminders.reference, ref)).limit(1);
       if (rows[0]) {
         record = rowToReminder(rows[0]);
       } else {
@@ -842,14 +1234,14 @@ async function runDueRemindersTick() {
   const db = await getDb();
   if (db) {
     try {
-      const dueRows = await db.select().from(bookingReminders).where(and2(eq2(bookingReminders.status, "scheduled"), lte(bookingReminders.scheduledFor, now))).orderBy(asc(bookingReminders.scheduledFor)).limit(50);
+      const dueRows = await db.select().from(bookingReminders).where(and2(eq3(bookingReminders.status, "scheduled"), lte(bookingReminders.scheduledFor, now))).orderBy(asc(bookingReminders.scheduledFor)).limit(50);
       for (const row of dueRows) {
         const startsMs = row.startsAt.getTime();
         if (nowMs > startsMs + 30 * 6e4) {
-          await db.update(bookingReminders).set({ status: "cancelled", updatedAt: now }).where(and2(eq2(bookingReminders.reference, row.reference), eq2(bookingReminders.status, "scheduled")));
+          await db.update(bookingReminders).set({ status: "cancelled", updatedAt: now }).where(and2(eq3(bookingReminders.reference, row.reference), eq3(bookingReminders.status, "scheduled")));
           continue;
         }
-        const claimed = await db.update(bookingReminders).set({ status: "sent_push", updatedAt: now }).where(and2(eq2(bookingReminders.reference, row.reference), eq2(bookingReminders.status, "scheduled"))).returning();
+        const claimed = await db.update(bookingReminders).set({ status: "sent_push", updatedAt: now }).where(and2(eq3(bookingReminders.reference, row.reference), eq3(bookingReminders.status, "scheduled"))).returning();
         if (!claimed[0]) continue;
         await dispatchReminder(rowToReminder(claimed[0]));
         processed += 1;
@@ -882,6 +1274,8 @@ async function getNotificationCapabilities() {
   const db = await getDb();
   return {
     realtimeStream: true,
+    webPushConfigured: isWebPushConfigured(),
+    vapidPublicKey: getVapidPublicKey(),
     whatsappAutoConfigured: ENV.isWhatsappConfigured,
     defaultMinutesBefore: currentPolicy.minutesBefore,
     policy: currentPolicy,
@@ -889,24 +1283,452 @@ async function getNotificationCapabilities() {
   };
 }
 
+// server/salonWorkspace.ts
+import crypto3 from "node:crypto";
+import { and as and3, asc as asc2, eq as eq4, inArray } from "drizzle-orm";
+var MAX_IMAGE_URL_LENGTH = 7e5;
+var DEFAULT_DAYS = [1, 2, 3, 4, 5, 6];
+var DEFAULT_SLOTS = ["09:00", "09:45", "10:30", "11:15", "13:00", "14:30"];
+var VALID_ROLES = /* @__PURE__ */ new Set(["Planning", "Accueil", "Client\xE8le", "Catalogue"]);
+function sanitizeImageUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_IMAGE_URL_LENGTH) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.includes("\\")) {
+    return trimmed;
+  }
+  if (/^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+function parseJsonStringArray(raw, fallback = []) {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return fallback;
+    return parsed.filter((item) => typeof item === "string").map((s) => s.trim()).filter(Boolean).slice(0, 60);
+  } catch {
+    return fallback;
+  }
+}
+function parseJsonDays(raw) {
+  if (!raw) return [...DEFAULT_DAYS];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_DAYS];
+    return [...new Set(parsed.filter((d) => typeof d === "number" && d >= 0 && d <= 6))].sort();
+  } catch {
+    return [...DEFAULT_DAYS];
+  }
+}
+function normalizeRole(raw) {
+  return VALID_ROLES.has(raw) ? raw : "Planning";
+}
+function makeShortId(prefix) {
+  return `${prefix}-${crypto3.randomBytes(5).toString("hex")}`;
+}
+function isMissingSchemaError(error) {
+  const code = safeDbErrorCode(error);
+  return code === "42P01" || code === "42703";
+}
+var memLogoBySalon = /* @__PURE__ */ new Map();
+var memCategoriesBySalon = /* @__PURE__ */ new Map();
+var memPhotosBySalon = /* @__PURE__ */ new Map();
+var memStaffBySalon = /* @__PURE__ */ new Map();
+var memBlockedBySalon = /* @__PURE__ */ new Map();
+function emptyBundle() {
+  return {
+    logoUrl: void 0,
+    portfolioCategories: [],
+    portfolioPhotos: [],
+    staff: [],
+    blockedRanges: []
+  };
+}
+function toPublicStaff(list) {
+  return list.map(({ id, name, role, availableDays, availableSlots }) => ({
+    id,
+    name,
+    role,
+    availableDays,
+    availableSlots
+  }));
+}
+async function loadWorkspaceMapForSalons(salonIds) {
+  const result = /* @__PURE__ */ new Map();
+  const uniqueIds = [...new Set(salonIds.filter((id) => Number.isFinite(id) && id > 0))];
+  for (const id of uniqueIds) result.set(id, emptyBundle());
+  if (uniqueIds.length === 0) return result;
+  const db = await getDb();
+  if (!db) {
+    for (const id of uniqueIds) {
+      result.set(id, {
+        logoUrl: memLogoBySalon.get(id) ?? void 0,
+        portfolioCategories: [...memCategoriesBySalon.get(id) ?? []],
+        portfolioPhotos: [...memPhotosBySalon.get(id) ?? []],
+        staff: [...memStaffBySalon.get(id) ?? []],
+        blockedRanges: [...memBlockedBySalon.get(id) ?? []]
+      });
+    }
+    return result;
+  }
+  try {
+    const [metaRows, photoRows, staffRows, blockedRows] = await Promise.all([
+      db.select({
+        id: salons.id,
+        logoUrl: salons.logoUrl,
+        portfolioCategories: salons.portfolioCategories
+      }).from(salons).where(inArray(salons.id, uniqueIds)),
+      db.select().from(salonPortfolioPhotos).where(inArray(salonPortfolioPhotos.salonId, uniqueIds)).orderBy(asc2(salonPortfolioPhotos.createdAt)),
+      db.select().from(salonStaff).where(inArray(salonStaff.salonId, uniqueIds)).orderBy(asc2(salonStaff.createdAt)),
+      db.select().from(salonBlockedRanges).where(inArray(salonBlockedRanges.salonId, uniqueIds)).orderBy(asc2(salonBlockedRanges.date), asc2(salonBlockedRanges.startTime))
+    ]);
+    for (const meta of metaRows) {
+      const bundle = result.get(meta.id);
+      if (!bundle) continue;
+      bundle.logoUrl = sanitizeImageUrl(meta.logoUrl) ?? void 0;
+      bundle.portfolioCategories = parseJsonStringArray(meta.portfolioCategories, []);
+    }
+    for (const photo of photoRows) {
+      const bundle = result.get(photo.salonId);
+      const safeUrl = sanitizeImageUrl(photo.imageUrl);
+      if (!bundle || !safeUrl) continue;
+      bundle.portfolioPhotos.push({
+        id: photo.id,
+        title: photo.title,
+        category: photo.category,
+        serviceType: photo.serviceType === "maquillage" ? "maquillage" : "coiffure",
+        linkedServiceId: photo.linkedServiceId ? String(photo.linkedServiceId) : void 0,
+        imageUrl: safeUrl,
+        durationMinutes: photo.durationMinutes
+      });
+    }
+    for (const member of staffRows) {
+      const bundle = result.get(member.salonId);
+      if (!bundle) continue;
+      bundle.staff.push({
+        id: member.id,
+        name: member.name,
+        email: member.email ?? "",
+        phone: member.phone ?? "",
+        role: normalizeRole(member.role),
+        pinHash: member.pinHash ?? void 0,
+        availableDays: parseJsonDays(member.availableDays),
+        availableSlots: parseJsonStringArray(member.availableSlots, [...DEFAULT_SLOTS])
+      });
+    }
+    for (const range of blockedRows) {
+      const bundle = result.get(range.salonId);
+      if (!bundle) continue;
+      bundle.blockedRanges.push({
+        id: range.id,
+        managerName: range.managerName,
+        date: range.date,
+        startTime: range.startTime,
+        endTime: range.endTime,
+        reason: range.reason ?? void 0
+      });
+    }
+  } catch (error) {
+    if (isMissingSchemaError(error)) {
+      console.warn(
+        "[NALIA Workspace] Migration 0006 non appliqu\xE9e : les champs logo/galerie/\xE9quipe/blocages restent temporairement vides."
+      );
+      return result;
+    }
+    throw error;
+  }
+  return result;
+}
+async function saveSalonLogo(salonId, rawLogoUrl) {
+  const safeLogo = rawLogoUrl ? sanitizeImageUrl(rawLogoUrl) : null;
+  if (rawLogoUrl && !safeLogo) throw new Error("INVALID_IMAGE");
+  const db = await getDb();
+  if (!db) {
+    memLogoBySalon.set(salonId, safeLogo);
+    return { logoUrl: safeLogo ?? void 0 };
+  }
+  await db.update(salons).set({ logoUrl: safeLogo, updatedAt: /* @__PURE__ */ new Date() }).where(eq4(salons.id, salonId));
+  return { logoUrl: safeLogo ?? void 0 };
+}
+async function saveSalonPortfolioCategories(salonId, categories) {
+  const cleaned = [...new Set(categories.map((c) => c.trim().replace(/\s+/g, " ")).filter(Boolean))].slice(0, 40);
+  const db = await getDb();
+  if (!db) {
+    memCategoriesBySalon.set(salonId, cleaned);
+    return { portfolioCategories: cleaned };
+  }
+  await db.update(salons).set({ portfolioCategories: JSON.stringify(cleaned), updatedAt: /* @__PURE__ */ new Date() }).where(eq4(salons.id, salonId));
+  return { portfolioCategories: cleaned };
+}
+async function addSalonPortfolioPhoto(salonId, input) {
+  const safeUrl = sanitizeImageUrl(input.imageUrl);
+  if (!safeUrl) throw new Error("INVALID_IMAGE");
+  const photo = {
+    id: (input.id?.trim() || makeShortId("photo")).slice(0, 64),
+    title: input.title.trim().slice(0, 160),
+    category: input.category.trim().slice(0, 80) || "Coiffure",
+    serviceType: input.serviceType === "maquillage" ? "maquillage" : "coiffure",
+    linkedServiceId: input.linkedServiceId ? String(input.linkedServiceId) : void 0,
+    imageUrl: safeUrl,
+    durationMinutes: Math.max(15, Math.min(720, Math.round(input.durationMinutes)))
+  };
+  const db = await getDb();
+  if (!db) {
+    const existing = memPhotosBySalon.get(salonId) ?? [];
+    memPhotosBySalon.set(salonId, [...existing, photo]);
+    const cats = memCategoriesBySalon.get(salonId) ?? [];
+    if (!cats.includes(photo.category)) {
+      memCategoriesBySalon.set(salonId, [...cats, photo.category]);
+    }
+    return photo;
+  }
+  await db.insert(salonPortfolioPhotos).values({
+    id: photo.id,
+    salonId,
+    title: photo.title,
+    category: photo.category,
+    serviceType: photo.serviceType,
+    linkedServiceId: input.linkedServiceId ?? null,
+    imageUrl: photo.imageUrl,
+    durationMinutes: photo.durationMinutes
+  });
+  const row = await db.select({ portfolioCategories: salons.portfolioCategories }).from(salons).where(eq4(salons.id, salonId)).limit(1);
+  const currentCats = parseJsonStringArray(row[0]?.portfolioCategories, []);
+  if (!currentCats.includes(photo.category)) {
+    await db.update(salons).set({ portfolioCategories: JSON.stringify([...currentCats, photo.category]), updatedAt: /* @__PURE__ */ new Date() }).where(eq4(salons.id, salonId));
+  }
+  return photo;
+}
+async function updateSalonPortfolioPhotoDuration(salonId, photoId, durationMinutes) {
+  const safeDuration = Math.max(15, Math.min(720, Math.round(durationMinutes)));
+  const db = await getDb();
+  if (!db) {
+    const list = memPhotosBySalon.get(salonId) ?? [];
+    memPhotosBySalon.set(
+      salonId,
+      list.map((p) => p.id === photoId ? { ...p, durationMinutes: safeDuration } : p)
+    );
+    return { success: true };
+  }
+  await db.update(salonPortfolioPhotos).set({ durationMinutes: safeDuration }).where(and3(eq4(salonPortfolioPhotos.id, photoId), eq4(salonPortfolioPhotos.salonId, salonId)));
+  return { success: true };
+}
+async function deleteSalonPortfolioPhoto(salonId, photoId) {
+  const db = await getDb();
+  if (!db) {
+    const list = memPhotosBySalon.get(salonId) ?? [];
+    memPhotosBySalon.set(salonId, list.filter((p) => p.id !== photoId));
+    return { success: true };
+  }
+  await db.delete(salonPortfolioPhotos).where(and3(eq4(salonPortfolioPhotos.id, photoId), eq4(salonPortfolioPhotos.salonId, salonId)));
+  return { success: true };
+}
+async function upsertSalonStaffMember(salonId, input) {
+  const id = (input.id?.trim() || makeShortId("m")).slice(0, 64);
+  const days = input.availableDays ? [...new Set(input.availableDays.filter((d) => d >= 0 && d <= 6))].sort() : [...DEFAULT_DAYS];
+  const slots = input.availableSlots ? [...new Set(input.availableSlots.filter((s) => /^\d{2}:\d{2}$/.test(s)))].sort() : [...DEFAULT_SLOTS];
+  const member = {
+    id,
+    name: input.name.trim().slice(0, 120),
+    email: (input.email ?? "").trim().slice(0, 320),
+    phone: (input.phone ?? "").trim().slice(0, 32),
+    role: normalizeRole(input.role),
+    pinHash: input.pinHash,
+    availableDays: days,
+    availableSlots: slots
+  };
+  const db = await getDb();
+  if (!db) {
+    const existing2 = memStaffBySalon.get(salonId) ?? [];
+    const idx = existing2.findIndex((item) => item.id === member.id);
+    if (idx >= 0) {
+      const merged = {
+        ...existing2[idx],
+        ...member,
+        pinHash: member.pinHash ?? existing2[idx].pinHash
+      };
+      const next = [...existing2];
+      next[idx] = merged;
+      memStaffBySalon.set(salonId, next);
+      return merged;
+    }
+    memStaffBySalon.set(salonId, [...existing2, member]);
+    return member;
+  }
+  const existing = await db.select().from(salonStaff).where(and3(eq4(salonStaff.id, member.id), eq4(salonStaff.salonId, salonId))).limit(1);
+  if (existing[0]) {
+    await db.update(salonStaff).set({
+      name: member.name,
+      email: member.email || null,
+      phone: member.phone || null,
+      role: member.role,
+      pinHash: member.pinHash ?? existing[0].pinHash,
+      availableDays: JSON.stringify(member.availableDays),
+      availableSlots: JSON.stringify(member.availableSlots),
+      updatedAt: /* @__PURE__ */ new Date()
+    }).where(and3(eq4(salonStaff.id, member.id), eq4(salonStaff.salonId, salonId)));
+    return {
+      ...member,
+      pinHash: member.pinHash ?? existing[0].pinHash ?? void 0
+    };
+  }
+  await db.insert(salonStaff).values({
+    id: member.id,
+    salonId,
+    name: member.name,
+    email: member.email || null,
+    phone: member.phone || null,
+    role: member.role,
+    pinHash: member.pinHash ?? null,
+    availableDays: JSON.stringify(member.availableDays),
+    availableSlots: JSON.stringify(member.availableSlots)
+  });
+  return member;
+}
+async function updateSalonStaffPatch(salonId, staffId, patch) {
+  const db = await getDb();
+  if (!db) {
+    const list = memStaffBySalon.get(salonId) ?? [];
+    memStaffBySalon.set(
+      salonId,
+      list.map(
+        (m) => m.id !== staffId ? m : {
+          ...m,
+          role: patch.role ? normalizeRole(patch.role) : m.role,
+          pinHash: patch.pinHash ?? m.pinHash,
+          availableDays: patch.availableDays ?? m.availableDays,
+          availableSlots: patch.availableSlots ?? m.availableSlots
+        }
+      )
+    );
+    return { success: true };
+  }
+  const updateSet = { updatedAt: /* @__PURE__ */ new Date() };
+  if (patch.role) updateSet.role = normalizeRole(patch.role);
+  if (patch.pinHash) updateSet.pinHash = patch.pinHash;
+  if (patch.availableDays) {
+    updateSet.availableDays = JSON.stringify(
+      [...new Set(patch.availableDays.filter((d) => d >= 0 && d <= 6))].sort()
+    );
+  }
+  if (patch.availableSlots) {
+    updateSet.availableSlots = JSON.stringify(
+      [...new Set(patch.availableSlots.filter((s) => /^\d{2}:\d{2}$/.test(s)))].sort()
+    );
+  }
+  await db.update(salonStaff).set(updateSet).where(and3(eq4(salonStaff.id, staffId), eq4(salonStaff.salonId, salonId)));
+  return { success: true };
+}
+async function deleteSalonStaffMember(salonId, staffId) {
+  const db = await getDb();
+  if (!db) {
+    const list = memStaffBySalon.get(salonId) ?? [];
+    memStaffBySalon.set(salonId, list.filter((m) => m.id !== staffId));
+    return { success: true };
+  }
+  await db.delete(salonStaff).where(and3(eq4(salonStaff.id, staffId), eq4(salonStaff.salonId, salonId)));
+  return { success: true };
+}
+async function addSalonBlockedRange(salonId, input) {
+  const range = {
+    id: (input.id?.trim() || makeShortId("blk")).slice(0, 64),
+    managerName: input.managerName.trim().slice(0, 120) || "all",
+    date: input.date,
+    startTime: input.startTime,
+    endTime: input.endTime,
+    reason: input.reason?.trim().slice(0, 240) || void 0
+  };
+  const db = await getDb();
+  if (!db) {
+    const list = memBlockedBySalon.get(salonId) ?? [];
+    memBlockedBySalon.set(salonId, [...list, range]);
+    return range;
+  }
+  await db.insert(salonBlockedRanges).values({
+    id: range.id,
+    salonId,
+    managerName: range.managerName,
+    date: range.date,
+    startTime: range.startTime,
+    endTime: range.endTime,
+    reason: range.reason ?? null
+  });
+  return range;
+}
+async function deleteSalonBlockedRange(salonId, rangeId) {
+  const db = await getDb();
+  if (!db) {
+    const list = memBlockedBySalon.get(salonId) ?? [];
+    memBlockedBySalon.set(salonId, list.filter((r) => r.id !== rangeId));
+    return { success: true };
+  }
+  await db.delete(salonBlockedRanges).where(and3(eq4(salonBlockedRanges.id, rangeId), eq4(salonBlockedRanges.salonId, salonId)));
+  return { success: true };
+}
+var memServicePhotoById = /* @__PURE__ */ new Map();
+async function loadServicePhotosMap(salonIds) {
+  const result = /* @__PURE__ */ new Map();
+  const uniqueIds = [...new Set(salonIds.filter((id) => Number.isFinite(id) && id > 0))];
+  if (uniqueIds.length === 0) return result;
+  const db = await getDb();
+  if (!db) {
+    for (const [id, url] of memServicePhotoById.entries()) {
+      if (url) result.set(id, url);
+    }
+    return result;
+  }
+  try {
+    const rows = await db.select({ id: services.id, photoUrl: services.photoUrl }).from(services).where(inArray(services.salonId, uniqueIds));
+    for (const row of rows) {
+      const safeUrl = sanitizeImageUrl(row.photoUrl);
+      if (safeUrl) result.set(row.id, safeUrl);
+    }
+  } catch (error) {
+    if (isMissingSchemaError(error)) return result;
+    throw error;
+  }
+  return result;
+}
+async function saveServicePhoto(salonId, serviceId, rawPhotoUrl) {
+  const safeUrl = rawPhotoUrl ? sanitizeImageUrl(rawPhotoUrl) : null;
+  if (rawPhotoUrl && !safeUrl) throw new Error("INVALID_IMAGE");
+  const db = await getDb();
+  if (!db) {
+    memServicePhotoById.set(serviceId, safeUrl);
+    return { photoUrl: safeUrl ?? void 0 };
+  }
+  await db.update(services).set({ photoUrl: safeUrl, updatedAt: /* @__PURE__ */ new Date() }).where(and3(eq4(services.id, serviceId), eq4(services.salonId, salonId)));
+  return { photoUrl: safeUrl ?? void 0 };
+}
+
 // server/booking.ts
 function normalizePhone(value) {
   return value.replace(/[^\d+]/g, "").replace(/^00/, "+");
 }
 function makeReference() {
-  return `NL-${crypto3.randomBytes(5).toString("hex").toUpperCase()}`;
+  return `NL-${crypto4.randomBytes(5).toString("hex").toUpperCase()}`;
 }
 function makeToken() {
-  return crypto3.randomBytes(32).toString("base64url");
+  return crypto4.randomBytes(32).toString("base64url");
 }
 function hashToken(value) {
-  return crypto3.createHash("sha256").update(value).digest("hex");
+  return crypto4.createHash("sha256").update(value).digest("hex");
 }
 function timingSafeHashEquals(a, b) {
   const bufA = Buffer.from(a);
   const bufB = Buffer.from(b);
   if (bufA.length !== bufB.length) return false;
-  return crypto3.timingSafeEqual(bufA, bufB);
+  return crypto4.timingSafeEqual(bufA, bufB);
 }
 function isSlotOverlapping(startA, endA, startB, endB) {
   return startA.getTime() < endB.getTime() && endA.getTime() > startB.getTime();
@@ -920,7 +1742,7 @@ var nextMockServiceId = 1;
 var nextMockClientId = 1;
 var nextMockBookingId = 1;
 function makeSalonCode() {
-  return `NL-${crypto3.randomBytes(3).toString("hex").toUpperCase()}`;
+  return `NL-${crypto4.randomBytes(3).toString("hex").toUpperCase()}`;
 }
 function filterNotificationsForViewer(list, viewer) {
   if (viewer?.role === "admin") return list;
@@ -953,8 +1775,8 @@ function filterNotificationsForViewer(list, viewer) {
 function listMockNotifications() {
   return listBroadcastNotifications();
 }
-function pushInAppNotification(input) {
-  return createBroadcastNotification(input);
+function pushInAppNotification(input, options) {
+  return createBroadcastNotification(input, options);
 }
 var TRIAL_DURATION_DAYS = 30;
 function computeTrialInfo(createdAt, plan) {
@@ -999,8 +1821,29 @@ async function listAllSalonsForAdmin() {
       };
     });
   }
-  const allSalons = await db.select().from(salons).orderBy(desc2(salons.createdAt));
-  const allServices = await db.select().from(services);
+  const allSalons = await db.select({
+    id: salons.id,
+    ownerUserId: salons.ownerUserId,
+    name: salons.name,
+    publicCode: salons.publicCode,
+    description: salons.description,
+    city: salons.city,
+    address: salons.address,
+    phone: salons.phone,
+    status: salons.status,
+    plan: salons.plan,
+    createdAt: salons.createdAt
+  }).from(salons).orderBy(desc2(salons.createdAt));
+  const allServices = await db.select({
+    id: services.id,
+    salonId: services.salonId,
+    name: services.name,
+    description: services.description,
+    category: services.category,
+    durationMinutes: services.durationMinutes,
+    priceXof: services.priceXof,
+    active: services.active
+  }).from(services);
   return allSalons.map((salon) => ({
     id: salon.id,
     ownerUserId: salon.ownerUserId,
@@ -1070,10 +1913,16 @@ async function listAllBookingsForAdmin() {
   }
   const rows = await db.select({
     booking: bookings,
-    salon: salons,
-    service: services,
+    salon: {
+      id: salons.id,
+      publicCode: salons.publicCode,
+      name: salons.name
+    },
+    service: {
+      name: services.name
+    },
     client: clients
-  }).from(bookings).innerJoin(salons, eq3(bookings.salonId, salons.id)).innerJoin(services, eq3(bookings.serviceId, services.id)).innerJoin(clients, eq3(bookings.clientId, clients.id)).orderBy(desc2(bookings.startsAt)).limit(500);
+  }).from(bookings).innerJoin(salons, eq5(bookings.salonId, salons.id)).innerJoin(services, eq5(bookings.serviceId, services.id)).innerJoin(clients, eq5(bookings.clientId, clients.id)).orderBy(desc2(bookings.startsAt)).limit(500);
   return rows.map(({ booking, salon, service, client }) => {
     const isoStart = booking.startsAt.toISOString();
     return {
@@ -1122,7 +1971,17 @@ async function listSubscriptionPaymentsForAdmin() {
       };
     });
   }
-  const allSalons = await db.select().from(salons).orderBy(desc2(salons.updatedAt));
+  const allSalons = await db.select({
+    id: salons.id,
+    publicCode: salons.publicCode,
+    name: salons.name,
+    city: salons.city,
+    phone: salons.phone,
+    plan: salons.plan,
+    status: salons.status,
+    createdAt: salons.createdAt,
+    updatedAt: salons.updatedAt
+  }).from(salons).orderBy(desc2(salons.updatedAt));
   return allSalons.filter((salon) => salon.plan === "monthly" || salon.plan === "annual").map((salon) => {
     const plan = salon.plan;
     return {
@@ -1154,7 +2013,7 @@ async function updateBookingStatusByAdmin(reference, status) {
     status,
     checkedInAt: status === "checked_in" ? /* @__PURE__ */ new Date() : null,
     updatedAt: /* @__PURE__ */ new Date()
-  }).where(eq3(bookings.reference, cleanRef)).returning({ reference: bookings.reference, status: bookings.status });
+  }).where(eq5(bookings.reference, cleanRef)).returning({ reference: bookings.reference, status: bookings.status });
   if (!updated[0]) throw new Error("BOOKING_NOT_FOUND");
   return { success: true, reference: updated[0].reference, status: updated[0].status };
 }
@@ -1237,7 +2096,7 @@ async function registerSalonInDb(input) {
   }
   let publicCode2 = makeSalonCode();
   for (let attempt = 0; attempt < 5; attempt++) {
-    const existing = await db.select({ id: salons.id }).from(salons).where(eq3(salons.publicCode, publicCode2)).limit(1);
+    const existing = await db.select({ id: salons.id }).from(salons).where(eq5(salons.publicCode, publicCode2)).limit(1);
     if (!existing.length) break;
     publicCode2 = makeSalonCode();
   }
@@ -1254,7 +2113,19 @@ async function registerSalonInDb(input) {
       // Only paid plan activation (monthly/annual) requires admin validation.
       status: "approved",
       plan: "free"
-    }).returning();
+    }).returning({
+      id: salons.id,
+      ownerUserId: salons.ownerUserId,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      description: salons.description,
+      city: salons.city,
+      address: salons.address,
+      phone: salons.phone,
+      status: salons.status,
+      plan: salons.plan,
+      createdAt: salons.createdAt
+    });
     const salon = insertedSalons[0];
     await tx.insert(salonMembers).values({
       salonId: salon.id,
@@ -1270,7 +2141,15 @@ async function registerSalonInDb(input) {
       durationMinutes: 45,
       priceXof: 1e4,
       active: true
-    }).returning();
+    }).returning({
+      id: services.id,
+      name: services.name,
+      description: services.description,
+      category: services.category,
+      durationMinutes: services.durationMinutes,
+      priceXof: services.priceXof,
+      active: services.active
+    });
     return { salon, service: insertedServices[0] };
   });
   await pushInAppNotification({
@@ -1325,10 +2204,16 @@ async function decideSalonInDb(id, status) {
     });
     return { success: true, id: salon2.id, code: salon2.publicCode, status };
   }
-  const updated = await db.update(salons).set({ status, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(salons.id, id)).returning();
+  const updated = await db.update(salons).set({ status, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(salons.id, id)).returning({
+    id: salons.id,
+    name: salons.name,
+    publicCode: salons.publicCode,
+    ownerUserId: salons.ownerUserId,
+    status: salons.status
+  });
   const salon = updated[0];
   if (!salon) throw new Error("SALON_NOT_FOUND");
-  await db.update(users).set({ accountStatus: mappedAccountStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(users.id, salon.ownerUserId));
+  await db.update(users).set({ accountStatus: mappedAccountStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(users.id, salon.ownerUserId));
   await pushInAppNotification({
     title: status === "approved" ? "Salon valid\xE9 !" : status === "rejected" ? "Demande refus\xE9e" : "Salon suspendu",
     body: status === "approved" ? `${salon.name} (${salon.publicCode}) est maintenant visible et ouvert aux r\xE9servations.` : `Le statut de ${salon.name} (${salon.publicCode}) est pass\xE9 \xE0 \xAB ${status === "rejected" ? "refus\xE9" : "suspendu"} \xBB.`,
@@ -1366,10 +2251,17 @@ async function updateSalonPlanInDb(id, plan) {
       ...trial
     };
   }
-  const existing = await db.select({ status: salons.status, createdAt: salons.createdAt }).from(salons).where(eq3(salons.id, id)).limit(1);
+  const existing = await db.select({ status: salons.status, createdAt: salons.createdAt }).from(salons).where(eq5(salons.id, id)).limit(1);
   if (!existing[0]) throw new Error("SALON_NOT_FOUND");
   const nextStatus = existing[0].status === "pending" ? "approved" : existing[0].status;
-  const updated = await db.update(salons).set({ plan, status: nextStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq3(salons.id, id)).returning();
+  const updated = await db.update(salons).set({ plan, status: nextStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq5(salons.id, id)).returning({
+    id: salons.id,
+    name: salons.name,
+    publicCode: salons.publicCode,
+    plan: salons.plan,
+    status: salons.status,
+    createdAt: salons.createdAt
+  });
   const salon = updated[0];
   if (!salon) throw new Error("SALON_NOT_FOUND");
   await pushInAppNotification({
@@ -1392,7 +2284,68 @@ async function updateSalonPlanInDb(id, plan) {
 async function listPublicSalons() {
   const db = await getDb();
   if (!db) {
-    return mockSalons.filter((item) => item.status === "approved").map((salon) => ({
+    const approved = mockSalons.filter((item) => item.status === "approved");
+    const ids2 = approved.map((s) => s.id);
+    const [workspaceMap2, servicePhotoMap2] = await Promise.all([
+      loadWorkspaceMapForSalons(ids2),
+      loadServicePhotosMap(ids2)
+    ]);
+    return approved.map((salon) => {
+      const ws = workspaceMap2.get(salon.id);
+      return {
+        id: salon.id,
+        name: salon.name,
+        code: salon.publicCode,
+        description: salon.description ?? "",
+        city: salon.city,
+        address: salon.address ?? "",
+        phone: salon.phone ?? "",
+        plan: salon.plan,
+        logoUrl: ws?.logoUrl,
+        portfolioCategories: ws?.portfolioCategories ?? [],
+        portfolioPhotos: ws?.portfolioPhotos ?? [],
+        staff: ws ? toPublicStaff(ws.staff) : [],
+        blockedRanges: ws?.blockedRanges ?? [],
+        stylists: ws && ws.staff.length > 0 ? ws.staff.map((m) => m.name) : salon.stylists,
+        services: mockServices.filter((service) => service.salonId === salon.id && service.active).map((service) => ({
+          id: service.id,
+          name: service.name,
+          description: service.description ?? "",
+          category: service.category,
+          duration: service.durationMinutes,
+          price: service.priceXof,
+          photoUrl: servicePhotoMap2.get(service.id)
+        }))
+      };
+    });
+  }
+  const approvedSalons = await db.select({
+    id: salons.id,
+    name: salons.name,
+    publicCode: salons.publicCode,
+    description: salons.description,
+    city: salons.city,
+    address: salons.address,
+    phone: salons.phone,
+    plan: salons.plan
+  }).from(salons).where(eq5(salons.status, "approved"));
+  const allServices = await db.select({
+    id: services.id,
+    salonId: services.salonId,
+    name: services.name,
+    description: services.description,
+    category: services.category,
+    durationMinutes: services.durationMinutes,
+    priceXof: services.priceXof
+  }).from(services).where(eq5(services.active, true));
+  const ids = approvedSalons.map((s) => s.id);
+  const [workspaceMap, servicePhotoMap] = await Promise.all([
+    loadWorkspaceMapForSalons(ids),
+    loadServicePhotosMap(ids)
+  ]);
+  return approvedSalons.map((salon) => {
+    const ws = workspaceMap.get(salon.id);
+    return {
       id: salon.id,
       name: salon.name,
       code: salon.publicCode,
@@ -1401,38 +2354,23 @@ async function listPublicSalons() {
       address: salon.address ?? "",
       phone: salon.phone ?? "",
       plan: salon.plan,
-      stylists: salon.stylists,
-      services: mockServices.filter((service) => service.salonId === salon.id && service.active).map((service) => ({
+      logoUrl: ws?.logoUrl,
+      portfolioCategories: ws?.portfolioCategories ?? [],
+      portfolioPhotos: ws?.portfolioPhotos ?? [],
+      staff: ws ? toPublicStaff(ws.staff) : [],
+      blockedRanges: ws?.blockedRanges ?? [],
+      stylists: ws ? ws.staff.map((m) => m.name) : [],
+      services: allServices.filter((service) => service.salonId === salon.id).map((service) => ({
         id: service.id,
         name: service.name,
         description: service.description ?? "",
         category: service.category,
         duration: service.durationMinutes,
-        price: service.priceXof
+        price: service.priceXof,
+        photoUrl: servicePhotoMap.get(service.id)
       }))
-    }));
-  }
-  const approvedSalons = await db.select().from(salons).where(eq3(salons.status, "approved"));
-  const allServices = await db.select().from(services).where(eq3(services.active, true));
-  return approvedSalons.map((salon) => ({
-    id: salon.id,
-    name: salon.name,
-    code: salon.publicCode,
-    description: salon.description ?? "",
-    city: salon.city,
-    address: salon.address ?? "",
-    phone: salon.phone ?? "",
-    plan: salon.plan,
-    stylists: [],
-    services: allServices.filter((service) => service.salonId === salon.id).map((service) => ({
-      id: service.id,
-      name: service.name,
-      description: service.description ?? "",
-      category: service.category,
-      duration: service.durationMinutes,
-      price: service.priceXof
-    }))
-  }));
+    };
+  });
 }
 async function getPublicSalon(publicCode2) {
   const normalizedCode = publicCode2.trim().toUpperCase();
@@ -1441,13 +2379,51 @@ async function getPublicSalon(publicCode2) {
     const salon2 = mockSalons.find((item) => item.publicCode === normalizedCode && item.status === "approved");
     if (!salon2) return null;
     const salonServices = mockServices.filter((item) => item.salonId === salon2.id && item.active);
-    return { salon: salon2, services: salonServices };
+    const [workspaceMap2, servicePhotoMap2] = await Promise.all([
+      loadWorkspaceMapForSalons([salon2.id]),
+      loadServicePhotosMap([salon2.id])
+    ]);
+    return {
+      salon: salon2,
+      services: salonServices,
+      workspace: workspaceMap2.get(salon2.id),
+      servicePhotoMap: servicePhotoMap2
+    };
   }
-  const salonRows = await db.select().from(salons).where(and3(eq3(salons.publicCode, normalizedCode), eq3(salons.status, "approved"))).limit(1);
+  const salonRows = await db.select({
+    id: salons.id,
+    name: salons.name,
+    publicCode: salons.publicCode,
+    description: salons.description,
+    city: salons.city,
+    address: salons.address,
+    phone: salons.phone,
+    status: salons.status,
+    plan: salons.plan,
+    createdAt: salons.createdAt
+  }).from(salons).where(and4(eq5(salons.publicCode, normalizedCode), eq5(salons.status, "approved"))).limit(1);
   const salon = salonRows[0];
   if (!salon) return null;
-  const serviceRows = await db.select().from(services).where(and3(eq3(services.salonId, salon.id), eq3(services.active, true)));
-  return { salon, services: serviceRows };
+  const serviceRows = await db.select({
+    id: services.id,
+    salonId: services.salonId,
+    name: services.name,
+    description: services.description,
+    category: services.category,
+    durationMinutes: services.durationMinutes,
+    priceXof: services.priceXof,
+    active: services.active
+  }).from(services).where(and4(eq5(services.salonId, salon.id), eq5(services.active, true)));
+  const [workspaceMap, servicePhotoMap] = await Promise.all([
+    loadWorkspaceMapForSalons([salon.id]),
+    loadServicePhotosMap([salon.id])
+  ]);
+  return {
+    salon,
+    services: serviceRows,
+    workspace: workspaceMap.get(salon.id),
+    servicePhotoMap
+  };
 }
 async function getPublicSalonStatus(publicCode2) {
   const normalizedCode = publicCode2.trim().toUpperCase();
@@ -1459,7 +2435,7 @@ async function getPublicSalonStatus(publicCode2) {
     if (salon2.status === "pending") return { state: "pending", name: salon2.name };
     return { state: "unavailable" };
   }
-  const rows = await db.select({ status: salons.status, name: salons.name }).from(salons).where(eq3(salons.publicCode, normalizedCode)).limit(1);
+  const rows = await db.select({ status: salons.status, name: salons.name }).from(salons).where(eq5(salons.publicCode, normalizedCode)).limit(1);
   const salon = rows[0];
   if (!salon) return { state: "not_found" };
   if (salon.status === "approved") return { state: "approved", name: salon.name };
@@ -1473,9 +2449,9 @@ async function getReservedStarts(salonId, from, to) {
       (item) => item.salonId === salonId && item.status === "confirmed" && item.startsAt.getTime() > from.getTime() && item.startsAt.getTime() < to.getTime()
     ).map((item) => item.startsAt.toISOString());
   }
-  const rows = await db.select({ startsAt: bookings.startsAt }).from(bookings).where(and3(
-    eq3(bookings.salonId, salonId),
-    eq3(bookings.status, "confirmed"),
+  const rows = await db.select({ startsAt: bookings.startsAt }).from(bookings).where(and4(
+    eq5(bookings.salonId, salonId),
+    eq5(bookings.status, "confirmed"),
     gt(bookings.startsAt, from),
     lt(bookings.startsAt, to)
   ));
@@ -1492,9 +2468,9 @@ async function getReservedIntervals(salonId, from, to, stylist) {
       stylist: item.stylist
     }));
   }
-  const rows = await db.select({ startsAt: bookings.startsAt, endsAt: bookings.endsAt }).from(bookings).where(and3(
-    eq3(bookings.salonId, salonId),
-    eq3(bookings.status, "confirmed"),
+  const rows = await db.select({ startsAt: bookings.startsAt, endsAt: bookings.endsAt }).from(bookings).where(and4(
+    eq5(bookings.salonId, salonId),
+    eq5(bookings.status, "confirmed"),
     lt(bookings.startsAt, to),
     gt(bookings.endsAt, from)
   ));
@@ -1591,25 +2567,40 @@ async function createPublicBooking(input) {
     };
   }
   const result = await db.transaction(async (tx) => {
-    const salonRows = await tx.select().from(salons).where(and3(eq3(salons.publicCode, input.publicCode.trim().toUpperCase()), eq3(salons.status, "approved"))).limit(1);
+    const salonRows = await tx.select({
+      id: salons.id,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      city: salons.city,
+      address: salons.address,
+      phone: salons.phone,
+      status: salons.status
+    }).from(salons).where(and4(eq5(salons.publicCode, input.publicCode.trim().toUpperCase()), eq5(salons.status, "approved"))).limit(1);
     const salon = salonRows[0];
     if (!salon) throw new Error("SALON_NOT_FOUND");
-    const serviceRows = await tx.select().from(services).where(and3(eq3(services.id, input.serviceId), eq3(services.salonId, salon.id), eq3(services.active, true))).limit(1);
+    const serviceRows = await tx.select({
+      id: services.id,
+      salonId: services.salonId,
+      name: services.name,
+      durationMinutes: services.durationMinutes,
+      priceXof: services.priceXof,
+      active: services.active
+    }).from(services).where(and4(eq5(services.id, input.serviceId), eq5(services.salonId, salon.id), eq5(services.active, true))).limit(1);
     const service = serviceRows[0];
     if (!service) throw new Error("SERVICE_NOT_FOUND");
     const effectiveDuration = input.durationMinutes && input.durationMinutes >= 15 && input.durationMinutes <= 600 ? input.durationMinutes : service.durationMinutes;
     const endsAt = new Date(input.startsAt.getTime() + effectiveDuration * 6e4);
-    const collisions = await tx.select({ id: bookings.id }).from(bookings).where(and3(
-      eq3(bookings.salonId, salon.id),
-      eq3(bookings.status, "confirmed"),
+    const collisions = await tx.select({ id: bookings.id }).from(bookings).where(and4(
+      eq5(bookings.salonId, salon.id),
+      eq5(bookings.status, "confirmed"),
       lt(bookings.startsAt, endsAt),
       gt(bookings.endsAt, input.startsAt)
     )).limit(1);
     if (collisions.length) throw new Error("SLOT_UNAVAILABLE");
-    const existingClient = await tx.select().from(clients).where(and3(eq3(clients.salonId, salon.id), eq3(clients.phoneNormalized, normalizedPhone))).limit(1);
+    const existingClient = await tx.select().from(clients).where(and4(eq5(clients.salonId, salon.id), eq5(clients.phoneNormalized, normalizedPhone))).limit(1);
     let clientId = existingClient[0]?.id;
     if (clientId) {
-      await tx.update(clients).set({ name: input.clientName.trim(), email: input.clientEmail?.trim() || null, phone: input.clientPhone.trim(), updatedAt: /* @__PURE__ */ new Date() }).where(eq3(clients.id, clientId));
+      await tx.update(clients).set({ name: input.clientName.trim(), email: input.clientEmail?.trim() || null, phone: input.clientPhone.trim(), updatedAt: /* @__PURE__ */ new Date() }).where(eq5(clients.id, clientId));
     } else {
       const inserted = await tx.insert(clients).values({ salonId: salon.id, name: input.clientName.trim(), phone: input.clientPhone.trim(), email: input.clientEmail?.trim() || null, phoneNormalized: normalizedPhone }).returning({ id: clients.id });
       clientId = inserted[0].id;
@@ -1665,7 +2656,24 @@ async function getPublicBooking(reference, rawToken) {
     if (!salon || !service || !client) return null;
     return { booking, salon, service, client };
   }
-  const rows = await db.select({ booking: bookings, salon: salons, service: services, client: clients }).from(bookings).innerJoin(salons, eq3(bookings.salonId, salons.id)).innerJoin(services, eq3(bookings.serviceId, services.id)).innerJoin(clients, eq3(bookings.clientId, clients.id)).where(and3(eq3(bookings.reference, reference), eq3(bookings.ticketTokenHash, tokenHash))).limit(1);
+  const rows = await db.select({
+    booking: bookings,
+    salon: {
+      id: salons.id,
+      publicCode: salons.publicCode,
+      name: salons.name,
+      address: salons.address,
+      city: salons.city,
+      phone: salons.phone
+    },
+    service: {
+      id: services.id,
+      name: services.name,
+      durationMinutes: services.durationMinutes,
+      priceXof: services.priceXof
+    },
+    client: clients
+  }).from(bookings).innerJoin(salons, eq5(bookings.salonId, salons.id)).innerJoin(services, eq5(bookings.serviceId, services.id)).innerJoin(clients, eq5(bookings.clientId, clients.id)).where(and4(eq5(bookings.reference, reference), eq5(bookings.ticketTokenHash, tokenHash))).limit(1);
   return rows[0] ?? null;
 }
 function phoneTailKey(value) {
@@ -1704,10 +2712,18 @@ async function listBookingsForClientPhone(rawPhone) {
   }
   const rows = await db.select({
     booking: bookings,
-    salon: salons,
-    service: services,
+    salon: {
+      publicCode: salons.publicCode,
+      name: salons.name,
+      address: salons.address,
+      city: salons.city
+    },
+    service: {
+      name: services.name,
+      durationMinutes: services.durationMinutes
+    },
     client: clients
-  }).from(bookings).innerJoin(salons, eq3(bookings.salonId, salons.id)).innerJoin(services, eq3(bookings.serviceId, services.id)).innerJoin(clients, eq3(bookings.clientId, clients.id)).orderBy(desc2(bookings.startsAt)).limit(500);
+  }).from(bookings).innerJoin(salons, eq5(bookings.salonId, salons.id)).innerJoin(services, eq5(bookings.serviceId, services.id)).innerJoin(clients, eq5(bookings.clientId, clients.id)).orderBy(desc2(bookings.startsAt)).limit(500);
   return rows.filter((row) => phoneTailKey(row.client.phoneNormalized) === tail || phoneTailKey(row.client.phone) === tail).map((row) => {
     const duration = Math.max(
       15,
@@ -1731,8 +2747,8 @@ async function listBookingsForClientPhone(rawPhone) {
 }
 
 // server/adminAuth.ts
-import crypto5 from "node:crypto";
-import { eq as eq5, lt as lt2 } from "drizzle-orm";
+import crypto6 from "node:crypto";
+import { eq as eq7, lt as lt2 } from "drizzle-orm";
 import { jwtVerify as jwtVerify2, SignJWT as SignJWT2 } from "jose";
 
 // server/_core/rateLimit.ts
@@ -1762,8 +2778,8 @@ function checkRateLimit(key, maxRequests, windowMs, now = Date.now()) {
 }
 
 // server/otpAuth.ts
-import crypto4 from "node:crypto";
-import { eq as eq4, inArray } from "drizzle-orm";
+import crypto5 from "node:crypto";
+import { eq as eq6, inArray as inArray2 } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
 var PIN_RESET_MARKER = "pin_reset_required";
 var CLIENT_PIN4_MARKER = "client_pin4";
@@ -1787,17 +2803,17 @@ function getSecretKey() {
   return new TextEncoder().encode(ENV.authSecret);
 }
 function hashOtp(code, salt) {
-  return crypto4.createHmac("sha256", salt).update(code).digest("hex");
+  return crypto5.createHmac("sha256", salt).update(code).digest("hex");
 }
 function safeEqualHex(a, b) {
   const bufA = Buffer.from(a, "hex");
   const bufB = Buffer.from(b, "hex");
   if (bufA.length !== bufB.length) return false;
-  return crypto4.timingSafeEqual(bufA, bufB);
+  return crypto5.timingSafeEqual(bufA, bufB);
 }
 function hashSecretPin(pin, existingSalt) {
-  const salt = existingSalt ?? crypto4.randomBytes(16).toString("hex");
-  const derived = crypto4.scryptSync(`nalia-secret-pin-v1:${pin}`, salt, 64);
+  const salt = existingSalt ?? crypto5.randomBytes(16).toString("hex");
+  const derived = crypto5.scryptSync(`nalia-secret-pin-v1:${pin}`, salt, 64);
   return { salt, hash: derived.toString("hex") };
 }
 function verifySecretPin(pin, salt, expectedHash) {
@@ -1876,8 +2892,8 @@ async function requestOtpCode(input) {
   for (const [k, v] of otpStore) {
     if (v.expiresAt <= now) otpStore.delete(k);
   }
-  const salt = crypto4.randomBytes(16).toString("hex");
-  const code = String(crypto4.randomInt(1e5, 1e6));
+  const salt = crypto5.randomBytes(16).toString("hex");
+  const code = String(crypto5.randomInt(1e5, 1e6));
   const key = `${input.channel}:${normalized}`;
   otpStore.set(key, {
     channel: input.channel,
@@ -1949,7 +2965,7 @@ function toAdminAccountView(account) {
   };
 }
 function generateSalonPublicCode() {
-  const digits = crypto4.randomInt(1e3, 1e4);
+  const digits = crypto5.randomInt(1e3, 1e4);
   return `NL-${digits}`;
 }
 var VALID_ACCOUNT_STATUSES = /* @__PURE__ */ new Set(["active", "pending_approval", "rejected"]);
@@ -1965,12 +2981,12 @@ async function loadAccountFromDbByOpenId(openId) {
   const db = await getDb();
   if (!db) return null;
   try {
-    const rows = await db.select().from(users).where(eq4(users.openId, openId)).limit(1);
+    const rows = await db.select().from(users).where(eq6(users.openId, openId)).limit(1);
     const row = rows[0];
     if (!row) return null;
     let salonCode = null;
     if (row.accountType === "salon") {
-      const salonRows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq4(salons.ownerUserId, row.id)).limit(1);
+      const salonRows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq6(salons.ownerUserId, row.id)).limit(1);
       salonCode = salonRows[0]?.publicCode ?? null;
     }
     const record = {
@@ -2002,7 +3018,7 @@ async function syncAccountToDb(account, salonDetails) {
   const db = await getDb();
   if (!db) return;
   try {
-    const existingRows = await db.select({ id: users.id }).from(users).where(eq4(users.openId, account.openId)).limit(1);
+    const existingRows = await db.select({ id: users.id }).from(users).where(eq6(users.openId, account.openId)).limit(1);
     let dbUserId = existingRows[0]?.id;
     if (dbUserId) {
       await db.update(users).set({
@@ -2015,7 +3031,7 @@ async function syncAccountToDb(account, salonDetails) {
         teamRole: computeTeamRoleMarker(account),
         loginMethod: account.loginMethod,
         lastSignedIn: /* @__PURE__ */ new Date()
-      }).where(eq4(users.id, dbUserId));
+      }).where(eq6(users.id, dbUserId));
     } else {
       const inserted = await db.insert(users).values({
         openId: account.openId,
@@ -2037,11 +3053,11 @@ async function syncAccountToDb(account, salonDetails) {
       account.id = dbUserId;
     }
     if (account.accountType === "salon" && dbUserId) {
-      const existingSalon = await db.select({ id: salons.id, publicCode: salons.publicCode }).from(salons).where(eq4(salons.ownerUserId, dbUserId)).limit(1);
+      const existingSalon = await db.select({ id: salons.id, publicCode: salons.publicCode }).from(salons).where(eq6(salons.ownerUserId, dbUserId)).limit(1);
       const targetSalonStatus = accountStatusToSalonStatus(account.status);
       if (existingSalon[0]) {
         account.salonCode = existingSalon[0].publicCode;
-        await db.update(salons).set({ status: targetSalonStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq4(salons.id, existingSalon[0].id));
+        await db.update(salons).set({ status: targetSalonStatus, updatedAt: /* @__PURE__ */ new Date() }).where(eq6(salons.id, existingSalon[0].id));
       } else if (salonDetails) {
         const publicCode2 = account.salonCode || generateSalonPublicCode();
         await db.insert(salons).values({
@@ -2273,18 +3289,18 @@ async function deleteAccountByAdmin(input) {
   const db = await getDb();
   if (db) {
     try {
-      const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq4(salons.ownerUserId, account.id));
+      const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, account.id));
       const salonIds = ownedSalons.map((s) => s.id);
       if (salonIds.length > 0) {
-        const linkedBookings = await db.select({ id: bookings.id }).from(bookings).where(inArray(bookings.salonId, salonIds)).limit(1);
+        const linkedBookings = await db.select({ id: bookings.id }).from(bookings).where(inArray2(bookings.salonId, salonIds)).limit(1);
         if (linkedBookings.length > 0) {
           throw new Error("HAS_LINKED_DATA");
         }
-        await db.delete(salonMembers).where(inArray(salonMembers.salonId, salonIds));
-        await db.delete(salons).where(inArray(salons.id, salonIds));
+        await db.delete(salonMembers).where(inArray2(salonMembers.salonId, salonIds));
+        await db.delete(salons).where(inArray2(salons.id, salonIds));
       }
-      await db.delete(salonMembers).where(eq4(salonMembers.userId, account.id));
-      await db.delete(users).where(eq4(users.id, account.id));
+      await db.delete(salonMembers).where(eq6(salonMembers.userId, account.id));
+      await db.delete(users).where(eq6(users.id, account.id));
     } catch (error) {
       if (error instanceof Error && error.message === "HAS_LINKED_DATA") {
         throw error;
@@ -2483,7 +3499,7 @@ async function verifyPhonePinOtp(input) {
     code: input.code,
     ip: input.ip
   });
-  const jti = crypto4.randomBytes(16).toString("hex");
+  const jti = crypto5.randomBytes(16).toString("hex");
   const setupToken = await new SignJWT({
     sub: normalized,
     jti,
@@ -2760,29 +3776,29 @@ function getSecretKey2() {
   return new TextEncoder().encode(ENV.authSecret);
 }
 function hashPasswordScrypt(password, salt) {
-  const actualSalt = salt || crypto5.randomBytes(16).toString("hex");
-  const derived = crypto5.scryptSync(password, actualSalt, 64).toString("hex");
+  const actualSalt = salt || crypto6.randomBytes(16).toString("hex");
+  const derived = crypto6.scryptSync(password, actualSalt, 64).toString("hex");
   return { salt: actualSalt, derived };
 }
 function verifyPasswordHash(candidate, stored) {
-  const computed = crypto5.scryptSync(candidate, stored.salt, 64);
+  const computed = crypto6.scryptSync(candidate, stored.salt, 64);
   const expected = Buffer.from(stored.derived, "hex");
   if (computed.length !== expected.length) return false;
-  return crypto5.timingSafeEqual(computed, expected);
+  return crypto6.timingSafeEqual(computed, expected);
 }
 function verifyPlainPasswordTimingSafe(candidate, expected) {
-  const hashA = crypto5.createHash("sha256").update(candidate).digest();
-  const hashB = crypto5.createHash("sha256").update(expected).digest();
-  return crypto5.timingSafeEqual(hashA, hashB);
+  const hashA = crypto6.createHash("sha256").update(candidate).digest();
+  const hashB = crypto6.createHash("sha256").update(expected).digest();
+  return crypto6.timingSafeEqual(hashA, hashB);
 }
 function hashOtp2(code, salt) {
-  return crypto5.createHmac("sha256", salt).update(code).digest("hex");
+  return crypto6.createHmac("sha256", salt).update(code).digest("hex");
 }
 function safeEqualHex2(a, b) {
   const bufA = Buffer.from(a, "hex");
   const bufB = Buffer.from(b, "hex");
   if (bufA.length !== bufB.length) return false;
-  return crypto5.timingSafeEqual(bufA, bufB);
+  return crypto6.timingSafeEqual(bufA, bufB);
 }
 async function signAdminSessionToken(email, mfaVerified) {
   const user = {
@@ -2865,7 +3881,7 @@ async function loadChallenge(challengeId) {
   const db = await getDb();
   if (db) {
     try {
-      const rows = await db.select().from(adminAuthChallenges).where(eq5(adminAuthChallenges.challengeId, challengeId)).limit(1);
+      const rows = await db.select().from(adminAuthChallenges).where(eq7(adminAuthChallenges.challengeId, challengeId)).limit(1);
       if (rows[0]) {
         return {
           challengeId: rows[0].challengeId,
@@ -2887,7 +3903,7 @@ async function updateChallengeAttempts(challengeId, attempts) {
   const db = await getDb();
   if (!db) return;
   try {
-    await db.update(adminAuthChallenges).set({ attempts }).where(eq5(adminAuthChallenges.challengeId, challengeId));
+    await db.update(adminAuthChallenges).set({ attempts }).where(eq7(adminAuthChallenges.challengeId, challengeId));
   } catch {
   }
 }
@@ -2896,7 +3912,7 @@ async function deleteChallenge(challengeId) {
   const db = await getDb();
   if (!db) return;
   try {
-    await db.delete(adminAuthChallenges).where(eq5(adminAuthChallenges.challengeId, challengeId));
+    await db.delete(adminAuthChallenges).where(eq7(adminAuthChallenges.challengeId, challengeId));
   } catch {
   }
 }
@@ -2961,9 +3977,9 @@ async function verifyAdminPasswordAndSendOtp(input) {
   for (const [id, entry] of adminChallenges) {
     if (entry.expiresAt <= now) adminChallenges.delete(id);
   }
-  const challengeId = crypto5.randomBytes(24).toString("base64url");
-  const otpSalt = crypto5.randomBytes(16).toString("hex");
-  const code = String(crypto5.randomInt(1e5, 1e6));
+  const challengeId = crypto6.randomBytes(24).toString("base64url");
+  const otpSalt = crypto6.randomBytes(16).toString("hex");
+  const code = String(crypto6.randomInt(1e5, 1e6));
   await saveChallenge({
     challengeId,
     email: cleanEmail,
@@ -3045,7 +4061,7 @@ async function verifyAdminMfaToken(rawHeader) {
 }
 
 // server/routers.ts
-import { and as and4, eq as eq6 } from "drizzle-orm";
+import { and as and5, eq as eq8 } from "drizzle-orm";
 import { z as z2 } from "zod";
 
 // shared/const.ts
@@ -3147,8 +4163,36 @@ function toSafeInternalError(scope, error, userMessage) {
 async function getOwnedSalonCodesForUser(userId) {
   const db = await getDb();
   if (!db) return [];
-  const rows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq6(salons.ownerUserId, userId));
+  const rows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq8(salons.ownerUserId, userId));
   return rows.map((row) => row.publicCode.toUpperCase());
+}
+async function getOwnedSalonForUser(userId, requestedSalonId) {
+  const db = await getDb();
+  if (!db) {
+    throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+  }
+  const whereClause = requestedSalonId ? and5(eq8(salons.id, requestedSalonId), eq8(salons.ownerUserId, userId)) : eq8(salons.ownerUserId, userId);
+  const rows = await db.select({
+    id: salons.id,
+    ownerUserId: salons.ownerUserId,
+    name: salons.name,
+    publicCode: salons.publicCode,
+    description: salons.description,
+    city: salons.city,
+    address: salons.address,
+    phone: salons.phone,
+    status: salons.status,
+    plan: salons.plan,
+    createdAt: salons.createdAt
+  }).from(salons).where(whereClause).limit(1);
+  const salon = rows[0];
+  if (!salon) {
+    throw new TRPCError2({
+      code: requestedSalonId ? "FORBIDDEN" : "NOT_FOUND",
+      message: requestedSalonId ? "Vous ne pouvez pas modifier ce salon." : "Aucun salon associ\xE9 \xE0 ce compte."
+    });
+  }
+  return { db, salon };
 }
 function toPublicBooking(value) {
   if (!value) return null;
@@ -3510,6 +4554,8 @@ var appRouter = router({
         throw toSafeInternalError("publicSalon.byCode", error, "Impossible de charger ce salon pour le moment.");
       }
       if (!value) throw new TRPCError2({ code: "NOT_FOUND", message: "Salon introuvable ou non valid\xE9." });
+      const ws = value.workspace;
+      const servicePhotoMap = value.servicePhotoMap;
       return {
         id: value.salon.id,
         name: value.salon.name,
@@ -3519,14 +4565,20 @@ var appRouter = router({
         address: value.salon.address ?? "",
         phone: value.salon.phone ?? "",
         plan: value.salon.plan,
-        stylists: "stylists" in value.salon ? value.salon.stylists : [],
+        logoUrl: ws?.logoUrl,
+        portfolioCategories: ws?.portfolioCategories ?? [],
+        portfolioPhotos: ws?.portfolioPhotos ?? [],
+        staff: ws ? toPublicStaff(ws.staff) : [],
+        blockedRanges: ws?.blockedRanges ?? [],
+        stylists: ws && ws.staff.length > 0 ? ws.staff.map((m) => m.name) : "stylists" in value.salon ? value.salon.stylists : [],
         services: value.services.map((service) => ({
           id: service.id,
           name: service.name,
           description: service.description ?? "",
           category: service.category,
           duration: service.durationMinutes,
-          price: service.priceXof
+          price: service.priceXof,
+          photoUrl: servicePhotoMap?.get(service.id)
         }))
       };
     }),
@@ -3668,6 +4720,87 @@ var appRouter = router({
       }
     }),
     capabilities: publicProcedure.query(async () => getNotificationCapabilities()),
+    vapidPublicKey: publicProcedure.query(() => ({
+      configured: isWebPushConfigured(),
+      publicKey: getVapidPublicKey()
+    })),
+    subscribePush: publicProcedure.input(z2.object({
+      endpoint: z2.string().trim().min(10).max(2048),
+      keys: z2.object({
+        p256dh: z2.string().trim().min(20).max(255),
+        auth: z2.string().trim().min(12).max(255)
+      }),
+      salonCode: z2.string().trim().max(32).optional(),
+      clientPhone: z2.string().trim().max(32).optional(),
+      reference: z2.string().trim().max(32).optional(),
+      ticketToken: z2.string().trim().max(128).optional()
+    })).mutation(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`push-sub:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1e3);
+      if (!rate.allowed) {
+        throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de requ\xEAtes. Patientez quelques minutes." });
+      }
+      if (!isValidPushEndpoint(input.endpoint)) {
+        throw new TRPCError2({ code: "BAD_REQUEST", message: "Adresse d\u2019abonnement notification invalide." });
+      }
+      if (!isValidBase64UrlKey(input.keys.p256dh, 20, 255) || !isValidBase64UrlKey(input.keys.auth, 12, 255)) {
+        throw new TRPCError2({ code: "BAD_REQUEST", message: "Cl\xE9s d\u2019abonnement notification invalides." });
+      }
+      let scopeRole = "client";
+      let salonId = null;
+      let salonCode = null;
+      let clientPhoneNormalized = null;
+      let userId = null;
+      if (ctx.user) {
+        const parsedId = Number(ctx.user.id);
+        if (Number.isInteger(parsedId) && parsedId > 0) userId = parsedId;
+      }
+      if (ctx.user?.role === "admin" && ctx.isAdminMfa) {
+        scopeRole = "admin";
+      } else if (ctx.user?.accountType === "salon" && userId) {
+        const requestedCode = input.salonCode?.trim().toUpperCase();
+        const ownedCodes = await getOwnedSalonCodesForUser(userId);
+        if (ownedCodes.length > 0) {
+          scopeRole = "salon";
+          salonCode = requestedCode && ownedCodes.includes(requestedCode) ? requestedCode : ownedCodes[0];
+          const db = await getDb();
+          if (db && salonCode) {
+            const rows = await db.select({ id: salons.id }).from(salons).where(and5(eq8(salons.publicCode, salonCode), eq8(salons.ownerUserId, userId))).limit(1);
+            salonId = rows[0]?.id ?? null;
+          }
+        }
+      }
+      if (ctx.user?.phone) {
+        clientPhoneNormalized = ctx.user.phone.replace(/[^\d+]/g, "").slice(0, 32);
+      } else if (input.reference && input.ticketToken) {
+        const matched = await getPublicBooking(input.reference.trim().toUpperCase(), input.ticketToken);
+        if (matched?.client.phone) {
+          clientPhoneNormalized = matched.client.phone.replace(/[^\d+]/g, "").slice(0, 32);
+        }
+      }
+      try {
+        return await savePushSubscription({
+          endpoint: input.endpoint,
+          p256dh: input.keys.p256dh,
+          auth: input.keys.auth,
+          scopeRole,
+          salonId,
+          salonCode,
+          clientPhoneNormalized,
+          userId
+        });
+      } catch (error) {
+        throw toSafeInternalError("notifications.subscribePush", error, "Impossible d\u2019activer les notifications en arri\xE8re-plan.");
+      }
+    }),
+    unsubscribePush: publicProcedure.input(z2.object({
+      endpoint: z2.string().trim().min(10).max(2048)
+    })).mutation(async ({ input, ctx }) => {
+      const rate = checkRateLimit(`push-unsub:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1e3);
+      if (!rate.allowed) {
+        throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de requ\xEAtes." });
+      }
+      return removePushSubscription(input.endpoint);
+    }),
     listReminders: protectedProcedure.input(z2.object({ salonCode: z2.string().trim().max(32).optional() }).optional()).query(async ({ input, ctx }) => {
       try {
         const all = await listScheduledReminders();
@@ -3780,19 +4913,59 @@ var appRouter = router({
       salonCode: z2.string().trim().max(32).optional(),
       kind: z2.enum(["announcement", "booking_reminder", "system"]).default("announcement"),
       targetUrl: z2.string().max(240).refine((val) => !val || val.startsWith("/") && !val.startsWith("//") && !val.includes("\\"), "URL interne requise").optional()
-    })).mutation(async ({ input }) => pushInAppNotification(input))
+    })).mutation(async ({ input }) => pushInAppNotification(input, { awaitWebPush: true }))
   }),
   salonDashboard: router({
     summary: protectedProcedure.query(async ({ ctx }) => {
       try {
-        const db = await getDb();
-        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
-        const ownerRows = await db.select().from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(1);
-        const salon = ownerRows[0];
-        if (!salon) throw new TRPCError2({ code: "NOT_FOUND", message: "Aucun salon associ\xE9 \xE0 ce compte." });
-        const serviceRows = await db.select().from(services).where(eq6(services.salonId, salon.id));
-        const bookingRows = await db.select({ booking: bookings, client: clients, service: services }).from(bookings).innerJoin(clients, eq6(bookings.clientId, clients.id)).innerJoin(services, eq6(bookings.serviceId, services.id)).where(eq6(bookings.salonId, salon.id));
-        const memberRows = await db.select({ member: salonMembers, user: users }).from(salonMembers).innerJoin(users, eq6(salonMembers.userId, users.id)).where(and4(eq6(salonMembers.salonId, salon.id), eq6(salonMembers.active, true)));
+        const { db, salon } = await getOwnedSalonForUser(Number(ctx.user.id));
+        const [serviceRows, bookingRows, memberRows, workspaceMap, servicePhotoMap] = await Promise.all([
+          db.select({
+            id: services.id,
+            salonId: services.salonId,
+            name: services.name,
+            description: services.description,
+            category: services.category,
+            durationMinutes: services.durationMinutes,
+            priceXof: services.priceXof,
+            active: services.active
+          }).from(services).where(eq8(services.salonId, salon.id)),
+          db.select({
+            booking: bookings,
+            client: clients,
+            service: {
+              id: services.id,
+              name: services.name,
+              durationMinutes: services.durationMinutes
+            }
+          }).from(bookings).innerJoin(clients, eq8(bookings.clientId, clients.id)).innerJoin(services, eq8(bookings.serviceId, services.id)).where(eq8(bookings.salonId, salon.id)),
+          db.select({ member: salonMembers, user: users }).from(salonMembers).innerJoin(users, eq8(salonMembers.userId, users.id)).where(and5(eq8(salonMembers.salonId, salon.id), eq8(salonMembers.active, true))),
+          loadWorkspaceMapForSalons([salon.id]),
+          loadServicePhotosMap([salon.id])
+        ]);
+        const ws = workspaceMap.get(salon.id);
+        const persistedStaff = (ws?.staff ?? []).map((member) => ({
+          id: member.id,
+          salonCode: salon.publicCode,
+          name: member.name,
+          email: member.email,
+          phone: member.phone,
+          role: member.role,
+          pinHash: member.pinHash,
+          availableDays: member.availableDays,
+          availableSlots: member.availableSlots
+        }));
+        const memberStaff = memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({
+          id: `member-${member.id}`,
+          salonCode: salon.publicCode,
+          name: user.name ?? "Gestionnaire",
+          email: user.email ?? "",
+          phone: user.phone ?? "",
+          role: member.role === "principal" ? "Planning" : member.role,
+          pinHash: void 0,
+          availableDays: [1, 2, 3, 4, 5, 6],
+          availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"]
+        }));
         return {
           salon: {
             id: String(salon.id),
@@ -3806,14 +4979,43 @@ var appRouter = router({
             description: salon.description ?? "",
             plan: salon.plan,
             requestedPlan: salon.plan,
+            logoUrl: ws?.logoUrl,
             ...computeTrialInfo(salon.createdAt, salon.plan),
-            portfolioCategories: [],
-            portfolioPhotos: [],
-            services: serviceRows.map((service) => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category }))
+            portfolioCategories: ws?.portfolioCategories ?? [],
+            portfolioPhotos: ws?.portfolioPhotos ?? [],
+            services: serviceRows.map((service) => ({
+              id: String(service.id),
+              name: service.name,
+              description: service.description ?? "",
+              duration: service.durationMinutes,
+              price: service.priceXof,
+              category: service.category,
+              photoUrl: servicePhotoMap.get(service.id),
+              active: service.active
+            }))
           },
-          services: serviceRows,
-          bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "\xC9quipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
-          managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] }))
+          services: serviceRows.map((s) => ({ ...s, photoUrl: servicePhotoMap.get(s.id) })),
+          bookings: bookingRows.map(({ booking, client, service }) => ({
+            id: booking.reference,
+            ticketToken: "",
+            salonCode: salon.publicCode,
+            salonName: salon.name,
+            serviceId: String(service.id),
+            serviceName: service.name,
+            duration: service.durationMinutes,
+            price: booking.priceXof,
+            stylist: "\xC9quipe du salon",
+            date: booking.startsAt.toISOString().slice(0, 10),
+            time: booking.startsAt.toISOString().slice(11, 16),
+            clientName: client.name,
+            clientPhone: client.phone,
+            status: booking.status
+          })),
+          managers: [...persistedStaff, ...memberStaff],
+          blockedRanges: (ws?.blockedRanges ?? []).map((r) => ({
+            ...r,
+            salonCode: salon.publicCode
+          }))
         };
       } catch (error) {
         throw toSafeInternalError("salonDashboard.summary", error, "Impossible de charger votre tableau de bord pour le moment.");
@@ -3823,11 +5025,7 @@ var appRouter = router({
       plan: z2.enum(["monthly", "annual"])
     })).mutation(async ({ input, ctx }) => {
       try {
-        const db = await getDb();
-        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
-        const ownerRows = await db.select({ name: salons.name, publicCode: salons.publicCode, city: salons.city }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(1);
-        const salon = ownerRows[0];
-        if (!salon) throw new TRPCError2({ code: "NOT_FOUND", message: "Aucun salon associ\xE9 \xE0 ce compte." });
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id));
         const label = input.plan === "annual" ? "Annuel (39 900 FCFA/an)" : "Mensuel (4 900 FCFA/mois)";
         await pushInAppNotification({
           title: `Paiement signal\xE9 \xB7 Pack ${input.plan === "annual" ? "Annuel" : "Mensuel"}`,
@@ -3842,31 +5040,179 @@ var appRouter = router({
         throw toSafeInternalError("salonDashboard.requestPlanActivation", error, "Impossible d\u2019envoyer votre demande pour le moment.");
       }
     }),
+    updateLogo: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      logoUrl: z2.string().max(MAX_IMAGE_URL_LENGTH).nullable()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await saveSalonLogo(salon.id, input.logoUrl);
+      } catch (error) {
+        if (error instanceof Error && error.message === "INVALID_IMAGE") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Format ou taille de logo invalide." });
+        }
+        throw toSafeInternalError("salonDashboard.updateLogo", error, "Impossible d\u2019enregistrer le logo pour le moment.");
+      }
+    }),
+    setPortfolioCategories: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      categories: z2.array(z2.string().trim().min(1).max(80)).max(40)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await saveSalonPortfolioCategories(salon.id, input.categories);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.setPortfolioCategories", error, "Impossible d\u2019enregistrer les cat\xE9gories.");
+      }
+    }),
+    addPortfolioPhoto: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      id: z2.string().trim().min(2).max(64).optional(),
+      title: z2.string().trim().min(1).max(160),
+      category: z2.string().trim().min(1).max(80),
+      serviceType: z2.enum(["coiffure", "maquillage"]),
+      linkedServiceId: z2.number().int().positive().nullable().optional(),
+      imageUrl: z2.string().min(10).max(MAX_IMAGE_URL_LENGTH),
+      durationMinutes: z2.number().int().min(15).max(720)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await addSalonPortfolioPhoto(salon.id, input);
+      } catch (error) {
+        if (error instanceof Error && error.message === "INVALID_IMAGE") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Image invalide ou trop lourde." });
+        }
+        throw toSafeInternalError("salonDashboard.addPortfolioPhoto", error, "Impossible d\u2019enregistrer cette photo.");
+      }
+    }),
+    updatePortfolioPhotoDuration: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      photoId: z2.string().trim().min(2).max(64),
+      durationMinutes: z2.number().int().min(15).max(720)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await updateSalonPortfolioPhotoDuration(salon.id, input.photoId, input.durationMinutes);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.updatePortfolioPhotoDuration", error, "Impossible de modifier la dur\xE9e.");
+      }
+    }),
+    deletePortfolioPhoto: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      photoId: z2.string().trim().min(2).max(64)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await deleteSalonPortfolioPhoto(salon.id, input.photoId);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.deletePortfolioPhoto", error, "Impossible de supprimer cette photo.");
+      }
+    }),
+    upsertStaff: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      id: z2.string().trim().min(2).max(64).optional(),
+      name: z2.string().trim().min(2).max(120),
+      email: z2.string().trim().max(320).optional(),
+      phone: z2.string().trim().max(32).optional(),
+      role: z2.enum(["Planning", "Accueil", "Client\xE8le", "Catalogue"]),
+      pinHash: z2.string().max(256).optional(),
+      availableDays: z2.array(z2.number().int().min(0).max(6)).max(7).optional(),
+      availableSlots: z2.array(z2.string().regex(/^\d{2}:\d{2}$/)).max(32).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await upsertSalonStaffMember(salon.id, input);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.upsertStaff", error, "Impossible d\u2019enregistrer cette g\xE9rante.");
+      }
+    }),
+    updateStaff: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      id: z2.string().trim().min(2).max(64),
+      role: z2.enum(["Planning", "Accueil", "Client\xE8le", "Catalogue"]).optional(),
+      pinHash: z2.string().max(256).optional(),
+      availableDays: z2.array(z2.number().int().min(0).max(6)).max(7).optional(),
+      availableSlots: z2.array(z2.string().regex(/^\d{2}:\d{2}$/)).max(32).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await updateSalonStaffPatch(salon.id, input.id, input);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.updateStaff", error, "Impossible de mettre \xE0 jour cette g\xE9rante.");
+      }
+    }),
+    deleteStaff: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      id: z2.string().trim().min(2).max(64)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await deleteSalonStaffMember(salon.id, input.id);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.deleteStaff", error, "Impossible de retirer cette g\xE9rante.");
+      }
+    }),
+    addBlockedRange: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      id: z2.string().trim().min(2).max(64).optional(),
+      managerName: z2.string().trim().min(1).max(120),
+      date: bookingDate,
+      startTime: bookingTime,
+      endTime: bookingTime,
+      reason: z2.string().trim().max(240).optional()
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await addSalonBlockedRange(salon.id, input);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.addBlockedRange", error, "Impossible de bloquer cette plage horaire.");
+      }
+    }),
+    deleteBlockedRange: protectedProcedure.input(z2.object({
+      salonId: z2.number().int().positive(),
+      id: z2.string().trim().min(2).max(64)
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+        return await deleteSalonBlockedRange(salon.id, input.id);
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.deleteBlockedRange", error, "Impossible de d\xE9bloquer cette plage.");
+      }
+    }),
     createService: protectedProcedure.input(z2.object({
       salonId: z2.number().int().positive(),
       name: z2.string().trim().min(2).max(160),
       description: z2.string().max(2e3).default(""),
       category: z2.enum(["coiffure", "maquillage"]),
       priceXof: z2.number().int().nonnegative(),
-      durationMinutes: z2.number().int().min(5).max(720)
+      durationMinutes: z2.number().int().min(5).max(720),
+      photoUrl: z2.string().max(MAX_IMAGE_URL_LENGTH).nullable().optional()
     })).mutation(async ({ input, ctx }) => {
       try {
-        const db = await getDb();
-        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
-        const owned = await db.select({ id: salons.id }).from(salons).where(and4(eq6(salons.id, input.salonId), eq6(salons.ownerUserId, Number(ctx.user.id)))).limit(1);
-        if (!owned[0]) {
-          throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier ce salon." });
-        }
+        const { db, salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
         const inserted = await db.insert(services).values({
-          salonId: input.salonId,
+          salonId: salon.id,
           name: input.name,
           description: input.description || "Prestation r\xE9alis\xE9e sur rendez-vous.",
           category: input.category,
           durationMinutes: input.durationMinutes,
           priceXof: input.priceXof,
           active: true
-        }).returning();
+        }).returning({
+          id: services.id,
+          name: services.name,
+          description: services.description,
+          category: services.category,
+          durationMinutes: services.durationMinutes,
+          priceXof: services.priceXof,
+          active: services.active
+        });
         const created = inserted[0];
+        let savedPhotoUrl;
+        if (input.photoUrl) {
+          const res = await saveServicePhoto(salon.id, created.id, input.photoUrl).catch(() => ({ photoUrl: void 0 }));
+          savedPhotoUrl = res.photoUrl;
+        }
         return {
           id: created.id,
           name: created.name,
@@ -3874,37 +5220,105 @@ var appRouter = router({
           category: created.category,
           duration: created.durationMinutes,
           price: created.priceXof,
+          photoUrl: savedPhotoUrl,
           active: created.active
         };
       } catch (error) {
         throw toSafeInternalError("salonDashboard.createService", error, "Impossible d\u2019ajouter cette prestation pour le moment.");
       }
     }),
-    updateService: protectedProcedure.input(z2.object({ id: z2.number().int().positive(), name: z2.string().trim().min(2).max(160), description: z2.string().max(2e3), priceXof: z2.number().int().nonnegative(), durationMinutes: z2.number().int().min(5).max(720), active: z2.boolean() })).mutation(async ({ input, ctx }) => {
+    updateService: protectedProcedure.input(z2.object({
+      id: z2.number().int().positive(),
+      name: z2.string().trim().min(2).max(160),
+      description: z2.string().max(2e3),
+      category: z2.enum(["coiffure", "maquillage"]).optional(),
+      priceXof: z2.number().int().nonnegative(),
+      durationMinutes: z2.number().int().min(5).max(720),
+      active: z2.boolean(),
+      photoUrl: z2.string().max(MAX_IMAGE_URL_LENGTH).nullable().optional()
+    })).mutation(async ({ input, ctx }) => {
       try {
         const db = await getDb();
         if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
-        const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id))).limit(10);
-        const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq6(services.id, input.id)).limit(1);
-        if (!serviceRows[0] || !salonsOwned.some((item) => item.id === serviceRows[0].salonId)) throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
-        await db.update(services).set({ name: input.name, description: input.description, priceXof: input.priceXof, durationMinutes: input.durationMinutes, active: input.active, updatedAt: /* @__PURE__ */ new Date() }).where(eq6(services.id, input.id));
+        const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq8(salons.ownerUserId, Number(ctx.user.id))).limit(10);
+        const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq8(services.id, input.id)).limit(1);
+        const targetSalonId = serviceRows[0]?.salonId;
+        if (!targetSalonId || !salonsOwned.some((item) => item.id === targetSalonId)) {
+          throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
+        }
+        await db.update(services).set({
+          name: input.name,
+          description: input.description,
+          ...input.category ? { category: input.category } : {},
+          priceXof: input.priceXof,
+          durationMinutes: input.durationMinutes,
+          active: input.active,
+          updatedAt: /* @__PURE__ */ new Date()
+        }).where(eq8(services.id, input.id));
+        if (input.photoUrl !== void 0) {
+          await saveServicePhoto(targetSalonId, input.id, input.photoUrl).catch(() => void 0);
+        }
         return { success: true };
       } catch (error) {
         throw toSafeInternalError("salonDashboard.updateService", error, "Impossible de modifier cette prestation pour le moment.");
+      }
+    }),
+    deleteService: protectedProcedure.input(z2.object({ id: z2.number().int().positive() })).mutation(async ({ input, ctx }) => {
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq8(salons.ownerUserId, Number(ctx.user.id))).limit(10);
+        const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq8(services.id, input.id)).limit(1);
+        if (!serviceRows[0] || !salonsOwned.some((item) => item.id === serviceRows[0].salonId)) {
+          throw new TRPCError2({ code: "FORBIDDEN", message: "Vous ne pouvez pas supprimer cette prestation." });
+        }
+        const linkedBookings = await db.select({ id: bookings.id }).from(bookings).where(eq8(bookings.serviceId, input.id)).limit(1);
+        if (linkedBookings[0]) {
+          await db.update(services).set({ active: false, updatedAt: /* @__PURE__ */ new Date() }).where(eq8(services.id, input.id));
+          return { success: true, archived: true };
+        }
+        await db.delete(services).where(eq8(services.id, input.id));
+        return { success: true, archived: false };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.deleteService", error, "Impossible de supprimer cette prestation pour le moment.");
+      }
+    }),
+    updateBookingStatus: protectedProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(24),
+      status: z2.enum(["confirmed", "checked_in", "cancelled"])
+    })).mutation(async ({ input, ctx }) => {
+      try {
+        const db = await getDb();
+        if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
+        const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq8(salons.ownerUserId, Number(ctx.user.id)));
+        const ownedIds = new Set(ownedSalons.map((item) => item.id));
+        const rows = await db.select({ id: bookings.id, salonId: bookings.salonId }).from(bookings).where(eq8(bookings.reference, input.reference.toUpperCase())).limit(1);
+        const row = rows[0];
+        if (!row || !ownedIds.has(row.salonId)) {
+          throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable pour ce salon." });
+        }
+        await db.update(bookings).set({
+          status: input.status,
+          checkedInAt: input.status === "checked_in" ? /* @__PURE__ */ new Date() : null,
+          updatedAt: /* @__PURE__ */ new Date()
+        }).where(eq8(bookings.id, row.id));
+        return { success: true, status: input.status };
+      } catch (error) {
+        throw toSafeInternalError("salonDashboard.updateBookingStatus", error, "Impossible de mettre \xE0 jour ce rendez-vous.");
       }
     }),
     checkIn: protectedProcedure.input(z2.object({ reference: z2.string().trim().min(4).max(24), token: z2.string().min(20).max(128).optional() })).mutation(async ({ input, ctx }) => {
       try {
         const db = await getDb();
         if (!db) throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Service momentan\xE9ment indisponible." });
-        const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq6(salons.ownerUserId, Number(ctx.user.id)));
+        const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq8(salons.ownerUserId, Number(ctx.user.id)));
         const ownedIds = new Set(ownedSalons.map((item) => item.id));
-        const rows = await db.select({ booking: bookings, client: clients }).from(bookings).innerJoin(clients, eq6(bookings.clientId, clients.id)).where(eq6(bookings.reference, input.reference.toUpperCase())).limit(1);
+        const rows = await db.select({ booking: bookings, client: clients }).from(bookings).innerJoin(clients, eq8(bookings.clientId, clients.id)).where(eq8(bookings.reference, input.reference.toUpperCase())).limit(1);
         const row = rows[0];
         if (!row || !ownedIds.has(row.booking.salonId)) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable pour ce salon." });
         if (row.booking.status !== "confirmed") throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket a d\xE9j\xE0 \xE9t\xE9 point\xE9 ou annul\xE9." });
         if (row.booking.startsAt.toISOString().slice(0, 10) !== (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)) throw new TRPCError2({ code: "CONFLICT", message: "Ce ticket ne peut \xEAtre point\xE9 qu\u2019\xE0 la date du rendez-vous." });
-        await db.update(bookings).set({ status: "checked_in", checkedInAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq6(bookings.id, row.booking.id));
+        await db.update(bookings).set({ status: "checked_in", checkedInAt: /* @__PURE__ */ new Date(), updatedAt: /* @__PURE__ */ new Date() }).where(eq8(bookings.id, row.booking.id));
         return { success: true };
       } catch (error) {
         throw toSafeInternalError("salonDashboard.checkIn", error, "Impossible de pointer ce ticket pour le moment.");
@@ -4301,14 +5715,14 @@ function createApiApp() {
       if (!sigHeader || rawBody.length === 0) {
         return res.status(401).json({ error: "Signature manquante." });
       }
-      const expectedHex = crypto6.createHmac("sha256", secret).update(rawBody).digest("hex");
+      const expectedHex = crypto7.createHmac("sha256", secret).update(rawBody).digest("hex");
       const providedHex = sigHeader.replace(/^sha256=/i, "").trim().toLowerCase();
       if (!/^[0-9a-f]+$/.test(providedHex)) {
         return res.status(401).json({ error: "Signature invalide." });
       }
       const bufA = Buffer.from(expectedHex, "hex");
       const bufB = Buffer.from(providedHex, "hex");
-      if (bufA.length !== bufB.length || !crypto6.timingSafeEqual(bufA, bufB)) {
+      if (bufA.length !== bufB.length || !crypto7.timingSafeEqual(bufA, bufB)) {
         return res.status(401).json({ error: "Signature invalide." });
       }
       try {
@@ -4330,9 +5744,9 @@ function createApiApp() {
     }
     const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
     const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-    const hashA = crypto6.createHash("sha256").update(provided).digest();
-    const hashB = crypto6.createHash("sha256").update(cronSecret).digest();
-    if (!provided || !crypto6.timingSafeEqual(hashA, hashB)) {
+    const hashA = crypto7.createHash("sha256").update(provided).digest();
+    const hashB = crypto7.createHash("sha256").update(cronSecret).digest();
+    if (!provided || !crypto7.timingSafeEqual(hashA, hashB)) {
       return res.status(401).json({ error: "Non autoris\xE9." });
     }
     try {
@@ -4358,7 +5772,7 @@ function createApiApp() {
             if (regularUser.accountType === "salon") {
               const db = await getDb();
               if (db) {
-                const rows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq7(salons.ownerUserId, Number(regularUser.id)));
+                const rows = await db.select({ publicCode: salons.publicCode }).from(salons).where(eq9(salons.ownerUserId, Number(regularUser.id)));
                 for (const r of rows) ownedSalonCodes.push(r.publicCode.toUpperCase());
               }
             }

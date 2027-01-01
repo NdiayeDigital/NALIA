@@ -246,9 +246,22 @@ function DashboardInner() {
         if (!active || !summary?.salon) return;
         const dbId = Number(summary.salon.id);
         setData(prev => {
+          const upperCode = summary.salon.code.toUpperCase();
           const existing = prev.salons.find(
-            s => s.code.toUpperCase() === summary.salon.code.toUpperCase(),
+            s => s.code.toUpperCase() === upperCode,
           );
+          const mergedPhotos = (Array.isArray(summary.salon.portfolioPhotos) ? summary.salon.portfolioPhotos : [])
+            .map(p => ({ safeUrl: sanitizeSafeUrl(p.imageUrl), p }))
+            .filter((entry): entry is { safeUrl: string; p: (typeof summary.salon.portfolioPhotos)[number] } => Boolean(entry.safeUrl))
+            .map(({ safeUrl, p }) => ({
+              id: p.id,
+              title: p.title,
+              category: p.category,
+              serviceType: p.serviceType === "maquillage" ? ("maquillage" as const) : ("coiffure" as const),
+              linkedServiceId: p.linkedServiceId || undefined,
+              imageUrl: safeUrl,
+              durationMinutes: p.durationMinutes,
+            }));
           const mergedSalon = {
             id: existing?.id ?? `salon-${summary.salon.id}`,
             dbId: Number.isFinite(dbId) ? dbId : existing?.dbId,
@@ -267,25 +280,24 @@ function DashboardInner() {
             trialEndsAt: summary.salon.trialEndsAt ?? existing?.trialEndsAt,
             trialActive: summary.salon.trialActive ?? existing?.trialActive,
             trialDaysRemaining: summary.salon.trialDaysRemaining ?? existing?.trialDaysRemaining,
-            portfolioCategories: existing?.portfolioCategories ?? [],
-            portfolioPhotos: existing?.portfolioPhotos ?? [],
-            logoUrl: existing?.logoUrl,
-            services: summary.salon.services.map(srv => {
-              const localSrv = existing?.services.find(ls => ls.id === srv.id);
-              return {
-                id: srv.id,
-                name: srv.name,
-                description: srv.description || "Prestation réalisée sur rendez-vous.",
-                duration: srv.duration,
-                price: srv.price,
-                category: srv.category,
-                photoUrl: localSrv?.photoUrl,
-                active: true,
-              };
-            }),
+            portfolioCategories: Array.isArray(summary.salon.portfolioCategories)
+              ? summary.salon.portfolioCategories
+              : [],
+            portfolioPhotos: mergedPhotos,
+            logoUrl: sanitizeSafeUrl(summary.salon.logoUrl),
+            services: summary.salon.services.map(srv => ({
+              id: srv.id,
+              name: srv.name,
+              description: srv.description || "Prestation réalisée sur rendez-vous.",
+              duration: srv.duration,
+              price: srv.price,
+              category: srv.category,
+              photoUrl: sanitizeSafeUrl(srv.photoUrl),
+              active: srv.active !== false,
+            })),
           };
           const otherSalons = prev.salons.filter(
-            s => s.code.toUpperCase() !== summary.salon.code.toUpperCase(),
+            s => s.code.toUpperCase() !== upperCode,
           );
           const remoteBookingIds = new Set(summary.bookings.map(b => b.id.toUpperCase()));
           const mergedBookings: Booking[] = [
@@ -306,15 +318,43 @@ function DashboardInner() {
                 time: b.time,
                 clientName: b.clientName,
                 clientPhone: b.clientPhone,
-                status: b.status,
+                status: localBooking?.status === "completed" && b.status === "checked_in" ? ("completed" as const) : b.status,
               };
             }),
             ...prev.bookings.filter(b => !remoteBookingIds.has(b.id.toUpperCase())),
+          ];
+          const mergedManagers: Manager[] = [
+            ...(Array.isArray(summary.managers) ? summary.managers : []).map(m => ({
+              id: m.id,
+              salonCode: m.salonCode,
+              name: m.name,
+              email: m.email ?? "",
+              phone: m.phone ?? "",
+              role: m.role as ManagerRole,
+              pinHash: m.pinHash,
+              availableDays: Array.isArray(m.availableDays) ? m.availableDays : [1, 2, 3, 4, 5, 6],
+              availableSlots: Array.isArray(m.availableSlots) ? m.availableSlots : DEFAULT_SLOTS.slice(0, 6),
+            })),
+            ...prev.managers.filter(m => m.salonCode.toUpperCase() !== upperCode),
+          ];
+          const mergedBlockedRanges: BlockedRange[] = [
+            ...(Array.isArray(summary.blockedRanges) ? summary.blockedRanges : []).map(r => ({
+              id: r.id,
+              salonCode: r.salonCode,
+              managerName: r.managerName,
+              date: r.date,
+              startTime: r.startTime,
+              endTime: r.endTime,
+              reason: r.reason,
+            })),
+            ...prev.blockedRanges.filter(r => r.salonCode.toUpperCase() !== upperCode),
           ];
           return {
             ...prev,
             salons: [mergedSalon, ...otherSalons],
             bookings: mergedBookings,
+            managers: mergedManagers,
+            blockedRanges: mergedBlockedRanges,
             activeSalonCode: prev.activeSalonCode ?? summary.salon.code,
           };
         });
@@ -580,6 +620,11 @@ function DashboardInner() {
 
   const markBookingCompleted = (bookingId: string) => {
     if (!isPrincipal && currentRole !== "Planning" && currentRole !== "Accueil") return;
+    if (salon.dbId && bookingId.toUpperCase().startsWith("NL-")) {
+      void trpcClient.salonDashboard.updateBookingStatus
+        .mutate({ reference: bookingId, status: "checked_in" })
+        .catch(() => showToast("Synchronisation serveur impossible — réessayez."));
+    }
     setData(prev => ({
       ...prev,
       bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, status: "completed" } : b)),
@@ -589,6 +634,11 @@ function DashboardInner() {
 
   const cancelBookingBySalon = (bookingId: string) => {
     if (!isPrincipal && currentRole !== "Planning") return;
+    if (salon.dbId && bookingId.toUpperCase().startsWith("NL-")) {
+      void trpcClient.salonDashboard.updateBookingStatus
+        .mutate({ reference: bookingId, status: "cancelled" })
+        .catch(() => showToast("Synchronisation serveur impossible — réessayez."));
+    }
     setData(prev => ({
       ...prev,
       bookings: prev.bookings.map(b => (b.id === bookingId ? { ...b, status: "cancelled" } : b)),
@@ -596,7 +646,7 @@ function DashboardInner() {
     showToast("RDV annulé — le créneau est libéré.");
   };
 
-  const addManualBooking = (event: React.FormEvent) => {
+  const addManualBooking = async (event: React.FormEvent) => {
     event.preventDefault();
     setManualBookingError("");
     const activeServices = salon.services.filter(s => s.active !== false);
@@ -639,9 +689,42 @@ function DashboardInner() {
         : chosenStylist;
 
     const defaultMinutesBefore = data.reminderSettings.minutesBefore ?? Math.max(15, Math.round((data.reminderSettings.hoursBefore || 0.5) * 60));
+    let reference = `NL-${makeId()}`;
+    let ticketToken = `${makeId()}-${makeId()}`.toLowerCase();
+    let persistedOnServer = false;
+
+    if (salon.dbId && salon.status === "approved" && /^\d+$/.test(service.id)) {
+      try {
+        const created = await trpcClient.booking.create.mutate({
+          salonCode: salon.code,
+          serviceId: Number(service.id),
+          date: planningDate,
+          time: manualTime,
+          clientName: manualClientName.trim(),
+          clientPhone: manualClientPhone.trim(),
+          stylist: assignedStylist,
+          durationMinutes: service.duration,
+          whatsappOptIn: true,
+          reminderMinutesBefore: defaultMinutesBefore,
+        });
+        reference = created.reference;
+        ticketToken = created.ticketToken;
+        persistedOnServer = true;
+      } catch (err) {
+        const trpcCode = (err as { data?: { code?: string } })?.data?.code;
+        if (trpcCode === "CONFLICT" || trpcCode === "BAD_REQUEST") {
+          setManualBookingError(
+            err instanceof Error ? err.message : "Ce créneau ne peut pas être réservé.",
+          );
+          return;
+        }
+        // Offline / preview fallback
+      }
+    }
+
     const newBooking: Booking = {
-      id: `NL-${makeId()}`,
-      ticketToken: `${makeId()}-${makeId()}`.toLowerCase(),
+      id: reference,
+      ticketToken,
       salonCode: salon.code,
       salonName: salon.name,
       serviceId: service.id,
@@ -660,7 +743,7 @@ function DashboardInner() {
       reminderStatus: "scheduled",
     };
     setData(prev => ({ ...prev, bookings: [newBooking, ...prev.bookings] }));
-    if (newBooking.clientPhone.replace(/\D/g, "").length >= 8) {
+    if (!persistedOnServer && newBooking.clientPhone.replace(/\D/g, "").length >= 8) {
       void trpcClient.notifications.scheduleReminder
         .mutate({
           reference: newBooking.id,
@@ -682,21 +765,41 @@ function DashboardInner() {
     showToast(`RDV ajouté pour ${newBooking.clientName} à ${newBooking.time}.`);
   };
 
-  const addBlockedRange = (event: React.FormEvent) => {
+  const addBlockedRange = async (event: React.FormEvent) => {
     event.preventDefault();
     setBlockError("");
     if (hhmmToMinutes(blockEnd) <= hhmmToMinutes(blockStart)) {
       setBlockError("L’heure de fin doit être après l’heure de début.");
       return;
     }
+    const targetManagerName = currentRole === "Planning" && activeManager ? activeManager.name : blockManager;
+    const reason = blockReason.trim() || "Plage indisponible";
+    let rangeId = `blk-${makeId().toLowerCase()}`;
+    if (salon.dbId) {
+      try {
+        const saved = await trpcClient.salonDashboard.addBlockedRange.mutate({
+          salonId: salon.dbId,
+          id: rangeId,
+          managerName: targetManagerName,
+          date: planningDate,
+          startTime: blockStart,
+          endTime: blockEnd,
+          reason,
+        });
+        rangeId = saved.id;
+      } catch {
+        setBlockError("Impossible d’enregistrer cette plage sur le serveur.");
+        return;
+      }
+    }
     const range: BlockedRange = {
-      id: `blk-${makeId().toLowerCase()}`,
+      id: rangeId,
       salonCode: salon.code,
-      managerName: currentRole === "Planning" && activeManager ? activeManager.name : blockManager,
+      managerName: targetManagerName,
       date: planningDate,
       startTime: blockStart,
       endTime: blockEnd,
-      reason: blockReason.trim() || "Plage indisponible",
+      reason,
     };
     setData(prev => ({ ...prev, blockedRanges: [...(prev.blockedRanges ?? []), range] }));
     setBlockRangeOpen(false);
@@ -704,7 +807,18 @@ function DashboardInner() {
     showToast("Plage horaire bloquée.");
   };
 
-  const removeBlockedRange = (id: string) => {
+  const removeBlockedRange = async (id: string) => {
+    if (salon.dbId) {
+      try {
+        await trpcClient.salonDashboard.deleteBlockedRange.mutate({
+          salonId: salon.dbId,
+          id,
+        });
+      } catch {
+        showToast("Impossible de débloquer cette plage sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       blockedRanges: (prev.blockedRanges ?? []).filter(r => r.id !== id),
@@ -721,15 +835,36 @@ function DashboardInner() {
       return;
     }
     const pinHash = await hashPin(cleanPin);
+    const defaultDays = [1, 2, 3, 4, 5, 6];
+    const defaultSlots = DEFAULT_SLOTS.slice(0, 6);
+    let staffId = `m-${makeId().toLowerCase()}`;
+    if (salon.dbId) {
+      try {
+        const saved = await trpcClient.salonDashboard.upsertStaff.mutate({
+          salonId: salon.dbId,
+          id: staffId,
+          name: managerName.trim(),
+          email: managerEmail.trim(),
+          role: managerRole,
+          pinHash,
+          availableDays: defaultDays,
+          availableSlots: defaultSlots,
+        });
+        staffId = saved.id;
+      } catch {
+        showToast("Impossible d’enregistrer cette gérante sur le serveur.");
+        return;
+      }
+    }
     const newManager: Manager = {
-      id: `m-${makeId().toLowerCase()}`,
+      id: staffId,
       salonCode: salon.code,
       name: managerName.trim(),
       email: managerEmail.trim(),
       role: managerRole,
       pinHash,
-      availableDays: [1, 2, 3, 4, 5, 6],
-      availableSlots: DEFAULT_SLOTS.slice(0, 6),
+      availableDays: defaultDays,
+      availableSlots: defaultSlots,
     };
     setData(prev => ({ ...prev, managers: [...prev.managers, newManager] }));
     setManagerName("");
@@ -747,6 +882,18 @@ function DashboardInner() {
       return;
     }
     const pinHash = await hashPin(cleanPin);
+    if (salon.dbId && !resetPinTarget.id.startsWith("member-")) {
+      try {
+        await trpcClient.salonDashboard.updateStaff.mutate({
+          salonId: salon.dbId,
+          id: resetPinTarget.id,
+          pinHash,
+        });
+      } catch {
+        showToast("Impossible de mettre à jour le PIN sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       managers: prev.managers.map(m => (m.id === resetPinTarget.id ? { ...m, pinHash } : m)),
@@ -756,8 +903,19 @@ function DashboardInner() {
     setResetPinValue("");
   };
 
-  const removeManager = (id: string) => {
+  const removeManager = async (id: string) => {
     if (!isPrincipal) return;
+    if (salon.dbId && !id.startsWith("member-")) {
+      try {
+        await trpcClient.salonDashboard.deleteStaff.mutate({
+          salonId: salon.dbId,
+          id,
+        });
+      } catch {
+        showToast("Impossible de retirer cette gérante sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       managers: prev.managers.filter(m => m.id !== id),
@@ -767,30 +925,38 @@ function DashboardInner() {
 
   const toggleManagerDay = (managerId: string, dayNum: number) => {
     if (!isPrincipal && activeManager?.id !== managerId) return;
+    const target = data.managers.find(m => m.id === managerId);
+    if (!target) return;
+    const exists = target.availableDays.includes(dayNum);
+    const nextDays = exists ? target.availableDays.filter(d => d !== dayNum) : [...target.availableDays, dayNum];
     setData(prev => ({
       ...prev,
-      managers: prev.managers.map(m => {
-        if (m.id !== managerId) return m;
-        const exists = m.availableDays.includes(dayNum);
-        const nextDays = exists ? m.availableDays.filter(d => d !== dayNum) : [...m.availableDays, dayNum];
-        return { ...m, availableDays: nextDays };
-      }),
+      managers: prev.managers.map(m => (m.id === managerId ? { ...m, availableDays: nextDays } : m)),
     }));
+    if (salon.dbId && !managerId.startsWith("member-")) {
+      void trpcClient.salonDashboard.updateStaff
+        .mutate({ salonId: salon.dbId, id: managerId, availableDays: nextDays })
+        .catch(() => showToast("Impossible d’enregistrer les jours sur le serveur."));
+    }
   };
 
   const toggleManagerSlot = (managerId: string, slot: string) => {
     if (!isPrincipal && activeManager?.id !== managerId) return;
+    const target = data.managers.find(m => m.id === managerId);
+    if (!target) return;
+    const exists = target.availableSlots.includes(slot);
+    const nextSlots = exists
+      ? target.availableSlots.filter(s => s !== slot)
+      : [...target.availableSlots, slot].sort();
     setData(prev => ({
       ...prev,
-      managers: prev.managers.map(m => {
-        if (m.id !== managerId) return m;
-        const exists = m.availableSlots.includes(slot);
-        const nextSlots = exists
-          ? m.availableSlots.filter(s => s !== slot)
-          : [...m.availableSlots, slot].sort();
-        return { ...m, availableSlots: nextSlots };
-      }),
+      managers: prev.managers.map(m => (m.id === managerId ? { ...m, availableSlots: nextSlots } : m)),
     }));
+    if (salon.dbId && !managerId.startsWith("member-")) {
+      void trpcClient.salonDashboard.updateStaff
+        .mutate({ salonId: salon.dbId, id: managerId, availableSlots: nextSlots })
+        .catch(() => showToast("Impossible d’enregistrer les créneaux sur le serveur."));
+    }
   };
 
   const handleServicePhotoPick = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -827,6 +993,12 @@ function DashboardInner() {
     setLogoBusy(true);
     try {
       const logoDataUrl = await compressLogo(file);
+      if (salon.dbId) {
+        await trpcClient.salonDashboard.updateLogo.mutate({
+          salonId: salon.dbId,
+          logoUrl: logoDataUrl,
+        });
+      }
       setData(prev => ({
         ...prev,
         salons: prev.salons.map(item =>
@@ -835,13 +1007,24 @@ function DashboardInner() {
       }));
       showToast("Logo du salon enregistré ! Il s’affiche sur votre page code et QR.");
     } catch {
-      showToast("Impossible de lire ce logo.");
+      showToast("Impossible d’enregistrer ce logo.");
     } finally {
       setLogoBusy(false);
     }
   };
 
-  const removeSalonLogo = () => {
+  const removeSalonLogo = async () => {
+    if (salon.dbId) {
+      try {
+        await trpcClient.salonDashboard.updateLogo.mutate({
+          salonId: salon.dbId,
+          logoUrl: null,
+        });
+      } catch {
+        showToast("Impossible de retirer le logo sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item =>
@@ -874,6 +1057,9 @@ function DashboardInner() {
 
   const toggleServiceActive = (serviceId: string) => {
     if (!isPrincipal && currentRole !== "Catalogue") return;
+    const target = salon.services.find(s => s.id === serviceId);
+    if (!target) return;
+    const nextActive = target.active === false ? true : false;
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item =>
@@ -881,12 +1067,25 @@ function DashboardInner() {
           ? {
               ...item,
               services: item.services.map(s =>
-                s.id === serviceId ? { ...s, active: s.active === false ? true : false } : s,
+                s.id === serviceId ? { ...s, active: nextActive } : s,
               ),
             }
           : item,
       ),
     }));
+    if (/^\d+$/.test(serviceId)) {
+      void trpcClient.salonDashboard.updateService
+        .mutate({
+          id: Number(serviceId),
+          name: target.name,
+          description: target.description || "Prestation réalisée sur rendez-vous.",
+          category: target.category,
+          priceXof: target.price,
+          durationMinutes: target.duration,
+          active: nextActive,
+        })
+        .catch(() => showToast("Synchronisation serveur impossible — réessayez."));
+    }
     showToast("Disponibilité de la prestation mise à jour.");
   };
 
@@ -896,6 +1095,11 @@ function DashboardInner() {
       ...prev,
       managers: prev.managers.map(m => (m.id === managerId && m.role !== "Principale" ? { ...m, role: nextRole } : m)),
     }));
+    if (salon.dbId && !managerId.startsWith("member-")) {
+      void trpcClient.salonDashboard.updateStaff
+        .mutate({ salonId: salon.dbId, id: managerId, role: nextRole })
+        .catch(() => showToast("Impossible d’enregistrer ce rôle sur le serveur."));
+    }
     showToast("Rôle de la gérante mis à jour.");
   };
 
@@ -908,18 +1112,22 @@ function DashboardInner() {
       offersSubTab === "maquillage" ? "maquillage" : offersSubTab === "coiffure" ? "coiffure" : newServiceCategory;
 
     if (editingServiceId) {
+      const existingSrv = salon.services.find(s => s.id === editingServiceId);
       if (/^\d+$/.test(editingServiceId)) {
         try {
           await trpcClient.salonDashboard.updateService.mutate({
             id: Number(editingServiceId),
             name: newServiceName.trim(),
             description: newServiceDesc.trim() || "Prestation réalisée sur rendez-vous.",
+            category: targetCategory,
             priceXof: price,
             durationMinutes: duration,
-            active: true,
+            active: existingSrv ? existingSrv.active !== false : true,
+            photoUrl: newServicePhoto || null,
           });
         } catch {
-          // Offline / preview fallback: still update locally
+          showToast("Impossible de modifier cette prestation sur le serveur.");
+          return;
         }
       }
       setData(prev => ({
@@ -960,10 +1168,12 @@ function DashboardInner() {
           category: targetCategory,
           priceXof: price,
           durationMinutes: duration,
+          photoUrl: newServicePhoto || null,
         });
         serviceId = String(created.id);
       } catch {
-        // Offline / preview fallback
+        showToast("Impossible d’ajouter cette prestation sur le serveur.");
+        return;
       }
     }
     const srv: Service = {
@@ -977,19 +1187,47 @@ function DashboardInner() {
       active: true,
     };
 
+    const categoryLabel = targetCategory === "maquillage" ? "Maquillage" : "Coiffure";
+    const nextCategories = salon.portfolioCategories.includes(categoryLabel)
+      ? salon.portfolioCategories
+      : [...salon.portfolioCategories, categoryLabel];
+    let savedPhotoId = `photo-${makeId().toLowerCase()}`;
+
+    if (salon.dbId && newServicePhoto) {
+      if (!salon.portfolioCategories.includes(categoryLabel)) {
+        await trpcClient.salonDashboard.setPortfolioCategories
+          .mutate({ salonId: salon.dbId, categories: nextCategories })
+          .catch(() => undefined);
+      }
+      try {
+        const savedPhoto = await trpcClient.salonDashboard.addPortfolioPhoto.mutate({
+          salonId: salon.dbId,
+          id: savedPhotoId,
+          title: srv.name,
+          category: categoryLabel,
+          serviceType: targetCategory,
+          linkedServiceId: /^\d+$/.test(serviceId) ? Number(serviceId) : null,
+          imageUrl: newServicePhoto,
+          durationMinutes: duration,
+        });
+        savedPhotoId = savedPhoto.id;
+      } catch {
+        // Keep service even if portfolio insert fails
+      }
+    }
+
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item => {
         if (item.id !== salon.id) return item;
-        const categoryLabel = targetCategory === "maquillage" ? "Maquillage" : "Coiffure";
-        const nextCategories = item.portfolioCategories.includes(categoryLabel)
+        const mergedCategories = item.portfolioCategories.includes(categoryLabel)
           ? item.portfolioCategories
           : [...item.portfolioCategories, categoryLabel];
         const nextPhotos = newServicePhoto
           ? [
               ...item.portfolioPhotos,
               {
-                id: `photo-${makeId().toLowerCase()}`,
+                id: savedPhotoId,
                 title: srv.name,
                 category: categoryLabel,
                 serviceType: targetCategory,
@@ -1002,7 +1240,7 @@ function DashboardInner() {
         return {
           ...item,
           services: [...item.services, srv],
-          portfolioCategories: nextCategories,
+          portfolioCategories: mergedCategories,
           portfolioPhotos: nextPhotos,
         };
       }),
@@ -1012,22 +1250,43 @@ function DashboardInner() {
     showToast(newServicePhoto ? "Prestation et photo ajoutées au portfolio !" : "Prestation ajoutée !");
   };
 
-  const removeService = (serviceId: string) => {
+  const removeService = async (serviceId: string) => {
     if (!isPrincipal && currentRole !== "Catalogue") return;
+    let archived = false;
+    if (/^\d+$/.test(serviceId)) {
+      try {
+        const res = await trpcClient.salonDashboard.deleteService.mutate({
+          id: Number(serviceId),
+        });
+        archived = Boolean(res.archived);
+      } catch {
+        showToast("Impossible de supprimer cette prestation sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item =>
         item.id === salon.id
           ? {
               ...item,
-              services: item.services.filter(s => s.id !== serviceId),
-              portfolioPhotos: item.portfolioPhotos.map(p =>
-                p.linkedServiceId === serviceId ? { ...p, linkedServiceId: undefined } : p,
-              ),
+              services: archived
+                ? item.services.map(s => (s.id === serviceId ? { ...s, active: false } : s))
+                : item.services.filter(s => s.id !== serviceId),
+              portfolioPhotos: archived
+                ? item.portfolioPhotos
+                : item.portfolioPhotos.map(p =>
+                    p.linkedServiceId === serviceId ? { ...p, linkedServiceId: undefined } : p,
+                  ),
             }
           : item,
       ),
     }));
+    showToast(
+      archived
+        ? "Prestation archivée (liée à des réservations existantes)."
+        : "Prestation supprimée.",
+    );
   };
 
   const salonBookingUrl =
@@ -2670,7 +2929,7 @@ function GalleryManager({
 
   const selectedService = salon.services.find(s => s.id === linkedServiceId);
 
-  const addCategory = (event: React.FormEvent) => {
+  const addCategory = async (event: React.FormEvent) => {
     event.preventDefault();
     const value = categoryName.trim().replace(/\s+/g, " ");
     if (!value) return;
@@ -2678,10 +2937,22 @@ function GalleryManager({
       setMessage("Cette catégorie existe déjà.");
       return;
     }
+    const nextCategories = [...categories, value];
+    if (salon.dbId) {
+      try {
+        await trpcClient.salonDashboard.setPortfolioCategories.mutate({
+          salonId: salon.dbId,
+          categories: nextCategories,
+        });
+      } catch {
+        setMessage("Impossible d’enregistrer cette catégorie sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item =>
-        item.id === salon.id ? { ...item, portfolioCategories: [...item.portfolioCategories, value] } : item,
+        item.id === salon.id ? { ...item, portfolioCategories: nextCategories } : item,
       ),
     }));
     setPhotoCategory(value);
@@ -2700,7 +2971,7 @@ function GalleryManager({
       return;
     }
     if (salon.portfolioPhotos.length >= MAX_GALLERY_PHOTOS) {
-      setMessage(`Limite locale de ${MAX_GALLERY_PHOTOS} photos atteinte.`);
+      setMessage(`Limite de ${MAX_GALLERY_PHOTOS} photos atteinte.`);
       return;
     }
 
@@ -2713,8 +2984,30 @@ function GalleryManager({
     setBusy(true);
     try {
       const imageUrl = await compressImage(file);
+      let photoId = `photo-${makeId().toLowerCase()}`;
+      const nextCategories = salon.portfolioCategories.includes(category)
+        ? salon.portfolioCategories
+        : [...salon.portfolioCategories, category];
+      if (salon.dbId) {
+        if (!salon.portfolioCategories.includes(category)) {
+          await trpcClient.salonDashboard.setPortfolioCategories
+            .mutate({ salonId: salon.dbId, categories: nextCategories })
+            .catch(() => undefined);
+        }
+        const saved = await trpcClient.salonDashboard.addPortfolioPhoto.mutate({
+          salonId: salon.dbId,
+          id: photoId,
+          title: effectiveTitle,
+          category,
+          serviceType: effectiveType,
+          linkedServiceId: useLinked && /^\d+$/.test(selectedService!.id) ? Number(selectedService!.id) : null,
+          imageUrl,
+          durationMinutes: effectiveDuration,
+        });
+        photoId = saved.id;
+      }
       const photo = {
-        id: `photo-${makeId().toLowerCase()}`,
+        id: photoId,
         title: effectiveTitle,
         category,
         serviceType: effectiveType,
@@ -2738,7 +3031,7 @@ function GalleryManager({
       setActiveCategory(category);
       setMessage(`« ${effectiveTitle} » (${effectiveType === "maquillage" ? "Maquillage" : "Coiffure"} · ${formatDuration(effectiveDuration)}) ajoutée.`);
     } catch {
-      setMessage("Impossible de traiter cette image.");
+      setMessage("Impossible d’enregistrer cette image sur le serveur.");
     } finally {
       setBusy(false);
     }
@@ -2756,9 +3049,25 @@ function GalleryManager({
           : item,
       ),
     }));
+    if (salon.dbId) {
+      void trpcClient.salonDashboard.updatePortfolioPhotoDuration
+        .mutate({ salonId: salon.dbId, photoId, durationMinutes })
+        .catch(() => setMessage("Impossible de mettre à jour la durée sur le serveur."));
+    }
   };
 
-  const removePhoto = (id: string) => {
+  const removePhoto = async (id: string) => {
+    if (salon.dbId) {
+      try {
+        await trpcClient.salonDashboard.deletePortfolioPhoto.mutate({
+          salonId: salon.dbId,
+          photoId: id,
+        });
+      } catch {
+        setMessage("Impossible de supprimer cette photo sur le serveur.");
+        return;
+      }
+    }
     setData(prev => ({
       ...prev,
       salons: prev.salons.map(item =>

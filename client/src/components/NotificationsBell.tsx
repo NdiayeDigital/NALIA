@@ -105,16 +105,18 @@ export default function NotificationsBell({ audience, salonCode }: Props) {
   };
 
   const activateAlerts = async () => {
-    const result = await enableNotifications();
+    const result = await enableNotifications({ salonCode });
     setPermState(result.permission);
     setPermMessage(
       result.reason === "denied"
         ? "Alertes système bloquées par le navigateur — bannières intégrées actives."
         : result.reason === "unsupported"
           ? "Bannières temps réel actives sur cet appareil."
-          : "Alertes système et rappels activés comme sur WhatsApp.",
+          : result.backgroundSubscribed
+            ? "Notifications en arrière-plan activées (même application fermée)."
+            : "Alertes appareil activées (bannières et rappels en direct).",
     );
-    window.setTimeout(() => setPermMessage(""), 3800);
+    window.setTimeout(() => setPermMessage(""), 4200);
   };
 
   const permStatusLabel =

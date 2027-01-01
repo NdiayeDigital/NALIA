@@ -365,8 +365,23 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       setDataState(prev => {
         const localByCode = new Map(prev.salons.map(s => [s.code.toUpperCase(), s]));
         const remoteCodes = new Set(remote.map(s => s.code.toUpperCase()));
+        const localManagersById = new Map(prev.managers.map(m => [m.id, m]));
         const mergedRemote: Salon[] = remote.map(r => {
           const existing = localByCode.get(r.code.toUpperCase());
+          const remotePhotos: PortfolioPhoto[] = Array.isArray(r.portfolioPhotos)
+            ? r.portfolioPhotos
+                .map(p => ({ safeUrl: sanitizeSafeUrl(p.imageUrl), p }))
+                .filter((entry): entry is { safeUrl: string; p: (typeof r.portfolioPhotos)[number] } => Boolean(entry.safeUrl))
+                .map(({ safeUrl, p }) => ({
+                  id: p.id,
+                  title: p.title,
+                  category: p.category,
+                  serviceType: normalizeServiceCategory(p.serviceType),
+                  linkedServiceId: p.linkedServiceId || undefined,
+                  imageUrl: safeUrl,
+                  durationMinutes: p.durationMinutes,
+                }))
+            : [];
           return {
             id: existing?.id ?? `salon-${r.id}`,
             dbId: r.id,
@@ -381,27 +396,63 @@ export function DemoProvider({ children }: { children: ReactNode }) {
             subscriptionExpiresAt: existing?.subscriptionExpiresAt,
             description: r.description || existing?.description || "",
             plan: isSalonPlan(r.plan) ? r.plan : (existing?.plan ?? "free"),
-            portfolioCategories: existing?.portfolioCategories ?? [],
-            portfolioPhotos: existing?.portfolioPhotos ?? [],
-            services: r.services.map(srv => {
-              const localSrv = existing?.services.find(ls => ls.id === String(srv.id));
-              return {
-                id: String(srv.id),
-                name: srv.name,
-                description: srv.description || "Prestation réalisée sur rendez-vous.",
-                duration: srv.duration,
-                price: srv.price,
-                category: normalizeServiceCategory(srv.category),
-                photoUrl: localSrv?.photoUrl,
-                active: true,
-              };
-            }),
+            trialEndsAt: existing?.trialEndsAt,
+            trialActive: existing?.trialActive,
+            trialDaysRemaining: existing?.trialDaysRemaining,
+            logoUrl: sanitizeSafeUrl(r.logoUrl),
+            portfolioCategories: Array.isArray(r.portfolioCategories) ? r.portfolioCategories : [],
+            portfolioPhotos: remotePhotos,
+            services: r.services.map(srv => ({
+              id: String(srv.id),
+              name: srv.name,
+              description: srv.description || "Prestation réalisée sur rendez-vous.",
+              duration: srv.duration,
+              price: srv.price,
+              category: normalizeServiceCategory(srv.category),
+              photoUrl: sanitizeSafeUrl(srv.photoUrl),
+              active: true,
+            })),
           };
         });
+        const mergedManagers: Manager[] = [
+          ...remote.flatMap(r =>
+            (Array.isArray(r.staff) ? r.staff : []).map(member => {
+              const localMatch = localManagersById.get(member.id);
+              return {
+                id: member.id,
+                salonCode: r.code,
+                name: member.name,
+                email: localMatch?.email ?? "",
+                phone: localMatch?.phone ?? "",
+                role: member.role,
+                pinHash: localMatch?.pinHash,
+                availableDays: member.availableDays,
+                availableSlots: member.availableSlots,
+              };
+            }),
+          ),
+          ...prev.managers.filter(m => !remoteCodes.has(m.salonCode.toUpperCase())),
+        ];
+        const mergedBlockedRanges: BlockedRange[] = [
+          ...remote.flatMap(r =>
+            (Array.isArray(r.blockedRanges) ? r.blockedRanges : []).map(range => ({
+              id: range.id,
+              salonCode: r.code,
+              managerName: range.managerName,
+              date: range.date,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              reason: range.reason,
+            })),
+          ),
+          ...prev.blockedRanges.filter(b => !remoteCodes.has(b.salonCode.toUpperCase())),
+        ];
         const keptLocal = prev.salons.filter(s => !remoteCodes.has(s.code.toUpperCase()));
         return {
           ...prev,
           salons: [...mergedRemote, ...keptLocal],
+          managers: mergedManagers,
+          blockedRanges: mergedBlockedRanges,
           activeSalonCode: prev.activeSalonCode ?? mergedRemote[0]?.code,
         };
       });

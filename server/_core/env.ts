@@ -69,6 +69,21 @@ export const ENV = {
   get isEmailOtpConfigured() {
     return Boolean(this.resendApiKey);
   },
+  get vapidPublicKey() {
+    return (process.env.VAPID_PUBLIC_KEY ?? "").trim();
+  },
+  get vapidPrivateKey() {
+    return (process.env.VAPID_PRIVATE_KEY ?? "").trim();
+  },
+  get vapidSubject() {
+    const raw = (process.env.VAPID_SUBJECT ?? "").trim();
+    if (raw && (raw.startsWith("mailto:") || raw.startsWith("https://"))) return raw;
+    if (this.ownerEmail) return `mailto:${this.ownerEmail}`;
+    return "mailto:support@nalia.sn";
+  },
+  get isWebPushConfigured() {
+    return Boolean(this.vapidPublicKey && this.vapidPrivateKey);
+  },
   get isProduction() {
     return process.env.NODE_ENV === "production";
   },

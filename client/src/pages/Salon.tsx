@@ -336,7 +336,21 @@ export function SalonPublic() {
       .then(remote => {
         if (!active || !remote) return;
         setData(prev => {
-          const existing = prev.salons.find(s => s.code.toUpperCase() === remote.code.toUpperCase());
+          const upperCode = remote.code.toUpperCase();
+          const existing = prev.salons.find(s => s.code.toUpperCase() === upperCode);
+          const localManagersById = new Map(prev.managers.map(m => [m.id, m]));
+          const remotePhotos = (Array.isArray(remote.portfolioPhotos) ? remote.portfolioPhotos : [])
+            .map(p => ({ safeUrl: sanitizeSafeUrl(p.imageUrl), p }))
+            .filter((entry): entry is { safeUrl: string; p: (typeof remote.portfolioPhotos)[number] } => Boolean(entry.safeUrl))
+            .map(({ safeUrl, p }) => ({
+              id: p.id,
+              title: p.title,
+              category: p.category,
+              serviceType: normalizeServiceCategory(p.serviceType),
+              linkedServiceId: p.linkedServiceId || undefined,
+              imageUrl: safeUrl,
+              durationMinutes: p.durationMinutes,
+            }));
           const merged = {
             id: existing?.id ?? `salon-${remote.id}`,
             dbId: remote.id,
@@ -351,9 +365,12 @@ export function SalonPublic() {
             subscriptionExpiresAt: existing?.subscriptionExpiresAt,
             description: remote.description || existing?.description || "",
             plan: isSalonPlan(remote.plan) ? remote.plan : (existing?.plan ?? "free"),
-            portfolioCategories: existing?.portfolioCategories ?? [],
-            portfolioPhotos: existing?.portfolioPhotos ?? [],
-            logoUrl: existing?.logoUrl,
+            trialEndsAt: existing?.trialEndsAt,
+            trialActive: existing?.trialActive,
+            trialDaysRemaining: existing?.trialDaysRemaining,
+            portfolioCategories: Array.isArray(remote.portfolioCategories) ? remote.portfolioCategories : [],
+            portfolioPhotos: remotePhotos,
+            logoUrl: sanitizeSafeUrl(remote.logoUrl),
             services: remote.services.map(srv => ({
               id: String(srv.id),
               name: srv.name,
@@ -361,11 +378,41 @@ export function SalonPublic() {
               duration: srv.duration,
               price: srv.price,
               category: normalizeServiceCategory(srv.category),
+              photoUrl: sanitizeSafeUrl(srv.photoUrl),
               active: true,
             })),
           };
-          const others = prev.salons.filter(s => s.code.toUpperCase() !== remote.code.toUpperCase());
-          return { ...prev, salons: [merged, ...others] };
+          const mergedManagers = [
+            ...(Array.isArray(remote.staff) ? remote.staff : []).map(member => {
+              const localMatch = localManagersById.get(member.id);
+              return {
+                id: member.id,
+                salonCode: remote.code,
+                name: member.name,
+                email: localMatch?.email ?? "",
+                phone: localMatch?.phone ?? "",
+                role: member.role,
+                pinHash: localMatch?.pinHash,
+                availableDays: member.availableDays,
+                availableSlots: member.availableSlots,
+              };
+            }),
+            ...prev.managers.filter(m => m.salonCode.toUpperCase() !== upperCode),
+          ];
+          const mergedBlockedRanges = [
+            ...(Array.isArray(remote.blockedRanges) ? remote.blockedRanges : []).map(range => ({
+              id: range.id,
+              salonCode: remote.code,
+              managerName: range.managerName,
+              date: range.date,
+              startTime: range.startTime,
+              endTime: range.endTime,
+              reason: range.reason,
+            })),
+            ...prev.blockedRanges.filter(b => b.salonCode.toUpperCase() !== upperCode),
+          ];
+          const others = prev.salons.filter(s => s.code.toUpperCase() !== upperCode);
+          return { ...prev, salons: [merged, ...others], managers: mergedManagers, blockedRanges: mergedBlockedRanges };
         });
         setLookupState("idle");
       })

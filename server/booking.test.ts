@@ -454,3 +454,278 @@ describe("salons & bookings lifecycle + notification filtering", () => {
     expect(otherBookings).toEqual([]);
   });
 });
+
+describe("salon workspace persistence & security", () => {
+  it("enregistre logo, galerie, photos de prestations, équipe et plages bloquées sans exposer de champs privés côté public", async () => {
+    const {
+      addSalonBlockedRange,
+      addSalonPortfolioPhoto,
+      deleteSalonBlockedRange,
+      deleteSalonPortfolioPhoto,
+      deleteSalonStaffMember,
+      loadServicePhotosMap,
+      loadWorkspaceMapForSalons,
+      sanitizeImageUrl,
+      saveSalonLogo,
+      saveSalonPortfolioCategories,
+      saveServicePhoto,
+      toPublicStaff,
+      updateSalonPortfolioPhotoDuration,
+      updateSalonStaffPatch,
+      upsertSalonStaffMember,
+    } = await import("./salonWorkspace");
+
+    // Image URL validation rejects unsafe protocols & oversized payloads
+    expect(sanitizeImageUrl("javascript:alert(1)")).toBeNull();
+    expect(sanitizeImageUrl("data:image/svg+xml;base64,PHN2Zz4=")).toBeNull();
+    expect(sanitizeImageUrl("//evil.example/a.png")).toBeNull();
+    expect(sanitizeImageUrl("x".repeat(700_005))).toBeNull();
+    const validPng = "data:image/png;base64,iVBORw0KGgo=";
+    expect(sanitizeImageUrl(validPng)).toBe(validPng);
+
+    // Create an approved salon to verify public exposure rules
+    const salon = await registerSalonInDb({
+      ownerUserId: 909,
+      name: "Salon Workspace Test",
+      city: "Dakar",
+      address: "Mermoz",
+      phone: "+221772223344",
+      plan: "free",
+    });
+
+    await saveSalonLogo(salon.id, validPng);
+    await expect(saveSalonLogo(salon.id, "javascript:alert(1)")).rejects.toThrow("INVALID_IMAGE");
+
+    await saveSalonPortfolioCategories(salon.id, ["Tresses", "Mariée", "Tresses"]);
+    const photo = await addSalonPortfolioPhoto(salon.id, {
+      title: "Knotless Longues",
+      category: "Tresses",
+      serviceType: "coiffure",
+      linkedServiceId: salon.services[0]!.id,
+      imageUrl: validPng,
+      durationMinutes: 150,
+    });
+    await updateSalonPortfolioPhotoDuration(salon.id, photo.id, 180);
+
+    await saveServicePhoto(salon.id, salon.services[0]!.id, validPng);
+
+    const staff = await upsertSalonStaffMember(salon.id, {
+      name: "Mariama",
+      email: "mariama@salon.sn",
+      phone: "+221776665544",
+      role: "Planning",
+      pinHash: "salt123:hashedpin456",
+      availableDays: [1, 2, 3, 4, 5],
+      availableSlots: ["09:00", "10:30", "14:00"],
+    });
+    await updateSalonStaffPatch(salon.id, staff.id, {
+      role: "Accueil",
+      availableDays: [1, 3, 5],
+      availableSlots: ["09:00", "15:00"],
+    });
+
+    const blocked = await addSalonBlockedRange(salon.id, {
+      managerName: "Mariama",
+      date: "2027-01-10",
+      startTime: "12:00",
+      endTime: "14:00",
+      reason: "Pause déjeuner",
+    });
+
+    // Owner bundle includes private fields
+    const ws = (await loadWorkspaceMapForSalons([salon.id])).get(salon.id);
+    expect(ws?.logoUrl).toBe(validPng);
+    expect(ws?.portfolioCategories).toEqual(["Tresses", "Mariée"]);
+    expect(ws?.portfolioPhotos.find(p => p.id === photo.id)?.durationMinutes).toBe(180);
+    expect(ws?.staff.find(m => m.id === staff.id)?.pinHash).toBe("salt123:hashedpin456");
+    expect(ws?.staff.find(m => m.id === staff.id)?.role).toBe("Accueil");
+    expect(ws?.blockedRanges.some(r => r.id === blocked.id)).toBe(true);
+
+    const srvPhotos = await loadServicePhotosMap([salon.id]);
+    expect(srvPhotos.get(salon.services[0]!.id)).toBe(validPng);
+
+    // Public staff projection strips pinHash, email, phone
+    const pubStaff = toPublicStaff(ws?.staff ?? []);
+    expect(pubStaff[0]).not.toHaveProperty("pinHash");
+    expect(pubStaff[0]).not.toHaveProperty("email");
+    expect(pubStaff[0]).not.toHaveProperty("phone");
+
+    // listPublicSalons exposes workspace fields while redacting private staff data
+    const publicList = await listPublicSalons();
+    const publicMatch = publicList.find(s => s.code === salon.code);
+    expect(publicMatch?.logoUrl).toBe(validPng);
+    expect(publicMatch?.portfolioPhotos.some(p => p.id === photo.id)).toBe(true);
+    expect(publicMatch?.services[0]?.photoUrl).toBe(validPng);
+    expect(publicMatch?.staff[0]).not.toHaveProperty("pinHash");
+    expect(publicMatch?.staff[0]).not.toHaveProperty("email");
+    expect(publicMatch?.staff[0]).not.toHaveProperty("phone");
+
+    // Deletions persist cleanly
+    await deleteSalonPortfolioPhoto(salon.id, photo.id);
+    await deleteSalonStaffMember(salon.id, staff.id);
+    await deleteSalonBlockedRange(salon.id, blocked.id);
+    const afterDelete = (await loadWorkspaceMapForSalons([salon.id])).get(salon.id);
+    expect(afterDelete?.portfolioPhotos.some(p => p.id === photo.id)).toBe(false);
+    expect(afterDelete?.staff.some(m => m.id === staff.id)).toBe(false);
+    expect(afterDelete?.blockedRanges.some(r => r.id === blocked.id)).toBe(false);
+  });
+});
+
+describe("web push background notifications", () => {
+  it("valide les endpoints HTTPS (anti-SSRF) et cible strictement admin, salons et rappels client", async () => {
+    const {
+      clearMemoryPushSubscriptionsForTest,
+      isValidBase64UrlKey,
+      isValidPushEndpoint,
+      listPushSubscriptionsForDelivery,
+      removePushSubscription,
+      savePushSubscription,
+      selectPushTargetsForNotification,
+      sendWebPushForNotification,
+    } = await import("./webPush");
+
+    clearMemoryPushSubscriptionsForTest();
+
+    // Endpoint & key validation
+    expect(isValidPushEndpoint("http://fcm.googleapis.com/fcm/send/abc")).toBe(false);
+    expect(isValidPushEndpoint("https://localhost/push")).toBe(false);
+    expect(isValidPushEndpoint("https://192.168.1.10/push")).toBe(false);
+    expect(isValidPushEndpoint("https://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isValidPushEndpoint("https://user:pass@fcm.googleapis.com/push")).toBe(false);
+    expect(isValidPushEndpoint("https://fcm.googleapis.com/fcm/send/valid-endpoint-1")).toBe(true);
+    expect(isValidBase64UrlKey("bad key with spaces!", 12)).toBe(false);
+    expect(isValidBase64UrlKey("short", 20)).toBe(false);
+    expect(isValidBase64UrlKey("valid_base64-Key1234567890", 20)).toBe(true);
+
+    const p256dh = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM";
+    const auth = "tBHItJI5svbpez7KI4CCXg";
+
+    await savePushSubscription({
+      endpoint: "https://fcm.googleapis.com/fcm/send/admin-device",
+      p256dh,
+      auth,
+      scopeRole: "admin",
+    });
+    await savePushSubscription({
+      endpoint: "https://fcm.googleapis.com/fcm/send/salon-a-device",
+      p256dh,
+      auth,
+      scopeRole: "salon",
+      salonCode: "NL-AAAA",
+    });
+    await savePushSubscription({
+      endpoint: "https://fcm.googleapis.com/fcm/send/salon-b-device",
+      p256dh,
+      auth,
+      scopeRole: "salon",
+      salonCode: "NL-BBBB",
+    });
+    await savePushSubscription({
+      endpoint: "https://fcm.googleapis.com/fcm/send/client-fatou",
+      p256dh,
+      auth,
+      scopeRole: "client",
+      clientPhoneNormalized: "+221771112233",
+    });
+    await savePushSubscription({
+      endpoint: "https://fcm.googleapis.com/fcm/send/client-awa",
+      p256dh,
+      auth,
+      scopeRole: "client",
+      clientPhoneNormalized: "+221774445566",
+    });
+
+    await expect(
+      savePushSubscription({
+        endpoint: "https://127.0.0.1/ssrf",
+        p256dh,
+        auth,
+      }),
+    ).rejects.toThrow("INVALID_ENDPOINT");
+
+    const all = await listPushSubscriptionsForDelivery();
+    expect(all.length).toBe(5);
+
+    // Admin alerts stay strictly on admin devices
+    const adminTargets = selectPushTargetsForNotification(all, {
+      id: "n-admin",
+      title: "Nouveau salon",
+      body: "Validation",
+      audience: "salons",
+      kind: "system",
+      targetUrl: "/#admin",
+    });
+    expect(adminTargets.map(s => s.endpoint)).toEqual([
+      "https://fcm.googleapis.com/fcm/send/admin-device",
+    ]);
+
+    // Salon-specific alert goes to matching salon + admin
+    const salonATargets = selectPushTargetsForNotification(all, {
+      id: "n-rdv",
+      title: "Nouveau RDV",
+      body: "Fatou",
+      audience: "salon",
+      salonCode: "NL-AAAA",
+      kind: "booking_reminder",
+      targetUrl: "/gestion",
+    });
+    expect(salonATargets.map(s => s.endpoint).sort()).toEqual([
+      "https://fcm.googleapis.com/fcm/send/admin-device",
+      "https://fcm.googleapis.com/fcm/send/salon-a-device",
+    ]);
+
+    // Client booking reminder goes strictly to matching client phone (+ admin)
+    const reminderTargets = selectPushTargetsForNotification(
+      all,
+      {
+        id: "n-rem",
+        title: "Rappel RDV",
+        body: "Dans 30 min",
+        audience: "clients",
+        kind: "booking_reminder",
+        targetUrl: "/ticket/NL-TEST",
+      },
+      { targetClientPhone: "77 111 22 33" },
+    );
+    expect(reminderTargets.map(s => s.endpoint).sort()).toEqual([
+      "https://fcm.googleapis.com/fcm/send/admin-device",
+      "https://fcm.googleapis.com/fcm/send/client-fatou",
+    ]);
+
+    // Public announcement reaches everyone
+    const publicTargets = selectPushTargetsForNotification(all, {
+      id: "n-all",
+      title: "Info",
+      body: "Bienvenue",
+      audience: "all",
+      kind: "announcement",
+    });
+    expect(publicTargets.length).toBe(5);
+
+    // Without VAPID env vars, send gracefully skips instead of crashing
+    const prevPub = process.env.VAPID_PUBLIC_KEY;
+    const prevPriv = process.env.VAPID_PRIVATE_KEY;
+    delete process.env.VAPID_PUBLIC_KEY;
+    delete process.env.VAPID_PRIVATE_KEY;
+    try {
+      const res = await sendWebPushForNotification({
+        id: "n-skip",
+        title: "Test",
+        body: "Test",
+        audience: "all",
+        kind: "announcement",
+      });
+      expect(res.skipped).toBe(true);
+    } finally {
+      if (prevPub !== undefined) process.env.VAPID_PUBLIC_KEY = prevPub;
+      if (prevPriv !== undefined) process.env.VAPID_PRIVATE_KEY = prevPriv;
+    }
+
+    // Unsubscribe removes endpoint
+    await removePushSubscription("https://fcm.googleapis.com/fcm/send/client-awa");
+    const afterRemove = await listPushSubscriptionsForDelivery();
+    expect(afterRemove.some(s => s.endpoint.endsWith("client-awa"))).toBe(false);
+  });
+});
+
+

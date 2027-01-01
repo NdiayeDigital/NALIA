@@ -33,6 +33,14 @@ import {
   updateReminderPolicy,
 } from "./notificationsHub";
 import {
+  getVapidPublicKey,
+  isValidBase64UrlKey,
+  isValidPushEndpoint,
+  isWebPushConfigured,
+  removePushSubscription,
+  savePushSubscription,
+} from "./webPush";
+import {
   getAdminAuthStatus,
   setupInitialAdminPassword,
   verifyAdminMfaOtp,
@@ -55,6 +63,23 @@ import {
   verifyOtpCode,
   verifyPhonePinOtp,
 } from "./otpAuth";
+import {
+  addSalonBlockedRange,
+  addSalonPortfolioPhoto,
+  deleteSalonBlockedRange,
+  deleteSalonPortfolioPhoto,
+  deleteSalonStaffMember,
+  loadServicePhotosMap,
+  loadWorkspaceMapForSalons,
+  MAX_IMAGE_URL_LENGTH,
+  saveSalonLogo,
+  saveSalonPortfolioCategories,
+  saveServicePhoto,
+  toPublicStaff,
+  updateSalonPortfolioPhotoDuration,
+  updateSalonStaffPatch,
+  upsertSalonStaffMember,
+} from "./salonWorkspace";
 import { ENV } from "./_core/env";
 import { checkRateLimit } from "./_core/rateLimit";
 import { getSessionCookieOptions } from "./_core/cookies";
@@ -92,6 +117,41 @@ async function getOwnedSalonCodesForUser(userId: number): Promise<string[]> {
     .from(salons)
     .where(eq(salons.ownerUserId, userId));
   return rows.map(row => row.publicCode.toUpperCase());
+}
+
+async function getOwnedSalonForUser(userId: number, requestedSalonId?: number) {
+  const db = await getDb();
+  if (!db) {
+    throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
+  }
+  const whereClause = requestedSalonId
+    ? and(eq(salons.id, requestedSalonId), eq(salons.ownerUserId, userId))
+    : eq(salons.ownerUserId, userId);
+  const rows = await db
+    .select({
+      id: salons.id,
+      ownerUserId: salons.ownerUserId,
+      name: salons.name,
+      publicCode: salons.publicCode,
+      description: salons.description,
+      city: salons.city,
+      address: salons.address,
+      phone: salons.phone,
+      status: salons.status,
+      plan: salons.plan,
+      createdAt: salons.createdAt,
+    })
+    .from(salons)
+    .where(whereClause)
+    .limit(1);
+  const salon = rows[0];
+  if (!salon) {
+    throw new TRPCError({
+      code: requestedSalonId ? "FORBIDDEN" : "NOT_FOUND",
+      message: requestedSalonId ? "Vous ne pouvez pas modifier ce salon." : "Aucun salon associé à ce compte.",
+    });
+  }
+  return { db, salon };
 }
 
 function toPublicBooking(value: Awaited<ReturnType<typeof getPublicBooking>>) {
@@ -475,6 +535,8 @@ export const appRouter = router({
         throw toSafeInternalError("publicSalon.byCode", error, "Impossible de charger ce salon pour le moment.");
       }
       if (!value) throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable ou non validé." });
+      const ws = value.workspace;
+      const servicePhotoMap = value.servicePhotoMap;
       return {
         id: value.salon.id,
         name: value.salon.name,
@@ -484,7 +546,14 @@ export const appRouter = router({
         address: value.salon.address ?? "",
         phone: value.salon.phone ?? "",
         plan: value.salon.plan,
-        stylists: "stylists" in value.salon ? value.salon.stylists : [],
+        logoUrl: ws?.logoUrl,
+        portfolioCategories: ws?.portfolioCategories ?? [],
+        portfolioPhotos: ws?.portfolioPhotos ?? [],
+        staff: ws ? toPublicStaff(ws.staff) : [],
+        blockedRanges: ws?.blockedRanges ?? [],
+        stylists: ws && ws.staff.length > 0
+          ? ws.staff.map(m => m.name)
+          : ("stylists" in value.salon ? value.salon.stylists : []),
         services: value.services.map(service => ({
           id: service.id,
           name: service.name,
@@ -492,6 +561,7 @@ export const appRouter = router({
           category: service.category,
           duration: service.durationMinutes,
           price: service.priceXof,
+          photoUrl: servicePhotoMap?.get(service.id),
         })),
       };
     }),
@@ -635,6 +705,101 @@ export const appRouter = router({
       }
     }),
     capabilities: publicProcedure.query(async () => getNotificationCapabilities()),
+    vapidPublicKey: publicProcedure.query(() => ({
+      configured: isWebPushConfigured(),
+      publicKey: getVapidPublicKey(),
+    })),
+    subscribePush: publicProcedure
+      .input(z.object({
+        endpoint: z.string().trim().min(10).max(2048),
+        keys: z.object({
+          p256dh: z.string().trim().min(20).max(255),
+          auth: z.string().trim().min(12).max(255),
+        }),
+        salonCode: z.string().trim().max(32).optional(),
+        clientPhone: z.string().trim().max(32).optional(),
+        reference: z.string().trim().max(32).optional(),
+        ticketToken: z.string().trim().max(128).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const rate = checkRateLimit(`push-sub:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1000);
+        if (!rate.allowed) {
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de requêtes. Patientez quelques minutes." });
+        }
+        if (!isValidPushEndpoint(input.endpoint)) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Adresse d’abonnement notification invalide." });
+        }
+        if (!isValidBase64UrlKey(input.keys.p256dh, 20, 255) || !isValidBase64UrlKey(input.keys.auth, 12, 255)) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "Clés d’abonnement notification invalides." });
+        }
+
+        let scopeRole: "client" | "salon" | "admin" = "client";
+        let salonId: number | null = null;
+        let salonCode: string | null = null;
+        let clientPhoneNormalized: string | null = null;
+        let userId: number | null = null;
+
+        if (ctx.user) {
+          const parsedId = Number(ctx.user.id);
+          if (Number.isInteger(parsedId) && parsedId > 0) userId = parsedId;
+        }
+
+        if (ctx.user?.role === "admin" && ctx.isAdminMfa) {
+          scopeRole = "admin";
+        } else if (ctx.user?.accountType === "salon" && userId) {
+          const requestedCode = input.salonCode?.trim().toUpperCase();
+          const ownedCodes = await getOwnedSalonCodesForUser(userId);
+          if (ownedCodes.length > 0) {
+            scopeRole = "salon";
+            salonCode = requestedCode && ownedCodes.includes(requestedCode) ? requestedCode : ownedCodes[0]!;
+            const db = await getDb();
+            if (db && salonCode) {
+              const rows = await db
+                .select({ id: salons.id })
+                .from(salons)
+                .where(and(eq(salons.publicCode, salonCode), eq(salons.ownerUserId, userId)))
+                .limit(1);
+              salonId = rows[0]?.id ?? null;
+            }
+          }
+        }
+
+        // Bind client phone ONLY if authenticated user's own phone OR verified ticket reference+token
+        if (ctx.user?.phone) {
+          clientPhoneNormalized = ctx.user.phone.replace(/[^\d+]/g, "").slice(0, 32);
+        } else if (input.reference && input.ticketToken) {
+          const matched = await getPublicBooking(input.reference.trim().toUpperCase(), input.ticketToken);
+          if (matched?.client.phone) {
+            clientPhoneNormalized = matched.client.phone.replace(/[^\d+]/g, "").slice(0, 32);
+          }
+        }
+
+        try {
+          return await savePushSubscription({
+            endpoint: input.endpoint,
+            p256dh: input.keys.p256dh,
+            auth: input.keys.auth,
+            scopeRole,
+            salonId,
+            salonCode,
+            clientPhoneNormalized,
+            userId,
+          });
+        } catch (error) {
+          throw toSafeInternalError("notifications.subscribePush", error, "Impossible d’activer les notifications en arrière-plan.");
+        }
+      }),
+    unsubscribePush: publicProcedure
+      .input(z.object({
+        endpoint: z.string().trim().min(10).max(2048),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const rate = checkRateLimit(`push-unsub:${getClientIp(ctx.req)}`, 30, 10 * 60 * 1000);
+        if (!rate.allowed) {
+          throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de requêtes." });
+        }
+        return removePushSubscription(input.endpoint);
+      }),
     listReminders: protectedProcedure.input(z.object({ salonCode: z.string().trim().max(32).optional() }).optional()).query(async ({ input, ctx }) => {
       try {
         const all = await listScheduledReminders();
@@ -751,24 +916,73 @@ export const appRouter = router({
         .max(240)
         .refine(val => !val || (val.startsWith("/") && !val.startsWith("//") && !val.includes("\\")), "URL interne requise")
         .optional(),
-    })).mutation(async ({ input }) => pushInAppNotification(input)),
+    })).mutation(async ({ input }) => pushInAppNotification(input, { awaitWebPush: true })),
   }),
   salonDashboard: router({
     summary: protectedProcedure.query(async ({ ctx }) => {
       try {
-        const db = await getDb();
-        if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
-        const ownerRows = await db.select().from(salons).where(eq(salons.ownerUserId, Number(ctx.user.id))).limit(1);
-        const salon = ownerRows[0];
-        if (!salon) throw new TRPCError({ code: "NOT_FOUND", message: "Aucun salon associé à ce compte." });
-        const serviceRows = await db.select().from(services).where(eq(services.salonId, salon.id));
-        const bookingRows = await db.select({ booking: bookings, client: clients, service: services }).from(bookings)
-          .innerJoin(clients, eq(bookings.clientId, clients.id))
-          .innerJoin(services, eq(bookings.serviceId, services.id))
-          .where(eq(bookings.salonId, salon.id));
-        const memberRows = await db.select({ member: salonMembers, user: users }).from(salonMembers)
-          .innerJoin(users, eq(salonMembers.userId, users.id))
-          .where(and(eq(salonMembers.salonId, salon.id), eq(salonMembers.active, true)));
+        const { db, salon } = await getOwnedSalonForUser(Number(ctx.user.id));
+        const [serviceRows, bookingRows, memberRows, workspaceMap, servicePhotoMap] = await Promise.all([
+          db
+            .select({
+              id: services.id,
+              salonId: services.salonId,
+              name: services.name,
+              description: services.description,
+              category: services.category,
+              durationMinutes: services.durationMinutes,
+              priceXof: services.priceXof,
+              active: services.active,
+            })
+            .from(services)
+            .where(eq(services.salonId, salon.id)),
+          db
+            .select({
+              booking: bookings,
+              client: clients,
+              service: {
+                id: services.id,
+                name: services.name,
+                durationMinutes: services.durationMinutes,
+              },
+            })
+            .from(bookings)
+            .innerJoin(clients, eq(bookings.clientId, clients.id))
+            .innerJoin(services, eq(bookings.serviceId, services.id))
+            .where(eq(bookings.salonId, salon.id)),
+          db
+            .select({ member: salonMembers, user: users })
+            .from(salonMembers)
+            .innerJoin(users, eq(salonMembers.userId, users.id))
+            .where(and(eq(salonMembers.salonId, salon.id), eq(salonMembers.active, true))),
+          loadWorkspaceMapForSalons([salon.id]),
+          loadServicePhotosMap([salon.id]),
+        ]);
+        const ws = workspaceMap.get(salon.id);
+        const persistedStaff = (ws?.staff ?? []).map(member => ({
+          id: member.id,
+          salonCode: salon.publicCode,
+          name: member.name,
+          email: member.email,
+          phone: member.phone,
+          role: member.role,
+          pinHash: member.pinHash,
+          availableDays: member.availableDays,
+          availableSlots: member.availableSlots,
+        }));
+        const memberStaff = memberRows
+          .filter(({ member }) => member.role !== "principal")
+          .map(({ member, user }) => ({
+            id: `member-${member.id}`,
+            salonCode: salon.publicCode,
+            name: user.name ?? "Gestionnaire",
+            email: user.email ?? "",
+            phone: user.phone ?? "",
+            role: (member.role === "principal" ? "Planning" : member.role) as "Planning" | "Accueil" | "Clientèle" | "Catalogue",
+            pinHash: undefined as string | undefined,
+            availableDays: [1, 2, 3, 4, 5, 6],
+            availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"],
+          }));
         return {
           salon: {
             id: String(salon.id),
@@ -782,14 +996,43 @@ export const appRouter = router({
             description: salon.description ?? "",
             plan: salon.plan,
             requestedPlan: salon.plan,
+            logoUrl: ws?.logoUrl,
             ...computeTrialInfo(salon.createdAt, salon.plan),
-            portfolioCategories: [],
-            portfolioPhotos: [],
-            services: serviceRows.map(service => ({ id: String(service.id), name: service.name, description: service.description ?? "", duration: service.durationMinutes, price: service.priceXof, category: service.category })),
+            portfolioCategories: ws?.portfolioCategories ?? [],
+            portfolioPhotos: ws?.portfolioPhotos ?? [],
+            services: serviceRows.map(service => ({
+              id: String(service.id),
+              name: service.name,
+              description: service.description ?? "",
+              duration: service.durationMinutes,
+              price: service.priceXof,
+              category: service.category,
+              photoUrl: servicePhotoMap.get(service.id),
+              active: service.active,
+            })),
           },
-          services: serviceRows,
-          bookings: bookingRows.map(({ booking, client, service }) => ({ id: booking.reference, ticketToken: "", salonCode: salon.publicCode, salonName: salon.name, serviceId: String(service.id), serviceName: service.name, duration: service.durationMinutes, price: booking.priceXof, stylist: "Équipe du salon", date: booking.startsAt.toISOString().slice(0, 10), time: booking.startsAt.toISOString().slice(11, 16), clientName: client.name, clientPhone: client.phone, status: booking.status })),
-          managers: memberRows.filter(({ member }) => member.role !== "principal").map(({ member, user }) => ({ id: String(member.id), salonCode: salon.publicCode, name: user.name ?? "Gestionnaire", email: user.email ?? "", role: member.role === "principal" ? "Planning" : member.role, availableDays: [1, 2, 3, 4, 5, 6], availableSlots: ["09:00", "10:30", "13:00", "14:30", "16:00"] })),
+          services: serviceRows.map(s => ({ ...s, photoUrl: servicePhotoMap.get(s.id) })),
+          bookings: bookingRows.map(({ booking, client, service }) => ({
+            id: booking.reference,
+            ticketToken: "",
+            salonCode: salon.publicCode,
+            salonName: salon.name,
+            serviceId: String(service.id),
+            serviceName: service.name,
+            duration: service.durationMinutes,
+            price: booking.priceXof,
+            stylist: "Équipe du salon",
+            date: booking.startsAt.toISOString().slice(0, 10),
+            time: booking.startsAt.toISOString().slice(11, 16),
+            clientName: client.name,
+            clientPhone: client.phone,
+            status: booking.status,
+          })),
+          managers: [...persistedStaff, ...memberStaff],
+          blockedRanges: (ws?.blockedRanges ?? []).map(r => ({
+            ...r,
+            salonCode: salon.publicCode,
+          })),
         };
       } catch (error) {
         throw toSafeInternalError("salonDashboard.summary", error, "Impossible de charger votre tableau de bord pour le moment.");
@@ -801,15 +1044,7 @@ export const appRouter = router({
       }))
       .mutation(async ({ input, ctx }) => {
         try {
-          const db = await getDb();
-          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
-          const ownerRows = await db
-            .select({ name: salons.name, publicCode: salons.publicCode, city: salons.city })
-            .from(salons)
-            .where(eq(salons.ownerUserId, Number(ctx.user.id)))
-            .limit(1);
-          const salon = ownerRows[0];
-          if (!salon) throw new TRPCError({ code: "NOT_FOUND", message: "Aucun salon associé à ce compte." });
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id));
           const label = input.plan === "annual" ? "Annuel (39 900 FCFA/an)" : "Mensuel (4 900 FCFA/mois)";
           await pushInAppNotification({
             title: `Paiement signalé · Pack ${input.plan === "annual" ? "Annuel" : "Mensuel"}`,
@@ -824,6 +1059,165 @@ export const appRouter = router({
           throw toSafeInternalError("salonDashboard.requestPlanActivation", error, "Impossible d’envoyer votre demande pour le moment.");
         }
       }),
+    updateLogo: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        logoUrl: z.string().max(MAX_IMAGE_URL_LENGTH).nullable(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await saveSalonLogo(salon.id, input.logoUrl);
+        } catch (error) {
+          if (error instanceof Error && error.message === "INVALID_IMAGE") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Format ou taille de logo invalide." });
+          }
+          throw toSafeInternalError("salonDashboard.updateLogo", error, "Impossible d’enregistrer le logo pour le moment.");
+        }
+      }),
+    setPortfolioCategories: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        categories: z.array(z.string().trim().min(1).max(80)).max(40),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await saveSalonPortfolioCategories(salon.id, input.categories);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.setPortfolioCategories", error, "Impossible d’enregistrer les catégories.");
+        }
+      }),
+    addPortfolioPhoto: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        id: z.string().trim().min(2).max(64).optional(),
+        title: z.string().trim().min(1).max(160),
+        category: z.string().trim().min(1).max(80),
+        serviceType: z.enum(["coiffure", "maquillage"]),
+        linkedServiceId: z.number().int().positive().nullable().optional(),
+        imageUrl: z.string().min(10).max(MAX_IMAGE_URL_LENGTH),
+        durationMinutes: z.number().int().min(15).max(720),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await addSalonPortfolioPhoto(salon.id, input);
+        } catch (error) {
+          if (error instanceof Error && error.message === "INVALID_IMAGE") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Image invalide ou trop lourde." });
+          }
+          throw toSafeInternalError("salonDashboard.addPortfolioPhoto", error, "Impossible d’enregistrer cette photo.");
+        }
+      }),
+    updatePortfolioPhotoDuration: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        photoId: z.string().trim().min(2).max(64),
+        durationMinutes: z.number().int().min(15).max(720),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await updateSalonPortfolioPhotoDuration(salon.id, input.photoId, input.durationMinutes);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.updatePortfolioPhotoDuration", error, "Impossible de modifier la durée.");
+        }
+      }),
+    deletePortfolioPhoto: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        photoId: z.string().trim().min(2).max(64),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await deleteSalonPortfolioPhoto(salon.id, input.photoId);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.deletePortfolioPhoto", error, "Impossible de supprimer cette photo.");
+        }
+      }),
+    upsertStaff: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        id: z.string().trim().min(2).max(64).optional(),
+        name: z.string().trim().min(2).max(120),
+        email: z.string().trim().max(320).optional(),
+        phone: z.string().trim().max(32).optional(),
+        role: z.enum(["Planning", "Accueil", "Clientèle", "Catalogue"]),
+        pinHash: z.string().max(256).optional(),
+        availableDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+        availableSlots: z.array(z.string().regex(/^\d{2}:\d{2}$/)).max(32).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await upsertSalonStaffMember(salon.id, input);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.upsertStaff", error, "Impossible d’enregistrer cette gérante.");
+        }
+      }),
+    updateStaff: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        id: z.string().trim().min(2).max(64),
+        role: z.enum(["Planning", "Accueil", "Clientèle", "Catalogue"]).optional(),
+        pinHash: z.string().max(256).optional(),
+        availableDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
+        availableSlots: z.array(z.string().regex(/^\d{2}:\d{2}$/)).max(32).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await updateSalonStaffPatch(salon.id, input.id, input);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.updateStaff", error, "Impossible de mettre à jour cette gérante.");
+        }
+      }),
+    deleteStaff: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        id: z.string().trim().min(2).max(64),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await deleteSalonStaffMember(salon.id, input.id);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.deleteStaff", error, "Impossible de retirer cette gérante.");
+        }
+      }),
+    addBlockedRange: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        id: z.string().trim().min(2).max(64).optional(),
+        managerName: z.string().trim().min(1).max(120),
+        date: bookingDate,
+        startTime: bookingTime,
+        endTime: bookingTime,
+        reason: z.string().trim().max(240).optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await addSalonBlockedRange(salon.id, input);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.addBlockedRange", error, "Impossible de bloquer cette plage horaire.");
+        }
+      }),
+    deleteBlockedRange: protectedProcedure
+      .input(z.object({
+        salonId: z.number().int().positive(),
+        id: z.string().trim().min(2).max(64),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const { salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
+          return await deleteSalonBlockedRange(salon.id, input.id);
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.deleteBlockedRange", error, "Impossible de débloquer cette plage.");
+        }
+      }),
     createService: protectedProcedure
       .input(z.object({
         salonId: z.number().int().positive(),
@@ -832,23 +1226,15 @@ export const appRouter = router({
         category: z.enum(["coiffure", "maquillage"]),
         priceXof: z.number().int().nonnegative(),
         durationMinutes: z.number().int().min(5).max(720),
+        photoUrl: z.string().max(MAX_IMAGE_URL_LENGTH).nullable().optional(),
       }))
       .mutation(async ({ input, ctx }) => {
         try {
-          const db = await getDb();
-          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
-          const owned = await db
-            .select({ id: salons.id })
-            .from(salons)
-            .where(and(eq(salons.id, input.salonId), eq(salons.ownerUserId, Number(ctx.user.id))))
-            .limit(1);
-          if (!owned[0]) {
-            throw new TRPCError({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier ce salon." });
-          }
+          const { db, salon } = await getOwnedSalonForUser(Number(ctx.user.id), input.salonId);
           const inserted = await db
             .insert(services)
             .values({
-              salonId: input.salonId,
+              salonId: salon.id,
               name: input.name,
               description: input.description || "Prestation réalisée sur rendez-vous.",
               category: input.category,
@@ -856,8 +1242,21 @@ export const appRouter = router({
               priceXof: input.priceXof,
               active: true,
             })
-            .returning();
+            .returning({
+              id: services.id,
+              name: services.name,
+              description: services.description,
+              category: services.category,
+              durationMinutes: services.durationMinutes,
+              priceXof: services.priceXof,
+              active: services.active,
+            });
           const created = inserted[0]!;
+          let savedPhotoUrl: string | undefined;
+          if (input.photoUrl) {
+            const res = await saveServicePhoto(salon.id, created.id, input.photoUrl).catch(() => ({ photoUrl: undefined }));
+            savedPhotoUrl = res.photoUrl;
+          }
           return {
             id: created.id,
             name: created.name,
@@ -865,25 +1264,116 @@ export const appRouter = router({
             category: created.category,
             duration: created.durationMinutes,
             price: created.priceXof,
+            photoUrl: savedPhotoUrl,
             active: created.active,
           };
         } catch (error) {
           throw toSafeInternalError("salonDashboard.createService", error, "Impossible d’ajouter cette prestation pour le moment.");
         }
       }),
-    updateService: protectedProcedure.input(z.object({ id: z.number().int().positive(), name: z.string().trim().min(2).max(160), description: z.string().max(2000), priceXof: z.number().int().nonnegative(), durationMinutes: z.number().int().min(5).max(720), active: z.boolean() })).mutation(async ({ input, ctx }) => {
-      try {
-        const db = await getDb();
-        if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
-        const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq(salons.ownerUserId, Number(ctx.user.id))).limit(10);
-        const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq(services.id, input.id)).limit(1);
-        if (!serviceRows[0] || !salonsOwned.some(item => item.id === serviceRows[0].salonId)) throw new TRPCError({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
-        await db.update(services).set({ name: input.name, description: input.description, priceXof: input.priceXof, durationMinutes: input.durationMinutes, active: input.active, updatedAt: new Date() }).where(eq(services.id, input.id));
-        return { success: true } as const;
-      } catch (error) {
-        throw toSafeInternalError("salonDashboard.updateService", error, "Impossible de modifier cette prestation pour le moment.");
-      }
-    }),
+    updateService: protectedProcedure
+      .input(z.object({
+        id: z.number().int().positive(),
+        name: z.string().trim().min(2).max(160),
+        description: z.string().max(2000),
+        category: z.enum(["coiffure", "maquillage"]).optional(),
+        priceXof: z.number().int().nonnegative(),
+        durationMinutes: z.number().int().min(5).max(720),
+        active: z.boolean(),
+        photoUrl: z.string().max(MAX_IMAGE_URL_LENGTH).nullable().optional(),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
+          const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq(salons.ownerUserId, Number(ctx.user.id))).limit(10);
+          const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq(services.id, input.id)).limit(1);
+          const targetSalonId = serviceRows[0]?.salonId;
+          if (!targetSalonId || !salonsOwned.some(item => item.id === targetSalonId)) {
+            throw new TRPCError({ code: "FORBIDDEN", message: "Vous ne pouvez pas modifier cette prestation." });
+          }
+          await db
+            .update(services)
+            .set({
+              name: input.name,
+              description: input.description,
+              ...(input.category ? { category: input.category } : {}),
+              priceXof: input.priceXof,
+              durationMinutes: input.durationMinutes,
+              active: input.active,
+              updatedAt: new Date(),
+            })
+            .where(eq(services.id, input.id));
+          if (input.photoUrl !== undefined) {
+            await saveServicePhoto(targetSalonId, input.id, input.photoUrl).catch(() => undefined);
+          }
+          return { success: true } as const;
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.updateService", error, "Impossible de modifier cette prestation pour le moment.");
+        }
+      }),
+    deleteService: protectedProcedure
+      .input(z.object({ id: z.number().int().positive() }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
+          const salonsOwned = await db.select({ id: salons.id }).from(salons).where(eq(salons.ownerUserId, Number(ctx.user.id))).limit(10);
+          const serviceRows = await db.select({ salonId: services.salonId }).from(services).where(eq(services.id, input.id)).limit(1);
+          if (!serviceRows[0] || !salonsOwned.some(item => item.id === serviceRows[0].salonId)) {
+            throw new TRPCError({ code: "FORBIDDEN", message: "Vous ne pouvez pas supprimer cette prestation." });
+          }
+          const linkedBookings = await db
+            .select({ id: bookings.id })
+            .from(bookings)
+            .where(eq(bookings.serviceId, input.id))
+            .limit(1);
+          if (linkedBookings[0]) {
+            await db
+              .update(services)
+              .set({ active: false, updatedAt: new Date() })
+              .where(eq(services.id, input.id));
+            return { success: true as const, archived: true as const };
+          }
+          await db.delete(services).where(eq(services.id, input.id));
+          return { success: true as const, archived: false as const };
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.deleteService", error, "Impossible de supprimer cette prestation pour le moment.");
+        }
+      }),
+    updateBookingStatus: protectedProcedure
+      .input(z.object({
+        reference: z.string().trim().min(4).max(24),
+        status: z.enum(["confirmed", "checked_in", "cancelled"]),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        try {
+          const db = await getDb();
+          if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Service momentanément indisponible." });
+          const ownedSalons = await db.select({ id: salons.id }).from(salons).where(eq(salons.ownerUserId, Number(ctx.user.id)));
+          const ownedIds = new Set(ownedSalons.map(item => item.id));
+          const rows = await db
+            .select({ id: bookings.id, salonId: bookings.salonId })
+            .from(bookings)
+            .where(eq(bookings.reference, input.reference.toUpperCase()))
+            .limit(1);
+          const row = rows[0];
+          if (!row || !ownedIds.has(row.salonId)) {
+            throw new TRPCError({ code: "NOT_FOUND", message: "Ticket introuvable pour ce salon." });
+          }
+          await db
+            .update(bookings)
+            .set({
+              status: input.status,
+              checkedInAt: input.status === "checked_in" ? new Date() : null,
+              updatedAt: new Date(),
+            })
+            .where(eq(bookings.id, row.id));
+          return { success: true as const, status: input.status };
+        } catch (error) {
+          throw toSafeInternalError("salonDashboard.updateBookingStatus", error, "Impossible de mettre à jour ce rendez-vous.");
+        }
+      }),
     checkIn: protectedProcedure.input(z.object({ reference: z.string().trim().min(4).max(24), token: z.string().min(20).max(128).optional() })).mutation(async ({ input, ctx }) => {
       try {
         const db = await getDb();

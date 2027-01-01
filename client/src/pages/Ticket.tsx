@@ -377,7 +377,13 @@ export default function TicketPage() {
     reminderMinutes < 60 ? `${reminderMinutes} min avant` : `${Math.round(reminderMinutes / 60)} h avant`;
 
   const enableReminder = async () => {
-    const result = await enableNotifications();
+    const activeToken = token || stored?.token || undefined;
+    const result = await enableNotifications({
+      salonCode: display.salonCode,
+      reference: display.reference,
+      ticketToken: activeToken,
+      clientPhone: display.clientPhone,
+    });
     const active = result.reason !== "denied";
     setReminderEnabled(active);
     try {
@@ -401,7 +407,6 @@ export default function TicketPage() {
         ),
       }));
     }
-    const activeToken = token || stored?.token || undefined;
     if (active && display.clientPhone.replace(/\D/g, "").length >= 8) {
       const startsAtIso = `${display.dateLabel}T${display.timeLabel}:00.000Z`;
       void trpcClient.notifications.scheduleReminder

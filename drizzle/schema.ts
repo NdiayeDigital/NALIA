@@ -88,6 +88,8 @@ export const salons = pgTable(
     phone: varchar("phone", { length: 32 }),
     status: salonStatusEnum("status").default("pending").notNull(),
     plan: salonPlanEnum("plan").default("free").notNull(),
+    logoUrl: text("logoUrl"),
+    portfolioCategories: text("portfolioCategories").default("[]").notNull(),
     createdAt: timestamp("createdAt", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -135,6 +137,7 @@ export const services = pgTable("services", {
   category: serviceCategoryEnum("category").notNull(),
   durationMinutes: integer("durationMinutes").notNull(),
   priceXof: integer("priceXof").notNull(),
+  photoUrl: text("photoUrl"),
   active: boolean("active").default(true).notNull(),
   createdAt: timestamp("createdAt", { withTimezone: true })
     .defaultNow()
@@ -216,6 +219,8 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   p256dh: varchar("p256dh", { length: 255 }).notNull(),
   auth: varchar("auth", { length: 255 }).notNull(),
   salonId: integer("salonId").references(() => salons.id),
+  salonCode: varchar("salonCode", { length: 32 }),
+  scopeRole: varchar("scopeRole", { length: 16 }).default("client").notNull(),
   clientPhoneNormalized: varchar("clientPhoneNormalized", { length: 32 }),
   userId: integer("userId").references(() => users.id),
   createdAt: timestamp("createdAt", { withTimezone: true })
@@ -295,6 +300,58 @@ export const adminAuthChallenges = pgTable("admin_auth_challenges", {
     .notNull(),
 });
 
+export const salonPortfolioPhotos = pgTable("salon_portfolio_photos", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  salonId: integer("salonId")
+    .notNull()
+    .references(() => salons.id),
+  title: varchar("title", { length: 160 }).notNull(),
+  category: varchar("category", { length: 80 }).notNull(),
+  serviceType: varchar("serviceType", { length: 16 }).default("coiffure").notNull(),
+  linkedServiceId: integer("linkedServiceId").references(() => services.id),
+  imageUrl: text("imageUrl").notNull(),
+  durationMinutes: integer("durationMinutes").default(60).notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+export const salonStaff = pgTable("salon_staff", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  salonId: integer("salonId")
+    .notNull()
+    .references(() => salons.id),
+  name: varchar("name", { length: 120 }).notNull(),
+  email: varchar("email", { length: 320 }),
+  phone: varchar("phone", { length: 32 }),
+  role: varchar("role", { length: 32 }).default("Planning").notNull(),
+  pinHash: varchar("pinHash", { length: 256 }),
+  availableDays: text("availableDays").default("[1,2,3,4,5,6]").notNull(),
+  availableSlots: text("availableSlots").default('["09:00","09:45","10:30","11:15","13:00","14:30"]').notNull(),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+  updatedAt: timestamp("updatedAt", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const salonBlockedRanges = pgTable("salon_blocked_ranges", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  salonId: integer("salonId")
+    .notNull()
+    .references(() => salons.id),
+  managerName: varchar("managerName", { length: 120 }).default("all").notNull(),
+  date: varchar("date", { length: 10 }).notNull(),
+  startTime: varchar("startTime", { length: 5 }).notNull(),
+  endTime: varchar("endTime", { length: 5 }).notNull(),
+  reason: varchar("reason", { length: 240 }),
+  createdAt: timestamp("createdAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Salon = typeof salons.$inferSelect;
@@ -306,3 +363,6 @@ export type AppNotificationRow = typeof appNotifications.$inferSelect;
 export type BookingReminderRow = typeof bookingReminders.$inferSelect;
 export type NotificationSettingsRow = typeof notificationSettings.$inferSelect;
 export type AdminAuthChallengeRow = typeof adminAuthChallenges.$inferSelect;
+export type SalonPortfolioPhotoRow = typeof salonPortfolioPhotos.$inferSelect;
+export type SalonStaffRow = typeof salonStaff.$inferSelect;
+export type SalonBlockedRangeRow = typeof salonBlockedRanges.$inferSelect;
