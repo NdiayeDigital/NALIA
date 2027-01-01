@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CalendarDays,
   Check,
+  ChevronRight,
   Crown,
   Heart,
   Images,
@@ -38,6 +39,7 @@ import {
   PLAN_DETAILS,
   useDemo,
 } from "@/lib/demoStore";
+import { trpcClient } from "@/lib/trpcClient";
 
 type OfflineTicketSummary = {
   reference: string;
@@ -101,8 +103,8 @@ function GuestProfileView() {
             </span>
             <h1>Explorez librement NALIA</h1>
             <p className="guest-hero-lead">
-              Vous pouvez parcourir les salons, la galerie et l’équipe sans compte. Connectez-vous
-              pour enregistrer vos informations, vos favoris et votre historique.
+              Vous pouvez réserver sans compte. Si vous avez protégé votre numéro depuis un ticket QR,
+              connectez-vous simplement avec votre téléphone et votre code PIN à 4 chiffres.
             </p>
           </div>
           <div className="profile-hero-actions">
@@ -147,26 +149,38 @@ function GuestProfileView() {
               </p>
             )}
 
-            <div className="guest-shortcut-grid">
-              <Link href="/salon" className="guest-shortcut-card">
-                <Store size={18} />
-                <b>Trouver un salon</b>
-                <small>Recherche par nom, ville ou scan QR</small>
+            <div className="profile-menu-list" aria-label="Raccourcis rapides">
+              <Link href="/salon" className="profile-menu-row">
+                <span className="profile-menu-icon" aria-hidden="true"><Store size={18} /></span>
+                <span className="profile-menu-copy">
+                  <b>Trouver un salon</b>
+                  <small>Recherche par nom, ville ou scan QR</small>
+                </span>
+                <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
               </Link>
-              <Link href="/galerie" className="guest-shortcut-card">
-                <Images size={18} />
-                <b>Galerie beauté</b>
-                <small>Coiffures, maquillage &amp; durées</small>
+              <Link href="/galerie" className="profile-menu-row">
+                <span className="profile-menu-icon" aria-hidden="true"><Images size={18} /></span>
+                <span className="profile-menu-copy">
+                  <b>Galerie beauté</b>
+                  <small>Coiffures, maquillage &amp; durées</small>
+                </span>
+                <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
               </Link>
-              <Link href="/equipe" className="guest-shortcut-card">
-                <Users size={18} />
-                <b>Équipe &amp; rôles</b>
-                <small>Organisation &amp; espaces PIN</small>
+              <Link href="/equipe" className="profile-menu-row">
+                <span className="profile-menu-icon" aria-hidden="true"><Users size={18} /></span>
+                <span className="profile-menu-copy">
+                  <b>Équipe &amp; rôles</b>
+                  <small>Organisation &amp; espaces PIN</small>
+                </span>
+                <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
               </Link>
-              <Link href="/ticket" className="guest-shortcut-card">
-                <Ticket size={18} />
-                <b>Mon ticket QR</b>
-                <small>Accès rapide même sans réseau</small>
+              <Link href="/ticket" className="profile-menu-row">
+                <span className="profile-menu-icon" aria-hidden="true"><Ticket size={18} /></span>
+                <span className="profile-menu-copy">
+                  <b>Mon ticket QR</b>
+                  <small>Accès rapide même sans réseau</small>
+                </span>
+                <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
               </Link>
             </div>
             <p className="guest-pro-note">
@@ -235,6 +249,17 @@ function ProfileInner() {
   const [notice, setNotice] = useState("");
   const [updatedAt, setUpdatedAt] = useState(saved?.updatedAt || "");
   const [favCodes, setFavCodes] = useState<string[]>(saved?.favoriteSalonCodes ?? []);
+  const [serverBookings, setServerBookings] = useState<Array<{
+    id: string;
+    salonCode: string;
+    salonName: string;
+    serviceName: string;
+    price: number;
+    date: string;
+    time: string;
+    status: string;
+    ticketToken?: string;
+  }>>([]);
 
   useEffect(() => {
     if (!user) return;
@@ -248,6 +273,40 @@ function ProfileInner() {
     setUpdatedAt(current?.updatedAt || "");
     setFavCodes(current?.favoriteSalonCodes ?? []);
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.phone) {
+      setServerBookings([]);
+      return;
+    }
+    let active = true;
+    trpcClient.booking.myBookings
+      .query()
+      .then(rows => {
+        if (!active) return;
+        setServerBookings(
+          rows.map(row => {
+            const iso = String(row.startsAt);
+            return {
+              id: row.reference,
+              salonCode: row.salonCode,
+              salonName: row.salonName,
+              serviceName: row.serviceName,
+              price: row.price,
+              date: iso.slice(0, 10),
+              time: iso.slice(11, 16),
+              status: row.status,
+            };
+          }),
+        );
+      })
+      .catch(() => {
+        if (active) setServerBookings([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.phone]);
 
   const favoriteSalons = useMemo(
     () =>
@@ -270,16 +329,32 @@ function ProfileInner() {
 
   const myBookings = useMemo(() => {
     if (!user) return [];
-    // Only match authenticated openId or the OTP-verified phone on the account (never an unverified editable input)
+    // Only match authenticated openId or the server-verified phone on the account
     const verifiedPhone = (user.phone || "").replace(/\D/g, "");
-    return data.bookings
-      .filter(b => {
-        if (b.clientOpenId && b.clientOpenId === user.openId) return true;
-        if (verifiedPhone.length >= 8 && b.clientPhone.replace(/\D/g, "") === verifiedPhone) return true;
-        return false;
-      })
-      .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-  }, [data.bookings, user]);
+    const localMatches = data.bookings.filter(b => {
+      if (b.clientOpenId && b.clientOpenId === user.openId) return true;
+      if (verifiedPhone.length >= 8 && b.clientPhone.replace(/\D/g, "") === verifiedPhone) return true;
+      return false;
+    });
+    const byId = new Map<string, {
+      id: string;
+      salonCode: string;
+      salonName: string;
+      serviceName: string;
+      price: number;
+      date: string;
+      time: string;
+      status: string;
+      ticketToken?: string;
+    }>();
+    for (const row of serverBookings) {
+      byId.set(row.id.toUpperCase(), row);
+    }
+    for (const row of localMatches) {
+      byId.set(row.id.toUpperCase(), row);
+    }
+    return Array.from(byId.values()).sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
+  }, [data.bookings, serverBookings, user]);
 
   const offlineTicket = useMemo(() => readOfflineTicket(), []);
 

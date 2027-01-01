@@ -1668,6 +1668,67 @@ async function getPublicBooking(reference, rawToken) {
   const rows = await db.select({ booking: bookings, salon: salons, service: services, client: clients }).from(bookings).innerJoin(salons, eq3(bookings.salonId, salons.id)).innerJoin(services, eq3(bookings.serviceId, services.id)).innerJoin(clients, eq3(bookings.clientId, clients.id)).where(and3(eq3(bookings.reference, reference), eq3(bookings.ticketTokenHash, tokenHash))).limit(1);
   return rows[0] ?? null;
 }
+function phoneTailKey(value) {
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+async function listBookingsForClientPhone(rawPhone) {
+  const tail = phoneTailKey(rawPhone);
+  if (tail.length < 8) return [];
+  const db = await getDb();
+  if (!db) {
+    const matchedClientIds = new Set(
+      mockClients.filter((c) => phoneTailKey(c.phoneNormalized) === tail || phoneTailKey(c.phone) === tail).map((c) => c.id)
+    );
+    if (matchedClientIds.size === 0) return [];
+    return mockBookings.filter((b) => matchedClientIds.has(b.clientId)).sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime()).map((b) => {
+      const salon = mockSalons.find((s) => s.id === b.salonId);
+      const service = mockServices.find((s) => s.id === b.serviceId);
+      const client = mockClients.find((c) => c.id === b.clientId);
+      const duration = Math.max(15, Math.round((b.endsAt.getTime() - b.startsAt.getTime()) / 6e4));
+      return {
+        reference: b.reference,
+        salonCode: salon?.publicCode ?? "",
+        salonName: salon?.name ?? "Salon NALIA",
+        salonAddress: salon?.address ?? salon?.city ?? "",
+        serviceName: service?.name ?? "Prestation",
+        duration: duration || service?.durationMinutes || 45,
+        price: b.priceXof,
+        stylist: b.stylist || "\xC9quipe du salon",
+        startsAt: b.startsAt.toISOString(),
+        endsAt: b.endsAt.toISOString(),
+        clientName: client?.name ?? "Cliente",
+        status: b.status
+      };
+    });
+  }
+  const rows = await db.select({
+    booking: bookings,
+    salon: salons,
+    service: services,
+    client: clients
+  }).from(bookings).innerJoin(salons, eq3(bookings.salonId, salons.id)).innerJoin(services, eq3(bookings.serviceId, services.id)).innerJoin(clients, eq3(bookings.clientId, clients.id)).orderBy(desc2(bookings.startsAt)).limit(500);
+  return rows.filter((row) => phoneTailKey(row.client.phoneNormalized) === tail || phoneTailKey(row.client.phone) === tail).map((row) => {
+    const duration = Math.max(
+      15,
+      Math.round((row.booking.endsAt.getTime() - row.booking.startsAt.getTime()) / 6e4)
+    );
+    return {
+      reference: row.booking.reference,
+      salonCode: row.salon.publicCode,
+      salonName: row.salon.name,
+      salonAddress: row.salon.address ?? row.salon.city,
+      serviceName: row.service.name,
+      duration: duration || row.service.durationMinutes,
+      price: row.booking.priceXof,
+      stylist: "\xC9quipe du salon",
+      startsAt: row.booking.startsAt.toISOString(),
+      endsAt: row.booking.endsAt.toISOString(),
+      clientName: row.client.name,
+      status: row.booking.status
+    };
+  });
+}
 
 // server/adminAuth.ts
 import crypto5 from "node:crypto";
@@ -1705,6 +1766,12 @@ import crypto4 from "node:crypto";
 import { eq as eq4, inArray } from "drizzle-orm";
 import { jwtVerify, SignJWT } from "jose";
 var PIN_RESET_MARKER = "pin_reset_required";
+var CLIENT_PIN4_MARKER = "client_pin4";
+function computeTeamRoleMarker(account) {
+  if (account.mustChangePin) return PIN_RESET_MARKER;
+  if (account.pinKind === "pin4" && account.accountType === "user") return CLIENT_PIN4_MARKER;
+  return null;
+}
 var OTP_TTL_MS = 10 * 60 * 1e3;
 var MAX_OTP_ATTEMPTS = 5;
 var PIN_LOCK_MAX_ATTEMPTS = 5;
@@ -1740,6 +1807,9 @@ function verifySecretPin(pin, salt, expectedHash) {
 }
 function isValidSecretPin(pin) {
   return /^\d{6}$/.test(pin);
+}
+function isValidClientPin4(pin) {
+  return /^\d{4}$/.test(pin);
 }
 function normalizeEmail(value) {
   return value.trim().toLowerCase();
@@ -1914,6 +1984,7 @@ async function loadAccountFromDbByOpenId(openId) {
       accountType: row.accountType === "salon" ? "salon" : "user",
       status: normalizeAccountStatus(row.accountStatus),
       mustChangePin: row.teamRole === PIN_RESET_MARKER,
+      pinKind: row.teamRole === CLIENT_PIN4_MARKER && row.accountType !== "salon" ? "pin4" : "pin6",
       salonCode,
       role: row.role === "admin" ? "admin" : "user",
       loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -1941,7 +2012,7 @@ async function syncAccountToDb(account, salonDetails) {
         pinHash: account.pinHash,
         accountType: account.accountType,
         accountStatus: account.status,
-        teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
+        teamRole: computeTeamRoleMarker(account),
         loginMethod: account.loginMethod,
         lastSignedIn: /* @__PURE__ */ new Date()
       }).where(eq4(users.id, dbUserId));
@@ -1955,7 +2026,7 @@ async function syncAccountToDb(account, salonDetails) {
         pinHash: account.pinHash,
         accountType: account.accountType,
         accountStatus: account.status,
-        teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
+        teamRole: computeTeamRoleMarker(account),
         loginMethod: account.loginMethod,
         role: "user",
         lastSignedIn: /* @__PURE__ */ new Date()
@@ -2016,6 +2087,7 @@ async function listAccountsForAdmin() {
           accountType: row.accountType === "salon" ? "salon" : "user",
           status: normalizeAccountStatus(row.accountStatus),
           mustChangePin: row.teamRole === PIN_RESET_MARKER,
+          pinKind: row.teamRole === CLIENT_PIN4_MARKER && row.accountType !== "salon" ? "pin4" : "pin6",
           salonCode,
           role: row.role === "admin" ? "admin" : "user",
           loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -2179,7 +2251,8 @@ async function changeOwnPin(input) {
   if (account.status !== "active") throw new Error("ACCOUNT_PENDING");
   if (!account.mustChangePin) {
     const cleanCurrent = (input.currentPin ?? "").replace(/\D/g, "");
-    if (!isValidSecretPin(cleanCurrent) || !verifySecretPin(cleanCurrent, account.pinSalt, account.pinHash)) {
+    const expectedLen = account.pinKind === "pin4" && account.accountType === "user" ? 4 : 6;
+    if (cleanCurrent.length !== expectedLen || !verifySecretPin(cleanCurrent, account.pinSalt, account.pinHash)) {
       throw new Error("INVALID_CREDENTIALS");
     }
   }
@@ -2188,6 +2261,7 @@ async function changeOwnPin(input) {
   const { salt, hash } = hashSecretPin(cleanNew);
   account.pinSalt = salt;
   account.pinHash = hash;
+  account.pinKind = "pin6";
   account.mustChangePin = false;
   pinFailures.delete(input.openId);
   await syncAccountToDb(account);
@@ -2487,13 +2561,73 @@ async function completePhonePinSetup(input) {
   const token = await signSessionToken(user);
   return { token, user };
 }
+async function hasPhoneAccount(rawPhone) {
+  const normalized = normalizePhoneE164(rawPhone);
+  if (!isValidIdentifier("phone", normalized)) return false;
+  const openId = `phone:${normalized}`;
+  const dbAccount = await loadAccountFromDbByOpenId(openId);
+  return Boolean(dbAccount || accountsByOpenId.has(openId));
+}
+async function createClientPinFromTicket(input) {
+  const ipLimit = checkRateLimit(`client-pin-setup-ip:${input.ip}`, 15, 15 * 60 * 1e3);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidClientPin4(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+  const openId = `phone:${normalized}`;
+  const existing = await loadAccountFromDbByOpenId(openId) ?? accountsByOpenId.get(openId);
+  if (existing) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+  const cleanName = input.name.trim().slice(0, 120) || "Cliente NALIA";
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const { salt, hash } = hashSecretPin(cleanPin);
+  const account = {
+    id: nextAccountId++,
+    openId,
+    name: cleanName,
+    email: null,
+    phone: normalized,
+    pinSalt: salt,
+    pinHash: hash,
+    accountType: "user",
+    status: "active",
+    pinKind: "pin4",
+    salonCode: null,
+    role: "user",
+    loginMethod: "phone",
+    createdAt: nowIso,
+    lastSignedIn: nowIso
+  };
+  accountsByOpenId.set(openId, account);
+  await syncAccountToDb(account);
+  const user = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: null,
+    phone: account.phone,
+    role: "user",
+    accountType: "user",
+    mustChangePin: false,
+    loginMethod: "phone",
+    verifiedAt: nowIso
+  };
+  const token = await signSessionToken(user);
+  return { token, user };
+}
 async function loginWithPhonePin(input) {
   const normalized = normalizePhoneE164(input.phone);
   if (!isValidIdentifier("phone", normalized)) {
     throw new Error("INVALID_IDENTIFIER");
   }
   const cleanPin = input.pin.replace(/\D/g, "");
-  if (!isValidSecretPin(cleanPin)) {
+  if (!isValidSecretPin(cleanPin) && !isValidClientPin4(cleanPin)) {
     throw new Error("INVALID_PIN");
   }
   const ipLimit = checkRateLimit(`pin-login-ip:${input.ip}`, 30, 15 * 60 * 1e3);
@@ -2505,7 +2639,9 @@ async function loginWithPhonePin(input) {
     throw new Error(`RATE_LIMITED:${secs}`);
   }
   const account = await loadAccountFromDbByOpenId(openId) ?? accountsByOpenId.get(openId);
-  if (!account || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
+  const expectedLength = account?.pinKind === "pin4" && account.accountType === "user" ? 4 : 6;
+  const validFormatForAccount = Boolean(account && cleanPin.length === expectedLength);
+  if (!account || !validFormatForAccount || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
     const nextCount = (failure && failure.lockedUntil <= Date.now() ? 0 : failure?.count ?? 0) + 1;
     if (nextCount >= PIN_LOCK_MAX_ATTEMPTS) {
       pinFailures.set(openId, { count: 0, lockedUntil: Date.now() + PIN_LOCK_MS });
@@ -3195,9 +3331,56 @@ var appRouter = router({
         throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d\u2019enregistrer le code secret." });
       }
     }),
+    ticketPinStatus: publicProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(24),
+      token: z2.string().min(20).max(128)
+    })).query(async ({ input }) => {
+      const record = await getPublicBooking(input.reference.toUpperCase(), input.token);
+      if (!record) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable ou expir\xE9." });
+      const hasAccount = await hasPhoneAccount(record.client.phone);
+      const rawPhone = record.client.phone.trim();
+      const maskedPhone = rawPhone.replace(/^(\+?\d{2,3})[\d\s-]+(\d{2})$/, "$1 \u2022\u2022\u2022\u2022 $2");
+      return { hasAccount, maskedPhone };
+    }),
+    setupClientPinFromTicket: publicProcedure.input(z2.object({
+      reference: z2.string().trim().min(4).max(24),
+      token: z2.string().min(20).max(128),
+      pin: z2.string().regex(/^\d{4}$/, "Choisissez exactement 4 chiffres.")
+    })).mutation(async ({ input, ctx }) => {
+      const record = await getPublicBooking(input.reference.toUpperCase(), input.token);
+      if (!record) {
+        throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable ou expir\xE9." });
+      }
+      try {
+        return await createClientPinFromTicket({
+          phone: record.client.phone,
+          name: record.client.name,
+          pin: input.pin,
+          ip: getClientIp(ctx.req)
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : "UNKNOWN";
+        if (msg === "ACCOUNT_EXISTS") {
+          throw new TRPCError2({
+            code: "CONFLICT",
+            message: "Ce num\xE9ro est d\xE9j\xE0 prot\xE9g\xE9 par un code. Connectez-vous depuis la page Connexion."
+          });
+        }
+        if (msg === "INVALID_PIN") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Choisissez exactement 4 chiffres." });
+        }
+        if (msg === "INVALID_IDENTIFIER") {
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Le num\xE9ro associ\xE9 \xE0 ce ticket est invalide." });
+        }
+        if (msg.startsWith("RATE_LIMITED:")) {
+          throw new TRPCError2({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
+        }
+        throw toSafeInternalError("auth.setupClientPinFromTicket", error, "Impossible d\u2019activer le code PIN pour le moment.");
+      }
+    }),
     loginWithPin: publicProcedure.input(z2.object({
       phone: z2.string().trim().min(8).max(24),
-      pin: z2.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres.")
+      pin: z2.string().regex(/^(?:\d{4}|\d{6})$/, "Saisissez votre code PIN \xE0 4 ou 6 chiffres.")
     })).mutation(async ({ input, ctx }) => {
       try {
         return await loginWithPhonePin({
@@ -3211,7 +3394,7 @@ var appRouter = router({
           throw new TRPCError2({ code: "BAD_REQUEST", message: "Num\xE9ro de t\xE9l\xE9phone invalide." });
         }
         if (msg === "INVALID_PIN") {
-          throw new TRPCError2({ code: "BAD_REQUEST", message: "Saisissez votre code secret \xE0 6 chiffres." });
+          throw new TRPCError2({ code: "BAD_REQUEST", message: "Saisissez votre code PIN \xE0 4 ou 6 chiffres." });
         }
         if (msg === "PIN_LOCKED" || msg.startsWith("RATE_LIMITED:")) {
           throw new TRPCError2({
@@ -3228,7 +3411,7 @@ var appRouter = router({
         if (msg === "INVALID_CREDENTIALS") {
           throw new TRPCError2({
             code: "UNAUTHORIZED",
-            message: "Num\xE9ro ou code secret incorrect."
+            message: "Num\xE9ro ou code PIN incorrect."
           });
         }
         throw new TRPCError2({ code: "INTERNAL_SERVER_ERROR", message: "Connexion impossible." });
@@ -3458,6 +3641,14 @@ var appRouter = router({
       }
       if (!booking) throw new TRPCError2({ code: "NOT_FOUND", message: "Ticket introuvable ou lien expir\xE9." });
       return booking;
+    }),
+    myBookings: protectedProcedure.query(async ({ ctx }) => {
+      if (!ctx.user.phone) return [];
+      try {
+        return await listBookingsForClientPhone(ctx.user.phone);
+      } catch (error) {
+        throw toSafeInternalError("booking.myBookings", error, "Impossible de r\xE9cup\xE9rer vos rendez-vous pour le moment.");
+      }
     })
   }),
   notifications: router({

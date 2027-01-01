@@ -39,6 +39,7 @@ type AuthContextValue = {
   requestSignupOtp: (phone: string, purpose?: "signup" | "reset") => Promise<RequestOtpResult>;
   verifyPhoneOtp: (phone: string, code: string, purpose?: "signup" | "reset") => Promise<{ setupToken: string; phone: string }>;
   setSecretPin: (setupToken: string, pin: string, name?: string) => Promise<AuthUser>;
+  setupClientPinFromTicket: (reference: string, token: string, pin: string) => Promise<AuthUser>;
   loginWithPin: (phone: string, pin: string) => Promise<AuthUser>;
   registerPending: (input: {
     phone: string;
@@ -231,6 +232,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return result.user;
   }, [persistMemorySession]);
 
+  const setupClientPinFromTicket = useCallback(async (
+    reference: string,
+    ticketToken: string,
+    pin: string,
+  ): Promise<AuthUser> => {
+    const cleanPin = pin.replace(/\D/g, "");
+    const result = await trpcClient.auth.setupClientPinFromTicket.mutate({
+      reference: reference.trim().toUpperCase(),
+      token: ticketToken,
+      pin: cleanPin,
+    });
+    persistMemorySession(result.token, result.user);
+    return result.user;
+  }, [persistMemorySession]);
+
   const loginWithPin = useCallback(async (
     phone: string,
     pin: string,
@@ -301,6 +317,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     requestSignupOtp,
     verifyPhoneOtp,
     setSecretPin,
+    setupClientPinFromTicket,
     loginWithPin,
     registerPending,
     changeOwnPin,
@@ -316,6 +333,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     requestOtp,
     requestSignupOtp,
     setSecretPin,
+    setupClientPinFromTicket,
     token,
     user,
     verifyOtp,

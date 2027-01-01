@@ -8,10 +8,12 @@ import {
   CalendarPlus,
   Check,
   Download,
+  Lock,
   MapPin,
   MessageCircle,
   QrCode,
   Share2,
+  ShieldCheck,
   Smartphone,
   TicketCheck,
   User,
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 import { Footer, Header } from "@/components/Site";
 import { OfflineBanner, ScreenStatePanel, useNetworkStatus } from "@/components/ScreenState";
+import { useAuthSession } from "@/contexts/AuthContext";
 import { getCandidateSlotsForDay, isSlotBlocked } from "@/lib/availability";
 import { formatDuration, formatMoney, LAST_TICKET_KEY, useDemo } from "@/lib/demoStore";
 import { formatDateFr, formatTimeFr, getDakarTodayIso, getUpcomingDakarDays } from "@/lib/locale";
@@ -63,6 +66,7 @@ export default function TicketPage() {
   const routeRef = params?.id ? decodeURIComponent(params.id) : "";
   const token = typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("token") ?? "";
   const { data, isReady, storageError, setData, addNotification } = useDemo();
+  const { isAuthenticated, setupClientPinFromTicket } = useAuthSession();
   const isOnline = useNetworkStatus();
 
   const [stored, setStored] = useState<StoredTicket | null>(() => readLastStoredTicket(routeRef || undefined));
@@ -83,6 +87,17 @@ export default function TicketPage() {
   const [newDate, setNewDate] = useState(days[0].date);
   const [newTime, setNewTime] = useState("");
   const [moveError, setMoveError] = useState("");
+  const [pinStatus, setPinStatus] = useState<{ checked: boolean; hasAccount: boolean; maskedPhone: string }>({
+    checked: false,
+    hasAccount: false,
+    maskedPhone: "",
+  });
+  const [pinFormOpen, setPinFormOpen] = useState(false);
+  const [pinValue, setPinValue] = useState("");
+  const [pinConfirm, setPinConfirm] = useState("");
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState("");
+  const [pinSaved, setPinSaved] = useState(false);
 
   useEffect(() => {
     setStored(readLastStoredTicket(routeRef || undefined));
@@ -184,7 +199,7 @@ export default function TicketPage() {
     if (!display) return;
     setQrError(false);
     const url = `${window.location.origin}/ticket/${encodeURIComponent(display.reference)}${display.token ? `?token=${encodeURIComponent(display.token)}` : ""}`;
-    QRCode.toDataURL(url, { width: 260, margin: 1, color: { dark: "#28231f", light: "#ffffff" } })
+    QRCode.toDataURL(url, { width: 260, margin: 1, color: { dark: "#2b211e", light: "#ffffff" } })
       .then(dataUrl => {
         setQr(dataUrl);
         try {
@@ -223,6 +238,56 @@ export default function TicketPage() {
         }
       });
   }, [display, qrRetryKey, stored?.qrDataUrl]);
+
+  const activeTicketToken = token || stored?.token || "";
+  useEffect(() => {
+    if (!isOnline || !display || !activeTicketToken || activeTicketToken.length < 20 || isAuthenticated) {
+      return;
+    }
+    let active = true;
+    trpcClient.auth.ticketPinStatus
+      .query({ reference: display.reference, token: activeTicketToken })
+      .then(res => {
+        if (!active) return;
+        setPinStatus({ checked: true, hasAccount: res.hasAccount, maskedPhone: res.maskedPhone });
+      })
+      .catch(() => {
+        if (active) setPinStatus({ checked: false, hasAccount: false, maskedPhone: "" });
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTicketToken, display, isAuthenticated, isOnline]);
+
+  const handleSaveClientPin = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setPinError("");
+    const cleanPin = pinValue.replace(/\D/g, "");
+    const cleanConfirm = pinConfirm.replace(/\D/g, "");
+    if (cleanPin.length !== 4) {
+      setPinError("Choisissez exactement 4 chiffres.");
+      return;
+    }
+    if (cleanPin !== cleanConfirm) {
+      setPinError("Les deux codes PIN ne correspondent pas.");
+      return;
+    }
+    if (!display || !activeTicketToken) return;
+    setPinBusy(true);
+    try {
+      await setupClientPinFromTicket(display.reference, activeTicketToken, cleanPin);
+      setPinSaved(true);
+      setPinFormOpen(false);
+      setPinValue("");
+      setPinConfirm("");
+      setNotice("Numéro protégé par code PIN. Retrouvez vos rendez-vous dans Profil.");
+      window.setTimeout(() => setNotice(""), 3600);
+    } catch (err) {
+      setPinError(err instanceof Error ? err.message : "Impossible d’activer le code PIN.");
+    } finally {
+      setPinBusy(false);
+    }
+  };
 
   if (!isReady) {
     return (
@@ -667,6 +732,100 @@ export default function TicketPage() {
             </b>
           </span>
         </div>
+
+        {isOnline && activeTicketToken.length >= 20 && (
+          <section className="ticket-pin-card" aria-label="Protection du numéro par code PIN">
+            {pinSaved || isAuthenticated ? (
+              <div className="ticket-pin-done">
+                <span className="ticket-pin-icon" aria-hidden="true"><ShieldCheck size={18} /></span>
+                <div>
+                  <b>Numéro protégé</b>
+                  <p>Votre numéro est maintenant votre compte client. Retrouvez tous vos rendez-vous depuis votre profil.</p>
+                </div>
+                <Link href="/profil" className="button button-secondary button-small">
+                  Mon profil
+                </Link>
+              </div>
+            ) : pinStatus.hasAccount ? (
+              <div className="ticket-pin-done">
+                <span className="ticket-pin-icon" aria-hidden="true"><Lock size={18} /></span>
+                <div>
+                  <b>Numéro déjà protégé{pinStatus.maskedPhone ? ` (${pinStatus.maskedPhone})` : ""}</b>
+                  <p>Connectez-vous avec votre téléphone et votre code PIN pour retrouver tous vos rendez-vous.</p>
+                </div>
+                <Link href="/connexion?next=%2Fprofil" className="button button-secondary button-small">
+                  Connexion
+                </Link>
+              </div>
+            ) : pinStatus.checked && !pinFormOpen ? (
+              <div className="ticket-pin-invite">
+                <span className="ticket-pin-icon" aria-hidden="true"><Lock size={18} /></span>
+                <div>
+                  <b>Protéger ce numéro avec un code PIN (facultatif)</b>
+                  <p>Créez un code à 4 chiffres pour retrouver vos rendez-vous sur n’importe quel téléphone, sans email ni mot de passe.</p>
+                </div>
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  onClick={() => setPinFormOpen(true)}
+                >
+                  Créer mon PIN
+                </button>
+              </div>
+            ) : pinFormOpen ? (
+              <form className="ticket-pin-form" onSubmit={handleSaveClientPin}>
+                <div className="ticket-pin-head">
+                  <div>
+                    <span className="eyebrow">Facultatif · 4 chiffres</span>
+                    <b>Protéger {pinStatus.maskedPhone || "mon numéro"}</b>
+                  </div>
+                  <button
+                    type="button"
+                    className="button button-quiet button-small"
+                    onClick={() => {
+                      setPinFormOpen(false);
+                      setPinError("");
+                    }}
+                  >
+                    Fermer
+                  </button>
+                </div>
+                <div className="ticket-pin-fields">
+                  <label>
+                    Code PIN (4 chiffres)
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="\d{4}"
+                      maxLength={4}
+                      placeholder="••••"
+                      required
+                      value={pinValue}
+                      onChange={e => setPinValue(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                    />
+                  </label>
+                  <label>
+                    Confirmer le PIN
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      pattern="\d{4}"
+                      maxLength={4}
+                      placeholder="••••"
+                      required
+                      value={pinConfirm}
+                      onChange={e => setPinConfirm(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                    />
+                  </label>
+                </div>
+                {pinError && <p className="nalia-error-box" role="alert">{pinError}</p>}
+                <button type="submit" className="button button-primary button-wide" disabled={pinBusy}>
+                  {pinBusy ? "Activation…" : "Protéger mon numéro"}
+                </button>
+              </form>
+            ) : null}
+          </section>
+        )}
 
         <div className="ticket-actions">
           <button

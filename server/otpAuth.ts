@@ -60,6 +60,7 @@ type AccountRecord = {
   accountType: AccountType;
   status: AccountStatus;
   mustChangePin?: boolean;
+  pinKind?: "pin4" | "pin6";
   salonCode: string | null;
   role: "user" | "admin";
   loginMethod: AuthChannel | "supabase";
@@ -68,6 +69,13 @@ type AccountRecord = {
 };
 
 const PIN_RESET_MARKER = "pin_reset_required";
+const CLIENT_PIN4_MARKER = "client_pin4";
+
+function computeTeamRoleMarker(account: AccountRecord): string | null {
+  if (account.mustChangePin) return PIN_RESET_MARKER;
+  if (account.pinKind === "pin4" && account.accountType === "user") return CLIENT_PIN4_MARKER;
+  return null;
+}
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
@@ -114,6 +122,10 @@ function verifySecretPin(pin: string, salt: string | null, expectedHash: string 
 
 function isValidSecretPin(pin: string): boolean {
   return /^\d{6}$/.test(pin);
+}
+
+function isValidClientPin4(pin: string): boolean {
+  return /^\d{4}$/.test(pin);
 }
 
 export function normalizeEmail(value: string) {
@@ -360,6 +372,7 @@ async function loadAccountFromDbByOpenId(openId: string): Promise<AccountRecord 
       accountType: row.accountType === "salon" ? "salon" : "user",
       status: normalizeAccountStatus(row.accountStatus),
       mustChangePin: row.teamRole === PIN_RESET_MARKER,
+      pinKind: row.teamRole === CLIENT_PIN4_MARKER && row.accountType !== "salon" ? "pin4" : "pin6",
       salonCode,
       role: row.role === "admin" ? "admin" : "user",
       loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -398,7 +411,7 @@ async function syncAccountToDb(
           pinHash: account.pinHash,
           accountType: account.accountType,
           accountStatus: account.status,
-          teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
+          teamRole: computeTeamRoleMarker(account),
           loginMethod: account.loginMethod,
           lastSignedIn: new Date(),
         })
@@ -415,7 +428,7 @@ async function syncAccountToDb(
           pinHash: account.pinHash,
           accountType: account.accountType,
           accountStatus: account.status,
-          teamRole: account.mustChangePin ? PIN_RESET_MARKER : null,
+          teamRole: computeTeamRoleMarker(account),
           loginMethod: account.loginMethod,
           role: "user",
           lastSignedIn: new Date(),
@@ -491,6 +504,7 @@ export async function listAccountsForAdmin(): Promise<AdminAccountView[]> {
           accountType: row.accountType === "salon" ? "salon" : "user",
           status: normalizeAccountStatus(row.accountStatus),
           mustChangePin: row.teamRole === PIN_RESET_MARKER,
+          pinKind: row.teamRole === CLIENT_PIN4_MARKER && row.accountType !== "salon" ? "pin4" : "pin6",
           salonCode,
           role: row.role === "admin" ? "admin" : "user",
           loginMethod: row.loginMethod === "email" || row.loginMethod === "supabase" ? row.loginMethod : "phone",
@@ -724,7 +738,8 @@ export async function changeOwnPin(input: {
 
   if (!account.mustChangePin) {
     const cleanCurrent = (input.currentPin ?? "").replace(/\D/g, "");
-    if (!isValidSecretPin(cleanCurrent) || !verifySecretPin(cleanCurrent, account.pinSalt, account.pinHash)) {
+    const expectedLen = account.pinKind === "pin4" && account.accountType === "user" ? 4 : 6;
+    if (cleanCurrent.length !== expectedLen || !verifySecretPin(cleanCurrent, account.pinSalt, account.pinHash)) {
       throw new Error("INVALID_CREDENTIALS");
     }
   }
@@ -735,6 +750,7 @@ export async function changeOwnPin(input: {
   const { salt, hash } = hashSecretPin(cleanNew);
   account.pinSalt = salt;
   account.pinHash = hash;
+  account.pinKind = "pin6";
   account.mustChangePin = false;
   pinFailures.delete(input.openId);
   await syncAccountToDb(account);
@@ -1123,6 +1139,78 @@ export async function completePhonePinSetup(input: {
   return { token, user };
 }
 
+export async function hasPhoneAccount(rawPhone: string): Promise<boolean> {
+  const normalized = normalizePhoneE164(rawPhone);
+  if (!isValidIdentifier("phone", normalized)) return false;
+  const openId = `phone:${normalized}`;
+  const dbAccount = await loadAccountFromDbByOpenId(openId);
+  return Boolean(dbAccount || accountsByOpenId.has(openId));
+}
+
+export async function createClientPinFromTicket(input: {
+  phone: string;
+  name: string;
+  pin: string;
+  ip: string;
+}): Promise<{ token: string; user: OtpSessionUser }> {
+  const ipLimit = checkRateLimit(`client-pin-setup-ip:${input.ip}`, 15, 15 * 60 * 1000);
+  if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
+
+  const normalized = normalizePhoneE164(input.phone);
+  if (!isValidIdentifier("phone", normalized)) {
+    throw new Error("INVALID_IDENTIFIER");
+  }
+  const cleanPin = input.pin.replace(/\D/g, "");
+  if (!isValidClientPin4(cleanPin)) {
+    throw new Error("INVALID_PIN");
+  }
+
+  const openId = `phone:${normalized}`;
+  const existing = (await loadAccountFromDbByOpenId(openId)) ?? accountsByOpenId.get(openId);
+  if (existing) {
+    throw new Error("ACCOUNT_EXISTS");
+  }
+
+  const cleanName = input.name.trim().slice(0, 120) || "Cliente NALIA";
+  const nowIso = new Date().toISOString();
+  const { salt, hash } = hashSecretPin(cleanPin);
+
+  const account: AccountRecord = {
+    id: nextAccountId++,
+    openId,
+    name: cleanName,
+    email: null,
+    phone: normalized,
+    pinSalt: salt,
+    pinHash: hash,
+    accountType: "user",
+    status: "active",
+    pinKind: "pin4",
+    salonCode: null,
+    role: "user",
+    loginMethod: "phone",
+    createdAt: nowIso,
+    lastSignedIn: nowIso,
+  };
+  accountsByOpenId.set(openId, account);
+  await syncAccountToDb(account);
+
+  const user: OtpSessionUser = {
+    id: account.id,
+    openId: account.openId,
+    name: account.name,
+    email: null,
+    phone: account.phone,
+    role: "user",
+    accountType: "user",
+    mustChangePin: false,
+    loginMethod: "phone",
+    verifiedAt: nowIso,
+  };
+  const token = await signSessionToken(user);
+  return { token, user };
+}
+
 export async function loginWithPhonePin(input: {
   phone: string;
   pin: string;
@@ -1133,7 +1221,7 @@ export async function loginWithPhonePin(input: {
     throw new Error("INVALID_IDENTIFIER");
   }
   const cleanPin = input.pin.replace(/\D/g, "");
-  if (!isValidSecretPin(cleanPin)) {
+  if (!isValidSecretPin(cleanPin) && !isValidClientPin4(cleanPin)) {
     throw new Error("INVALID_PIN");
   }
 
@@ -1148,7 +1236,9 @@ export async function loginWithPhonePin(input: {
   }
 
   const account = (await loadAccountFromDbByOpenId(openId)) ?? accountsByOpenId.get(openId);
-  if (!account || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
+  const expectedLength = account?.pinKind === "pin4" && account.accountType === "user" ? 4 : 6;
+  const validFormatForAccount = Boolean(account && cleanPin.length === expectedLength);
+  if (!account || !validFormatForAccount || !account.pinHash || !verifySecretPin(cleanPin, account.pinSalt, account.pinHash)) {
     const nextCount = (failure && failure.lockedUntil <= Date.now() ? 0 : failure?.count ?? 0) + 1;
     if (nextCount >= PIN_LOCK_MAX_ATTEMPTS) {
       pinFailures.set(openId, { count: 0, lockedUntil: Date.now() + PIN_LOCK_MS });

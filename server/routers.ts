@@ -15,6 +15,7 @@ import {
   getReservedStarts,
   listAllBookingsForAdmin,
   listAllSalonsForAdmin,
+  listBookingsForClientPhone,
   listMockNotifications,
   listPublicSalons,
   listSubscriptionPaymentsForAdmin,
@@ -41,7 +42,9 @@ import {
   changeOwnPin,
   completePhonePinSetup,
   createAccountByAdmin,
+  createClientPinFromTicket,
   deleteAccountByAdmin,
+  hasPhoneAccount,
   listAccountsForAdmin,
   loginWithPhonePin,
   registerPendingAccount,
@@ -283,10 +286,61 @@ export const appRouter = router({
           throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Impossible d’enregistrer le code secret." });
         }
       }),
+    ticketPinStatus: publicProcedure
+      .input(z.object({
+        reference: z.string().trim().min(4).max(24),
+        token: z.string().min(20).max(128),
+      }))
+      .query(async ({ input }) => {
+        const record = await getPublicBooking(input.reference.toUpperCase(), input.token);
+        if (!record) throw new TRPCError({ code: "NOT_FOUND", message: "Ticket introuvable ou expiré." });
+        const hasAccount = await hasPhoneAccount(record.client.phone);
+        const rawPhone = record.client.phone.trim();
+        const maskedPhone = rawPhone.replace(/^(\+?\d{2,3})[\d\s-]+(\d{2})$/, "$1 •••• $2");
+        return { hasAccount, maskedPhone };
+      }),
+    setupClientPinFromTicket: publicProcedure
+      .input(z.object({
+        reference: z.string().trim().min(4).max(24),
+        token: z.string().min(20).max(128),
+        pin: z.string().regex(/^\d{4}$/, "Choisissez exactement 4 chiffres."),
+      }))
+      .mutation(async ({ input, ctx }) => {
+        const record = await getPublicBooking(input.reference.toUpperCase(), input.token);
+        if (!record) {
+          throw new TRPCError({ code: "NOT_FOUND", message: "Ticket introuvable ou expiré." });
+        }
+        try {
+          return await createClientPinFromTicket({
+            phone: record.client.phone,
+            name: record.client.name,
+            pin: input.pin,
+            ip: getClientIp(ctx.req),
+          });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : "UNKNOWN";
+          if (msg === "ACCOUNT_EXISTS") {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "Ce numéro est déjà protégé par un code. Connectez-vous depuis la page Connexion.",
+            });
+          }
+          if (msg === "INVALID_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Choisissez exactement 4 chiffres." });
+          }
+          if (msg === "INVALID_IDENTIFIER") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Le numéro associé à ce ticket est invalide." });
+          }
+          if (msg.startsWith("RATE_LIMITED:")) {
+            throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: "Trop de tentatives. Patientez quelques minutes." });
+          }
+          throw toSafeInternalError("auth.setupClientPinFromTicket", error, "Impossible d’activer le code PIN pour le moment.");
+        }
+      }),
     loginWithPin: publicProcedure
       .input(z.object({
         phone: z.string().trim().min(8).max(24),
-        pin: z.string().regex(/^\d{6}$/, "Le code secret doit contenir exactement 6 chiffres."),
+        pin: z.string().regex(/^(?:\d{4}|\d{6})$/, "Saisissez votre code PIN à 4 ou 6 chiffres."),
       }))
       .mutation(async ({ input, ctx }) => {
         try {
@@ -301,7 +355,7 @@ export const appRouter = router({
             throw new TRPCError({ code: "BAD_REQUEST", message: "Numéro de téléphone invalide." });
           }
           if (msg === "INVALID_PIN") {
-            throw new TRPCError({ code: "BAD_REQUEST", message: "Saisissez votre code secret à 6 chiffres." });
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Saisissez votre code PIN à 4 ou 6 chiffres." });
           }
           if (msg === "PIN_LOCKED" || msg.startsWith("RATE_LIMITED:")) {
             throw new TRPCError({
@@ -318,7 +372,7 @@ export const appRouter = router({
           if (msg === "INVALID_CREDENTIALS") {
             throw new TRPCError({
               code: "UNAUTHORIZED",
-              message: "Numéro ou code secret incorrect.",
+              message: "Numéro ou code PIN incorrect.",
             });
           }
           throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "Connexion impossible." });
@@ -554,6 +608,14 @@ export const appRouter = router({
       }
       if (!booking) throw new TRPCError({ code: "NOT_FOUND", message: "Ticket introuvable ou lien expiré." });
       return booking;
+    }),
+    myBookings: protectedProcedure.query(async ({ ctx }) => {
+      if (!ctx.user.phone) return [];
+      try {
+        return await listBookingsForClientPhone(ctx.user.phone);
+      } catch (error) {
+        throw toSafeInternalError("booking.myBookings", error, "Impossible de récupérer vos rendez-vous pour le moment.");
+      }
     }),
   }),
   notifications: router({

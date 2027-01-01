@@ -402,6 +402,55 @@ describe("salons & bookings lifecycle + notification filtering", () => {
       else process.env.NODE_ENV = prevEnv;
     }
   });
+
+  it("gère le compte client optionnel Téléphone + PIN 4 chiffres sans affaiblir les comptes 6 chiffres", async () => {
+    const { createClientPinFromTicket, hasPhoneAccount } = await import("./otpAuth");
+    const { listBookingsForClientPhone } = await import("./booking");
+
+    const clientPhone = "+221774443322";
+    const otherPhone = "+221771110099";
+
+    expect(await hasPhoneAccount(clientPhone)).toBe(false);
+
+    // Invalid PIN length rejected
+    await expect(
+      createClientPinFromTicket({ phone: clientPhone, name: "Awa Diop", pin: "12", ip: "127.0.0.1" }),
+    ).rejects.toThrow("INVALID_PIN");
+
+    // Valid 4-digit client PIN created from verified ticket
+    const created = await createClientPinFromTicket({
+      phone: clientPhone,
+      name: "Awa Diop",
+      pin: "4829",
+      ip: "127.0.0.1",
+    });
+    expect(created.user.accountType).toBe("user");
+    expect(created.user.phone).toBe(clientPhone);
+    expect(await hasPhoneAccount(clientPhone)).toBe(true);
+
+    // Cannot overwrite an already-protected phone number
+    await expect(
+      createClientPinFromTicket({ phone: clientPhone, name: "Attacker", pin: "1111", ip: "127.0.0.1" }),
+    ).rejects.toThrow("ACCOUNT_EXISTS");
+
+    // Can log in with the 4-digit PIN
+    const loggedIn = await loginWithPhonePin({ phone: clientPhone, pin: "4829", ip: "127.0.0.1" });
+    expect(loggedIn.user.openId).toBe(`phone:${clientPhone}`);
+    expect((await verifyBearerToken(`Bearer ${loggedIn.token}`))?.phone).toBe(clientPhone);
+
+    // Wrong length or wrong PIN rejected with generic INVALID_CREDENTIALS
+    await expect(
+      loginWithPhonePin({ phone: clientPhone, pin: "482900", ip: "127.0.0.1" }),
+    ).rejects.toThrow("INVALID_CREDENTIALS");
+
+    // Standard 6-digit account cannot be probed with a 4-digit PIN
+    await expect(
+      loginWithPhonePin({ phone: "+221778887766", pin: "1234", ip: "127.0.0.1" }),
+    ).rejects.toThrow("INVALID_CREDENTIALS");
+
+    // Bookings lookup is strictly scoped to matching phone digits (and ignores short input)
+    expect(await listBookingsForClientPhone("77")).toEqual([]);
+    const otherBookings = await listBookingsForClientPhone(otherPhone);
+    expect(otherBookings).toEqual([]);
+  });
 });
-
-

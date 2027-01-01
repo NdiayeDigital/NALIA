@@ -1150,3 +1150,99 @@ export async function getPublicBooking(reference: string, rawToken: string) {
     .where(and(eq(bookings.reference, reference), eq(bookings.ticketTokenHash, tokenHash))).limit(1);
   return rows[0] ?? null;
 }
+
+export type ClientBookingSummary = {
+  reference: string;
+  salonCode: string;
+  salonName: string;
+  salonAddress: string;
+  serviceName: string;
+  duration: number;
+  price: number;
+  stylist: string;
+  startsAt: string;
+  endsAt: string;
+  clientName: string;
+  status: "confirmed" | "checked_in" | "cancelled";
+};
+
+function phoneTailKey(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
+export async function listBookingsForClientPhone(rawPhone: string): Promise<ClientBookingSummary[]> {
+  const tail = phoneTailKey(rawPhone);
+  if (tail.length < 8) return [];
+
+  const db = await getDb();
+  if (!db) {
+    const matchedClientIds = new Set(
+      mockClients
+        .filter(c => phoneTailKey(c.phoneNormalized) === tail || phoneTailKey(c.phone) === tail)
+        .map(c => c.id),
+    );
+    if (matchedClientIds.size === 0) return [];
+    return mockBookings
+      .filter(b => matchedClientIds.has(b.clientId))
+      .sort((a, b) => b.startsAt.getTime() - a.startsAt.getTime())
+      .map(b => {
+        const salon = mockSalons.find(s => s.id === b.salonId);
+        const service = mockServices.find(s => s.id === b.serviceId);
+        const client = mockClients.find(c => c.id === b.clientId);
+        const duration = Math.max(15, Math.round((b.endsAt.getTime() - b.startsAt.getTime()) / 60_000));
+        return {
+          reference: b.reference,
+          salonCode: salon?.publicCode ?? "",
+          salonName: salon?.name ?? "Salon NALIA",
+          salonAddress: salon?.address ?? salon?.city ?? "",
+          serviceName: service?.name ?? "Prestation",
+          duration: duration || service?.durationMinutes || 45,
+          price: b.priceXof,
+          stylist: b.stylist || "Équipe du salon",
+          startsAt: b.startsAt.toISOString(),
+          endsAt: b.endsAt.toISOString(),
+          clientName: client?.name ?? "Cliente",
+          status: b.status,
+        };
+      });
+  }
+
+  const rows = await db
+    .select({
+      booking: bookings,
+      salon: salons,
+      service: services,
+      client: clients,
+    })
+    .from(bookings)
+    .innerJoin(salons, eq(bookings.salonId, salons.id))
+    .innerJoin(services, eq(bookings.serviceId, services.id))
+    .innerJoin(clients, eq(bookings.clientId, clients.id))
+    .orderBy(desc(bookings.startsAt))
+    .limit(500);
+
+  return rows
+    .filter(row => phoneTailKey(row.client.phoneNormalized) === tail || phoneTailKey(row.client.phone) === tail)
+    .map(row => {
+      const duration = Math.max(
+        15,
+        Math.round((row.booking.endsAt.getTime() - row.booking.startsAt.getTime()) / 60_000),
+      );
+      return {
+        reference: row.booking.reference,
+        salonCode: row.salon.publicCode,
+        salonName: row.salon.name,
+        salonAddress: row.salon.address ?? row.salon.city,
+        serviceName: row.service.name,
+        duration: duration || row.service.durationMinutes,
+        price: row.booking.priceXof,
+        stylist: "Équipe du salon",
+        startsAt: row.booking.startsAt.toISOString(),
+        endsAt: row.booking.endsAt.toISOString(),
+        clientName: row.client.name,
+        status: row.booking.status,
+      };
+    });
+}
+

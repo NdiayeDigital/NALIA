@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronRight,
   Clock3,
   Heart,
   MapPin,
@@ -863,6 +864,7 @@ export function SalonPublic() {
                         </small>
                       </span>
                       <span className="service-price nalia-tabular">{formatMoney(item.price)}</span>
+                      <ChevronRight size={17} className="service-chevron" aria-hidden="true" />
                     </button>
                   );
                 })}

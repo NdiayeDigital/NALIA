@@ -95,8 +95,8 @@ export default function LoginPage() {
     event.preventDefault();
     setError("");
     const cleanPin = loginPin.replace(/\D/g, "");
-    if (cleanPin.length !== 6) {
-      setError("Saisissez votre code secret à 6 chiffres.");
+    if (cleanPin.length !== 4 && cleanPin.length !== 6) {
+      setError("Saisissez votre code PIN à 4 ou 6 chiffres.");
       return;
     }
     setBusy(true);
@@ -107,9 +107,13 @@ export default function LoginPage() {
         navigate(nextPath === "/gestion" || nextPath === "/profil" ? nextPath : dest);
         return;
       }
+      if (!nextParam && loggedInUser.accountType !== "salon") {
+        navigate("/profil");
+        return;
+      }
       navigate(nextPath);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Numéro ou code secret incorrect.");
+      setError(err instanceof Error ? err.message : "Numéro ou code PIN incorrect.");
     } finally {
       setBusy(false);
     }
@@ -290,14 +294,14 @@ export default function LoginPage() {
                 </label>
 
                 <label>
-                  Code PIN (6 chiffres)
+                  Code PIN (4 chiffres client ou 6 chiffres)
                   <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
                     <input
                       required
                       type={showLoginPin ? "text" : "password"}
                       inputMode="numeric"
                       autoComplete="current-password"
-                      pattern="\d{6}"
+                      pattern="(?:\d{4}|\d{6})"
                       maxLength={6}
                       placeholder="••••••"
                       className="otp-digit-input"
