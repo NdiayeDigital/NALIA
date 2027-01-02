@@ -15,6 +15,7 @@ import {
   MapPin,
   Phone,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Store,
@@ -39,6 +40,7 @@ import {
   PLAN_DETAILS,
   useDemo,
 } from "@/lib/demoStore";
+import { clearOnboardingChoice } from "@/lib/onboarding";
 import { trpcClient } from "@/lib/trpcClient";
 
 type OfflineTicketSummary = {
@@ -78,7 +80,13 @@ export default function ProfilePage() {
 }
 
 function GuestProfileView() {
+  const [, navigate] = useLocation();
   const offlineTicket = useMemo(() => readOfflineTicket(), []);
+
+  const handleSwitchProfile = () => {
+    clearOnboardingChoice();
+    navigate("/bienvenue");
+  };
 
   return (
     <div className="page-frame">
@@ -183,9 +191,18 @@ function GuestProfileView() {
                 <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
               </Link>
             </div>
-            <p className="guest-pro-note">
-              Vous êtes gérante d’un salon ? <Link href="/inscrire">Inscrire mon salon</Link>
-            </p>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginTop: 14 }}>
+              <p className="guest-pro-note" style={{ margin: 0 }}>
+                Vous êtes gérante d’un salon ? <Link href="/inscrire">Inscrire mon salon</Link>
+              </p>
+              <button
+                type="button"
+                className="button button-quiet button-small"
+                onClick={handleSwitchProfile}
+              >
+                <RefreshCw size={14} aria-hidden="true" /> Changer de profil
+              </button>
+            </div>
           </section>
 
           <section className="panel data-panel">
@@ -712,13 +729,25 @@ function ProfileInner() {
                 <Link href="/cgu">CGU</Link>
                 <Link href="/cookies">Cookies</Link>
               </div>
-              <button
-                type="button"
-                className="button button-quiet button-small profile-clear-btn"
-                onClick={handleResetLocal}
-              >
-                <Trash2 size={14} /> Effacer mes préférences locales
-              </button>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="button button-secondary button-small"
+                  onClick={() => {
+                    clearOnboardingChoice();
+                    navigate("/bienvenue");
+                  }}
+                >
+                  <RefreshCw size={14} aria-hidden="true" /> Changer de profil
+                </button>
+                <button
+                  type="button"
+                  className="button button-quiet button-small profile-clear-btn"
+                  onClick={handleResetLocal}
+                >
+                  <Trash2 size={14} /> Effacer mes préférences locales
+                </button>
+              </div>
             </section>
           </div>
         </div>

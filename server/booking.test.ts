@@ -306,6 +306,33 @@ describe("salons & bookings lifecycle + notification filtering", () => {
     expect(checked.status).toBe("checked_in");
     const cancelled = await updateBookingStatusByAdmin(booked.reference, "cancelled");
     expect(cancelled.status).toBe("cancelled");
+
+    // Admin CANNOT change a paid plan while the active pack has not expired
+    const { _setMockSalonSubscriptionForTest } = await import("./booking");
+    await expect(updateSalonPlanInDb(created.id, "annual")).rejects.toThrow("PLAN_CHANGE_LOCKED");
+    await expect(updateSalonPlanInDb(created.id, "free")).rejects.toThrow("PLAN_CHANGE_LOCKED");
+
+    // Simulate expiration: bookings are blocked while public viewing stays available
+    _setMockSalonSubscriptionForTest(created.id, {
+      subscriptionExpiresAt: new Date(Date.now() - 60_000),
+    });
+    const publicAfterExpiry = await listPublicSalons();
+    expect(publicAfterExpiry.some(s => s.code === created.code)).toBe(true);
+    await expect(
+      createPublicBooking({
+        publicCode: created.code,
+        serviceId: created.services[0]!.id,
+        startsAt: new Date(Date.now() + 48 * 60 * 60 * 1000),
+        clientName: "Awa Diop",
+        clientPhone: "+221772223344",
+      }),
+    ).rejects.toThrow("SUBSCRIPTION_EXPIRED");
+
+    // Once expired, admin can switch/renew to annual pack and bookings resume
+    const renewed = await updateSalonPlanInDb(created.id, "annual");
+    expect(renewed.plan).toBe("annual");
+    expect(renewed.subscriptionExpired).toBe(false);
+    expect(renewed.canAdminChangePlan).toBe(false);
   });
 
   it("filtre les notifications internes et admin pour les visiteurs publics", () => {

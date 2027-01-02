@@ -7,6 +7,8 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   Crown,
   ExternalLink,
@@ -23,6 +25,7 @@ import {
   Pencil,
   Plus,
   QrCode,
+  RefreshCw,
   ScanLine,
   Scissors,
   Search,
@@ -30,6 +33,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  User,
   UserCheck,
   Users,
   X,
@@ -39,10 +43,13 @@ import { OfflineBanner, ScreenStatePanel } from "@/components/ScreenState";
 import NotificationsBell from "@/components/NotificationsBell";
 import BackgroundRefreshButton, { NALIA_REFRESH_EVENT } from "@/components/BackgroundRefreshButton";
 import PinResetBanner from "@/components/PinResetBanner";
+import { computeSubscriptionState, formatSubscriptionDateFr } from "@shared/subscription";
 import QrScannerModal from "@/components/QrScannerModal";
 import SalonQrShareModal from "@/components/SalonQrShareModal";
+import SalonQrSwipeCard from "@/components/SalonQrSwipeCard";
 import SubscriptionFloat from "@/components/SubscriptionFloat";
 import { useAuthSession } from "@/contexts/AuthContext";
+import { clearOnboardingChoice } from "@/lib/onboarding";
 import { hashPin, verifyPin } from "@/lib/pinSecurity";
 import { formatDateFr, getDakarTodayIso, hhmmToMinutes } from "@/lib/locale";
 import { findFirstFreeManager, isSlotBlocked } from "@/lib/availability";
@@ -70,22 +77,31 @@ import {
 } from "@/lib/demoStore";
 import { trpcClient } from "@/lib/trpcClient";
 
-type Tab = "overview" | "planning" | "services" | "clients" | "team" | "checkin";
+type Tab = "overview" | "planning" | "services" | "profile" | "clients" | "team" | "checkin";
 
 type TabMeta = { id: Tab; label: string; shortLabel: string; icon: typeof HomeIcon };
 
 const ALL_TABS: Record<Tab, TabMeta> = {
-  overview: { id: "overview", label: "Accueil", shortLabel: "Accueil", icon: HomeIcon },
+  overview: { id: "overview", label: "Dashboard", shortLabel: "Dashboard", icon: HomeIcon },
   planning: { id: "planning", label: "Planning", shortLabel: "Planning", icon: CalendarDays },
   services: { id: "services", label: "Offres", shortLabel: "Offres", icon: Scissors },
+  profile: { id: "profile", label: "Profil", shortLabel: "Profil", icon: User },
   clients: { id: "clients", label: "Clients", shortLabel: "Clients", icon: Users },
   team: { id: "team", label: "Équipe", shortLabel: "Équipe", icon: ShieldCheck },
   checkin: { id: "checkin", label: "Accueil & scan", shortLabel: "Scan", icon: ScanLine },
 };
 
-// Strict role-based interfaces: Principale has the 5 exact tabs Accueil · Planning · Offres · Clients · Équipe
+// Navigation principale salon : exactement 4 onglets (Dashboard · Planning · Offres · Profil).
+const ROLE_PRIMARY_TABS: Record<ManagerRole, Tab[]> = {
+  Principale: ["overview", "planning", "services", "profile"],
+  Planning: ["planning"],
+  Accueil: ["checkin"],
+  "Clientèle": ["clients"],
+  Catalogue: ["services"],
+};
+
 const ROLE_TABS: Record<ManagerRole, Tab[]> = {
-  Principale: ["overview", "planning", "services", "clients", "team"],
+  Principale: ["overview", "planning", "services", "profile", "clients", "team"],
   Planning: ["planning"],
   Accueil: ["checkin"],
   "Clientèle": ["clients"],
@@ -93,7 +109,7 @@ const ROLE_TABS: Record<ManagerRole, Tab[]> = {
 };
 
 const ROLE_DESCRIPTIONS: Record<ManagerRole, string> = {
-  Principale: "Votre journée, votre planning, vos offres, vos clientes et votre équipe.",
+  Principale: "Chiffres clés du jour, rendez-vous à traiter et carte QR.",
   Planning: "Vos créneaux personnels, vos plages bloquées et vos RDV du jour.",
   Accueil: "Arrivées du jour, scan des tickets et pointage des clientes.",
   "Clientèle": "Carnet clients, visites, dernière prestation et total dépensé.",
@@ -151,7 +167,7 @@ function DashboardInner() {
   const currentRole: ManagerRole = activeManager?.role ?? "Principale";
   const isPrincipal = currentRole === "Principale";
   const allowedTabIds = ROLE_TABS[currentRole];
-  const visibleTabs = allowedTabIds.map(id => ALL_TABS[id]);
+  const visibleTabs = ROLE_PRIMARY_TABS[currentRole].map(id => ALL_TABS[id]);
 
   const [tab, setTab] = useState<Tab>(() => {
     if (typeof window !== "undefined") {
@@ -273,13 +289,16 @@ function DashboardInner() {
             ownerOpenId: user.openId,
             status: summary.salon.status,
             submittedAt: summary.salon.submittedAt,
-            subscriptionExpiresAt: existing?.subscriptionExpiresAt,
+            subscriptionExpiresAt: summary.salon.subscriptionExpiresAt ?? existing?.subscriptionExpiresAt,
             description: summary.salon.description || existing?.description || "",
             plan: summary.salon.plan,
             requestedPlan: summary.salon.requestedPlan ?? summary.salon.plan,
             trialEndsAt: summary.salon.trialEndsAt ?? existing?.trialEndsAt,
             trialActive: summary.salon.trialActive ?? existing?.trialActive,
             trialDaysRemaining: summary.salon.trialDaysRemaining ?? existing?.trialDaysRemaining,
+            subscriptionExpired: summary.salon.subscriptionExpired,
+            canAcceptBookings: summary.salon.canAcceptBookings,
+            canAdminChangePlan: summary.salon.canAdminChangePlan,
             portfolioCategories: Array.isArray(summary.salon.portfolioCategories)
               ? summary.salon.portfolioCategories
               : [],
@@ -1320,12 +1339,47 @@ function DashboardInner() {
     return `https://wa.me/${normalized}?text=${msg}`;
   };
 
-  const showDashStickyCta = canScan && (tab === "overview" || tab === "planning" || tab === "checkin");
-  const bottomNavTabs = visibleTabs.slice(0, 5);
-  const hasOverflowTabs = visibleTabs.length > 5;
+  const showDashStickyCta = false;
+  const bottomNavTabs = visibleTabs.slice(0, 4);
+  const hasOverflowTabs = visibleTabs.length > 4;
+
+  const subscriptionState = computeSubscriptionState({
+    plan: effectivePlan,
+    createdAt: salon.submittedAt,
+    subscriptionExpiresAt: salon.subscriptionExpiresAt,
+  });
+  const isSubscriptionExpired =
+    salon.subscriptionExpired === true || subscriptionState.subscriptionExpired;
+
+  const handleRequestRenewal = async (plan: "monthly" | "annual") => {
+    try {
+      await trpcClient.salonDashboard.requestPlanActivation.mutate({ plan });
+    } catch {
+      // Fall back to local notification if offline
+    }
+    setData(prev => ({
+      ...prev,
+      salons: prev.salons.map(item =>
+        item.id === salon.id ? { ...item, requestedPlan: plan } : item,
+      ),
+    }));
+    addNotification({
+      title: `Demande de renouvellement ${PLAN_DETAILS[plan].name}`,
+      body: `${salon.name} (${salon.code}) signale avoir réglé le renouvellement (${formatMoney(PLAN_DETAILS[plan].price)}${PLAN_DETAILS[plan].period}).`,
+      audience: "salon",
+      salonCode: salon.code,
+      kind: "system",
+      targetUrl: "/gestion",
+    });
+    showToast("Demande envoyée ! L’administrateur réactivera votre espace après vérification.");
+  };
 
   return (
-    <div className={`dashboard-shell dashboard-with-bottom-nav ${showDashStickyCta ? "nalia-has-dash-cta" : ""}`}>
+    <div className={isSubscriptionExpired ? "salon-expired-wrapper" : undefined}>
+    <div
+      className={`dashboard-shell dashboard-with-bottom-nav ${showDashStickyCta ? "nalia-has-dash-cta" : ""} ${isSubscriptionExpired ? "salon-expired-blur" : ""}`}
+      aria-hidden={isSubscriptionExpired || undefined}
+    >
       <aside className={`dashboard-sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}>
         <div className="sidebar-brand">
           <Link href="/" className="brand" aria-label="NALIA, accueil">
@@ -1372,10 +1426,13 @@ function DashboardInner() {
         <nav className="dashboard-nav">
           {visibleTabs.map(item => {
             const Icon = item.icon;
+            const isNavActive =
+              tab === item.id ||
+              (item.id === "profile" && (tab === "clients" || tab === "team"));
             return (
               <button
                 key={item.id}
-                className={tab === item.id ? "dashboard-nav-active" : ""}
+                className={isNavActive ? "dashboard-nav-active" : ""}
                 onClick={() => { setTab(item.id); setMobileNavOpen(false); }}
               >
                 <Icon size={17} />
@@ -1431,24 +1488,16 @@ function DashboardInner() {
             <b>{ALL_TABS[tab].label}</b>
           </div>
           <div className="topbar-right">
-            {canScan && (
-              <button type="button" className="button button-primary button-small" onClick={() => setScanOpen(true)}>
-                <ScanLine size={14} /> <span>Scanner</span>
-              </button>
-            )}
             {isPrincipal && (
-              <button type="button" className="button button-secondary button-small" onClick={() => setQrModalOpen(true)}>
-                <QrCode size={14} /> <span>Mon QR</span>
+              <button
+                type="button"
+                className="button button-secondary button-small"
+                onClick={() => setTab("profile")}
+                title="Carte QR et scanner"
+              >
+                <QrCode size={14} /> <span>QR</span>
               </button>
             )}
-            <button
-              type="button"
-              className="button button-secondary button-small"
-              onClick={() => setProfileSwitcherOpen(true)}
-              title="Changer de membre d’équipe"
-            >
-              <KeyRound size={14} /> <span>{activeFirstName}</span>
-            </button>
             <BackgroundRefreshButton />
             <NotificationsBell audience="salon" salonCode={salon.code} />
             <button
@@ -1512,195 +1561,231 @@ function DashboardInner() {
               <h1>{tab === "overview" ? `Bonjour ${activeFirstName}` : ALL_TABS[tab].label}</h1>
               <p>{ROLE_DESCRIPTIONS[currentRole]}</p>
             </div>
-            {isPrincipal && (
-              <button type="button" className="button button-secondary share-public nalia-touch-btn" onClick={() => setQrModalOpen(true)}>
-                <QrCode size={16} aria-hidden="true" /> Mon QR salon
+            {isPrincipal && (tab === "clients" || tab === "team") && (
+              <button
+                type="button"
+                className="button button-secondary button-small nalia-touch-btn"
+                onClick={() => setTab("profile")}
+              >
+                <ChevronLeft size={16} aria-hidden="true" /> Retour au profil
               </button>
             )}
           </div>
 
           {tab === "overview" && isPrincipal && (
-            <>
-              {nextClient ? (
-                <section className="nalia-next-client" aria-label="Prochaine cliente à accueillir">
-                  <div>
-                    <span className="eyebrow">Prochaine cliente · {nextClient.time}</span>
-                    <h2>{nextClient.clientName}</h2>
-                    <p className="nalia-tabular">
-                      {nextClient.serviceName} · {formatDuration(nextClient.duration)} · {formatMoney(nextClient.price)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="button button-primary nalia-touch-btn"
-                    onClick={() => confirmCheckIn(nextClient.id)}
-                  >
-                    <Check size={17} aria-hidden="true" /> Pointer son arrivée
-                  </button>
-                </section>
-              ) : (
-                <section className="nalia-next-client nalia-next-client-calm" aria-label="État de la journée">
-                  <div>
-                    <span className="eyebrow">Votre journée</span>
-                    <h2>{sortedTodayBookings.length > 0 ? "Toutes vos clientes sont arrivées." : "Aucun ticket prévu aujourd’hui."}</h2>
-                    <p>
-                      {sortedTodayBookings.length > 0
-                        ? "Vous pouvez scanner un nouveau ticket ou vérifier vos créneaux de demain."
-                        : "Partagez le QR code de votre salon pour recevoir vos premiers tickets."}
-                    </p>
-                  </div>
-                </section>
-              )}
-
-              <div className="stats-grid">
-                <StatCard label="Tickets du jour" value={String(sortedTodayBookings.length).padStart(2, "0")} note="aujourd’hui" icon={CalendarDays} tone="peach" />
-                <StatCard label="Arrivées / terminées" value={String(checkedInToday).padStart(2, "0")} note={`${completedToday} terminée${completedToday > 1 ? "s" : ""}`} icon={BadgeCheck} tone="sage" />
-                <StatCard label="À venir" value={String(waitingToday).padStart(2, "0")} note="en attente" icon={Clock3} tone="lilac" />
-                <StatCard label="Total prévu" value={formatMoney(todayRevenue)} note="au salon" icon={Sparkles} tone="cream" />
+            <section className="salon-dashboard-block" aria-label="Tableau de bord du jour">
+              <div className="stats-grid salon-kpi-strip">
+                <StatCard label="RDV du jour" value={String(sortedTodayBookings.length).padStart(2, "0")} note="tickets" icon={CalendarDays} tone="peach" />
+                <StatCard label="Présentes" value={String(checkedInToday).padStart(2, "0")} note={`${completedToday} terminée${completedToday > 1 ? "s" : ""}`} icon={BadgeCheck} tone="sage" />
+                <StatCard label="En attente" value={String(waitingToday).padStart(2, "0")} note="à accueillir" icon={Clock3} tone="lilac" />
+                <StatCard label="Chiffre du jour" value={formatMoney(todayRevenue)} note="prévu" icon={Sparkles} tone="cream" />
               </div>
 
-              <div className="dash-quick-row" aria-label="Actions rapides du salon">
-                <button type="button" className="dash-quick-btn" onClick={() => setScanOpen(true)}>
-                  <ScanLine size={16} aria-hidden="true" /> <span>Scanner ticket</span>
-                </button>
-                <button type="button" className="dash-quick-btn" onClick={() => setQrModalOpen(true)}>
-                  <QrCode size={16} aria-hidden="true" /> <span>Mon QR</span>
-                </button>
-                <a
-                  href={whatsappShareUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="dash-quick-btn"
-                  style={{ textDecoration: "none" }}
-                >
-                  <MessageCircle size={16} aria-hidden="true" /> <span>WhatsApp</span>
-                </a>
-                <button type="button" className="dash-quick-btn" onClick={() => setUpgradeModalOpen(true)}>
-                  <Crown size={16} aria-hidden="true" />{" "}
-                  <span>{effectivePlan === "free" ? "Essai 1 mois" : PLAN_DETAILS[effectivePlan].name}</span>
-                </button>
-              </div>
-
-              <div className="dashboard-columns">
-                <section className="panel appointments-panel">
-                  <div className="panel-heading">
-                    <div><span className="eyebrow">Votre journée</span><h2>Prochains rendez-vous</h2></div>
-                    <button type="button" className="button button-quiet nalia-touch-btn" onClick={() => setTab("planning")}>Tout voir <ArrowRight size={15} aria-hidden="true" /></button>
+              <div className="panel appointments-panel salon-orders-panel">
+                <div className="panel-heading">
+                  <div>
+                    <span className="eyebrow">COMMANDES DU JOUR</span>
+                    <h2>Rendez-vous à traiter</h2>
                   </div>
-                  {sortedTodayBookings.length ? (
-                    <div className="appointment-list">
-                      {sortedTodayBookings.map(b => (
-                        <div className="appointment-row" key={b.id}>
-                          <div className="appointment-time nalia-tabular"><b>{b.time}</b><span>{formatDuration(b.duration)}</span></div>
-                          <span className="appointment-avatar" aria-hidden="true">{b.clientName.split(" ").map(n => n[0]).join("").slice(0, 2)}</span>
-                          <div className="appointment-person"><b>{b.clientName}</b><small>{b.serviceName} · {b.stylist} · <span className="nalia-tabular">{formatMoney(b.price)}</span></small></div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                            {b.status === "confirmed" && getBookingWhatsAppReminderUrl(b) && (
-                              <a
-                                href={getBookingWhatsAppReminderUrl(b)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="button button-whatsapp button-small"
-                                title="Envoyer un rappel WhatsApp à la cliente"
-                              >
-                                <MessageCircle size={14} aria-hidden="true" /> Rappel
-                              </a>
-                            )}
-                            {b.status === "completed" ? (
-                              <span className="nalia-status-text"><CheckCircle2 size={14} aria-hidden="true" /> Terminé</span>
-                            ) : b.status === "checked_in" ? (
-                              <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer <CheckCircle2 size={14} aria-hidden="true" /></button>
-                            ) : (
-                              <button type="button" className="checkin-button nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>Pointer <Check size={14} aria-hidden="true" /></button>
-                            )}
-                          </div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button type="button" className="button button-primary button-small nalia-touch-btn" onClick={() => setTab("profile")}>
+                      <ScanLine size={15} aria-hidden="true" /> Scanner QR
+                    </button>
+                    <button type="button" className="button button-secondary button-small nalia-touch-btn" onClick={() => setTab("planning")}>
+                      Planning <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {sortedTodayBookings.length ? (
+                  <div className="appointment-list">
+                    {sortedTodayBookings.map(b => (
+                      <div className="appointment-row" key={b.id}>
+                        <div className="appointment-time nalia-tabular"><b>{b.time}</b><span>{formatDuration(b.duration)}</span></div>
+                        <span className="appointment-avatar" aria-hidden="true">{b.clientName.split(" ").map(n => n[0]).join("").slice(0, 2)}</span>
+                        <div className="appointment-person"><b>{b.clientName}</b><small>{b.serviceName} · {b.stylist} · <span className="nalia-tabular">{formatMoney(b.price)}</span></small></div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          {b.status === "confirmed" && getBookingWhatsAppReminderUrl(b) && (
+                            <a
+                              href={getBookingWhatsAppReminderUrl(b)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="button button-whatsapp button-small"
+                              title="Envoyer un rappel WhatsApp à la cliente"
+                            >
+                              <MessageCircle size={14} aria-hidden="true" /> Rappel
+                            </a>
+                          )}
+                          {b.status === "completed" ? (
+                            <span className="nalia-status-text"><CheckCircle2 size={14} aria-hidden="true" /> Terminé</span>
+                          ) : b.status === "checked_in" ? (
+                            <button type="button" className="checkin-button nalia-touch-btn" onClick={() => markBookingCompleted(b.id)}>Terminer <CheckCircle2 size={14} aria-hidden="true" /></button>
+                          ) : (
+                            <button type="button" className="checkin-button nalia-touch-btn" onClick={() => confirmCheckIn(b.id)}>Pointer <Check size={14} aria-hidden="true" /></button>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="empty-panel"><CalendarDays size={22} aria-hidden="true" /><p>Aucun ticket aujourd’hui. Partagez votre QR pour remplir vos créneaux.</p></div>
-                  )}
-                </section>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="empty-panel">
+                    <CalendarDays size={22} aria-hidden="true" />
+                    <p>Aucun rendez-vous prévu aujourd’hui. Partagez votre carte QR depuis l’onglet Profil.</p>
+                    <button type="button" className="button button-secondary button-small" onClick={() => setTab("profile")}>
+                      <QrCode size={14} aria-hidden="true" /> Ouvrir ma carte QR
+                    </button>
+                  </div>
+                )}
 
-                <section className="panel quick-panel">
-                  <div className="panel-heading">
-                    <div><span className="eyebrow">MON QR SALON</span><h2>À partager & imprimer</h2></div>
-                    <QrCode size={18} />
+                <div className="salon-inline-shortcuts">
+                  <button type="button" className="salon-inline-shortcut" onClick={() => setTab("clients")}>
+                    <Users size={16} aria-hidden="true" />
+                    <span>Carnet clients ({clientRecords.length})</span>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                  <button type="button" className="salon-inline-shortcut" onClick={() => setTab("team")}>
+                    <ShieldCheck size={16} aria-hidden="true" />
+                    <span>Équipe &amp; PIN ({managerSlotsUsed}/{managerLimit})</span>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {tab === "profile" && isPrincipal && (
+            <div className="salon-profile-layout">
+              <SalonQrSwipeCard
+                salon={salon}
+                bookingUrl={salonBookingUrl}
+                whatsappShareUrl={whatsappShareUrl}
+                canScan={canScan}
+                onExportQr={() => setQrModalOpen(true)}
+                onTicketDetected={handleScanDetected}
+              />
+
+              <section className="panel salon-profile-menu-panel" aria-label="Gestion du salon">
+                <div className="panel-heading">
+                  <div>
+                    <span className="eyebrow">MON SALON</span>
+                    <h2>Paramètres &amp; accès</h2>
                   </div>
-                  <div className="qr-mini-card">
-                    <div>
-                      <small>CODE PUBLIC</small>
-                      <strong>{salon.code}</strong>
-                      <span>Export PNG, affiche PDF A5 ou WhatsApp</span>
-                    </div>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", width: "100%" }}>
-                      <button type="button" className="button button-primary button-small" onClick={() => setQrModalOpen(true)}>
-                        PNG / PDF
-                      </button>
-                      <a
-                        href={whatsappShareUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="button button-secondary button-small"
+                  <span className="small-muted">{PLAN_DETAILS[effectivePlan].name}</span>
+                </div>
+
+                <div className="salon-logo-editor" aria-label="Logo du salon">
+                  <div className="salon-logo-preview">
+                    {sanitizeSafeUrl(salon.logoUrl) ? (
+                      <img src={sanitizeSafeUrl(salon.logoUrl)} alt={`Logo de ${salon.name}`} />
+                    ) : (
+                      <span aria-hidden="true">{salon.name.slice(0, 1).toUpperCase()}</span>
+                    )}
+                  </div>
+                  <div className="salon-logo-copy">
+                    <b>Logo du salon</b>
+                    <small>Affiché sur votre carte QR et votre fiche publique.</small>
+                    <div className="salon-logo-actions">
+                      <label
+                        className={`button button-secondary button-small ${logoBusy ? "upload-disabled" : ""}`}
+                        htmlFor="salon-logo-input"
                       >
-                        <MessageCircle size={14} aria-hidden="true" /> Partager WhatsApp
-                      </a>
-                    </div>
-                  </div>
-                  <div className="salon-logo-editor" aria-label="Logo du salon">
-                    <div className="salon-logo-preview">
-                      {sanitizeSafeUrl(salon.logoUrl) ? (
-                        <img src={sanitizeSafeUrl(salon.logoUrl)} alt={`Logo de ${salon.name}`} />
-                      ) : (
-                        <span aria-hidden="true">{salon.name.slice(0, 1).toUpperCase()}</span>
+                        <Upload size={14} aria-hidden="true" />{" "}
+                        {logoBusy ? "Traitement…" : salon.logoUrl ? "Changer" : "Ajouter"}
+                        <input
+                          id="salon-logo-input"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleSalonLogoPick}
+                          disabled={logoBusy}
+                          style={{ display: "none" }}
+                        />
+                      </label>
+                      {salon.logoUrl && (
+                        <button
+                          type="button"
+                          className="button button-quiet button-small"
+                          onClick={removeSalonLogo}
+                        >
+                          <Trash2 size={13} aria-hidden="true" /> Retirer
+                        </button>
                       )}
                     </div>
-                    <div className="salon-logo-copy">
-                      <b>Logo du salon</b>
-                      <small>Visible quand vos clientes entrent votre code ou scannent votre QR.</small>
-                      <div className="salon-logo-actions">
-                        <label
-                          className={`button button-secondary button-small ${logoBusy ? "upload-disabled" : ""}`}
-                          htmlFor="salon-logo-input"
-                        >
-                          <Upload size={14} aria-hidden="true" />{" "}
-                          {logoBusy ? "Traitement…" : salon.logoUrl ? "Changer le logo" : "Ajouter un logo"}
-                          <input
-                            id="salon-logo-input"
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={handleSalonLogoPick}
-                            disabled={logoBusy}
-                            style={{ display: "none" }}
-                          />
-                        </label>
-                        {salon.logoUrl && (
-                          <button
-                            type="button"
-                            className="button button-quiet button-small"
-                            onClick={removeSalonLogo}
-                          >
-                            <Trash2 size={13} aria-hidden="true" /> Retirer
-                          </button>
-                        )}
-                      </div>
-                    </div>
                   </div>
-                  <div className="quick-actions">
-                    <button onClick={() => setTab("team")}>
-                      <span className="quick-icon quick-lilac"><UserCheck size={18} /></span>
-                      <span><b>Équipe & créneaux</b><small>{managerSlotsUsed}/{managerLimit} gérantes configurées</small></span>
-                      <ArrowRight size={14} />
-                    </button>
-                    <button onClick={() => { setOffersSubTab("portfolio"); setTab("services"); }}>
-                      <span className="quick-icon quick-sage"><ImageIcon size={18} /></span>
-                      <span><b>Offres & portfolio</b><small>{salon.services.length} prestations · {salon.portfolioPhotos.length} photos</small></span>
-                      <ArrowRight size={14} />
-                    </button>
-                  </div>
-                </section>
-              </div>
-            </>
+                </div>
+
+                <div className="profile-menu-list" style={{ marginTop: 14 }}>
+                  <button type="button" className="profile-menu-row salon-menu-btn" onClick={() => setTab("clients")}>
+                    <span className="profile-menu-icon" aria-hidden="true"><Users size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Carnet clients</b>
+                      <small>{clientRecords.length} cliente{clientRecords.length > 1 ? "s" : ""} enregistrée{clientRecords.length > 1 ? "s" : ""}</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </button>
+
+                  <button type="button" className="profile-menu-row salon-menu-btn" onClick={() => setTab("team")}>
+                    <span className="profile-menu-icon" aria-hidden="true"><UserCheck size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Équipe &amp; codes PIN</b>
+                      <small>{managerSlotsUsed}/{managerLimit} gérantes configurées</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </button>
+
+                  <button type="button" className="profile-menu-row salon-menu-btn" onClick={() => setProfileSwitcherOpen(true)}>
+                    <span className="profile-menu-icon" aria-hidden="true"><KeyRound size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Changer de membre</b>
+                      <small>Session active : {activeName}</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </button>
+
+                  <button type="button" className="profile-menu-row salon-menu-btn" onClick={() => setUpgradeModalOpen(true)}>
+                    <span className="profile-menu-icon" aria-hidden="true"><Crown size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Abonnement SasPay</b>
+                      <small>{effectivePlan === "free" ? "Essai 1 mois gratuit actif" : PLAN_DETAILS[effectivePlan].name}</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </button>
+
+                  <Link href={`/salon/${salon.code}`} className="profile-menu-row">
+                    <span className="profile-menu-icon" aria-hidden="true"><ExternalLink size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Voir ma page publique</b>
+                      <small>Code {salon.code}</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </Link>
+
+                  <button
+                    type="button"
+                    className="profile-menu-row salon-menu-btn"
+                    onClick={() => {
+                      clearOnboardingChoice();
+                      navigate("/bienvenue");
+                    }}
+                  >
+                    <span className="profile-menu-icon" aria-hidden="true"><RefreshCw size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Changer de profil</b>
+                      <small>Basculer vers l’espace cliente</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </button>
+
+                  <button type="button" className="profile-menu-row salon-menu-btn" onClick={handleSalonLogout}>
+                    <span className="profile-menu-icon" aria-hidden="true"><LogOut size={18} /></span>
+                    <span className="profile-menu-copy">
+                      <b>Se déconnecter</b>
+                      <small>Fermer cette session salon</small>
+                    </span>
+                    <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                  </button>
+                </div>
+              </section>
+            </div>
           )}
 
           {tab === "checkin" && (
@@ -2409,17 +2494,19 @@ function DashboardInner() {
         </div>
       )}
 
-      {/* Exact 5-item mobile bottom nav for Principale: Accueil · Planning · Offres · Clients · Équipe */}
+      {/* Exact 4-item mobile bottom nav for Principale: Dashboard · Planning · Offres · Profil */}
       <nav
         className="salon-bottom-nav"
-        aria-label="Navigation espace gérante"
+        aria-label="Navigation espace salon"
         style={{
-          gridTemplateColumns: `repeat(${bottomNavTabs.length + (bottomNavTabs.length < 5 ? 1 : 0)}, minmax(0, 1fr))`,
+          gridTemplateColumns: `repeat(${bottomNavTabs.length + (hasOverflowTabs ? 1 : 0)}, minmax(0, 1fr))`,
         }}
       >
         {bottomNavTabs.map(item => {
           const Icon = item.icon;
-          const active = tab === item.id;
+          const active =
+            tab === item.id ||
+            (item.id === "profile" && (tab === "clients" || tab === "team"));
           return (
             <button
               key={item.id}
@@ -2428,7 +2515,7 @@ function DashboardInner() {
               onClick={() => setTab(item.id)}
             >
               <span className="salon-nav-icon">
-                <Icon size={19} aria-hidden="true" />
+                <Icon size={20} aria-hidden="true" />
                 {(item.id === "planning" || item.id === "checkin") && todayBookings.length > 0 && (
                   <em className="salon-nav-badge">{todayBookings.length}</em>
                 )}
@@ -2437,18 +2524,11 @@ function DashboardInner() {
             </button>
           );
         })}
-        {bottomNavTabs.length < 5 && (
-          hasOverflowTabs ? (
-            <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="Plus d’options">
-              <span className="salon-nav-icon"><Menu size={19} aria-hidden="true" /></span>
-              <span>Menu</span>
-            </button>
-          ) : (
-            <button type="button" onClick={() => setProfileSwitcherOpen(true)}>
-              <span className="salon-nav-icon"><Lock size={18} aria-hidden="true" /></span>
-              <span>Profil</span>
-            </button>
-          )
+        {hasOverflowTabs && (
+          <button type="button" onClick={() => setMobileNavOpen(true)} aria-label="Plus d’options">
+            <span className="salon-nav-icon"><Menu size={19} aria-hidden="true" /></span>
+            <span>Menu</span>
+          </button>
         )}
       </nav>
 
@@ -2690,6 +2770,124 @@ function DashboardInner() {
 
       {qrModalOpen && isPrincipal && <SalonQrShareModal salon={salon} onClose={() => setQrModalOpen(false)} />}
       {toastMsg && <div className="copy-notice"><Check size={14} /> {toastMsg}</div>}
+    </div>
+    {isSubscriptionExpired && (
+      <ExpiredDashboardOverlay
+        salonName={salon.name}
+        salonCode={salon.code}
+        currentPlan={effectivePlan}
+        requestedPlan={salon.requestedPlan}
+        expiredAt={salon.subscriptionExpiresAt || subscriptionState.subscriptionExpiresAt}
+        onRequestRenewal={handleRequestRenewal}
+        onLogout={handleSalonLogout}
+      />
+    )}
+    </div>
+  );
+}
+
+function ExpiredDashboardOverlay({
+  salonName,
+  salonCode,
+  currentPlan,
+  requestedPlan,
+  expiredAt,
+  onRequestRenewal,
+  onLogout,
+}: {
+  salonName: string;
+  salonCode: string;
+  currentPlan: SalonPlan;
+  requestedPlan?: SalonPlan;
+  expiredAt: string | null;
+  onRequestRenewal: (plan: "monthly" | "annual") => Promise<void>;
+  onLogout: () => void;
+}) {
+  const [chosen, setChosen] = useState<"monthly" | "annual">(
+    currentPlan === "annual" || requestedPlan === "annual" ? "annual" : "monthly",
+  );
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const active = PLAN_DETAILS[chosen];
+
+  return (
+    <div className="salon-expired-overlay" role="dialog" aria-modal="true" aria-labelledby="expired-title">
+      <section className="salon-expired-card">
+        <span className="salon-expired-icon" aria-hidden="true">
+          <Lock size={24} />
+        </span>
+        <span className="eyebrow">Abonnement expiré</span>
+        <h2 id="expired-title">Votre espace est en pause.</h2>
+        <p className="panel-subtitle">
+          Le {currentPlan === "free" ? "mois d’essai gratuit" : `pack ${PLAN_DETAILS[currentPlan].name}`} de <b>{salonName}</b> ({salonCode}) a expiré
+          {expiredAt ? ` le ${formatSubscriptionDateFr(expiredAt)}` : ""}. Vos clientes peuvent toujours voir votre salon, mais les réservations sont suspendues jusqu’au renouvellement.
+        </p>
+
+        <div className="salon-expired-plans" role="radiogroup" aria-label="Choisir un pack de renouvellement">
+          {(["monthly", "annual"] as const).map(planId => {
+            const p = PLAN_DETAILS[planId];
+            return (
+              <button
+                key={planId}
+                type="button"
+                className={`salon-expired-plan-btn ${chosen === planId ? "is-selected" : ""}`}
+                aria-pressed={chosen === planId}
+                onClick={() => {
+                  setChosen(planId);
+                  setSent(false);
+                }}
+              >
+                <b>{p.name}</b>
+                <span className="nalia-tabular">{formatMoney(p.price)}{p.period}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="salon-expired-actions">
+          {active.paymentUrl && (
+            <a
+              href={active.paymentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="button button-primary button-wide"
+            >
+              Payer {formatMoney(active.price)} via SasPay
+              <ExternalLink size={16} aria-hidden="true" />
+            </a>
+          )}
+          <button
+            type="button"
+            className="button button-secondary button-wide"
+            disabled={busy || sent}
+            onClick={async () => {
+              setBusy(true);
+              await onRequestRenewal(chosen);
+              setBusy(false);
+              setSent(true);
+            }}
+          >
+            {sent ? (
+              <>
+                <Check size={16} aria-hidden="true" /> Demande envoyée — en attente de validation
+              </>
+            ) : busy ? (
+              "Envoi en cours…"
+            ) : (
+              <>
+                J’ai payé — demander la réactivation <ArrowRight size={16} aria-hidden="true" />
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="salon-expired-footer">
+          <Link href="/bienvenue">Changer de profil</Link>
+          <button type="button" onClick={onLogout}>
+            <LogOut size={14} aria-hidden="true" /> Déconnexion
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

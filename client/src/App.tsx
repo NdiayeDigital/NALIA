@@ -22,6 +22,7 @@ const LegalPage = lazy(() => import("./pages/Legal"));
 const ProfilePage = lazy(() => import("./pages/Profile"));
 const GalleryPublic = lazy(() => import("./pages/GalleryPublic"));
 const TeamPublic = lazy(() => import("./pages/TeamPublic"));
+const Onboarding = lazy(() => import("./pages/Onboarding"));
 
 function PageLoader() {
   return <div className="page-loader"><img className="loader-brand-icon" src="/brand/nalia-app-icon.png" alt="" /><span>NALIA</span></div>;
@@ -127,6 +128,7 @@ function Router() {
     <Suspense fallback={<PageLoader />}>
       <Switch>
         <Route path="/" component={Home} />
+        <Route path="/bienvenue">{() => <Onboarding initialStep="role" />}</Route>
         <Route path="/connexion" component={LoginPage} />
         <Route path="/inscrire" component={Register} />
         <Route path="/salon" component={SalonSearch} />

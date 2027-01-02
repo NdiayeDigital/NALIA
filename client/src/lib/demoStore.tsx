@@ -95,6 +95,9 @@ export type Salon = {
   trialEndsAt?: string;
   trialActive?: boolean;
   trialDaysRemaining?: number;
+  subscriptionExpired?: boolean;
+  canAcceptBookings?: boolean;
+  canAdminChangePlan?: boolean;
   portfolioCategories: string[];
   portfolioPhotos: PortfolioPhoto[];
   logoUrl?: string;

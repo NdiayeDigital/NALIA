@@ -89,6 +89,10 @@ export const salons = pgTable(
     phone: varchar("phone", { length: 32 }),
     status: salonStatusEnum("status").default("pending").notNull(),
     plan: salonPlanEnum("plan").default("free").notNull(),
+    requestedPlan: salonPlanEnum("requestedPlan").default("free").notNull(),
+    subscriptionExpiresAt: timestamp("subscriptionExpiresAt", {
+      withTimezone: true,
+    }),
     logoUrl: text("logoUrl"),
     portfolioCategories: text("portfolioCategories").default("[]").notNull(),
     createdAt: timestamp("createdAt", { withTimezone: true })

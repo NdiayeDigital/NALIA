@@ -1,34 +1,55 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowLeft, ArrowRight, Check, Clock3, Scissors, ShieldCheck, Sparkles } from "lucide-react";
-import { Footer, Header } from "@/components/Site";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CreditCard,
+  ExternalLink,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
+import { Header } from "@/components/Site";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { hashPin } from "@/lib/pinSecurity";
-import { DEFAULT_SLOTS, formatClientLimit, formatMoney, makeId, PLAN_DETAILS, useDemo, type SalonPlan } from "@/lib/demoStore";
+import {
+  DEFAULT_SLOTS,
+  formatClientLimit,
+  formatMoney,
+  makeId,
+  PLAN_DETAILS,
+  useDemo,
+  type SalonPlan,
+} from "@/lib/demoStore";
 import { trpcClient } from "@/lib/trpcClient";
 
-const plans: SalonPlan[] = ["monthly", "annual"];
+type RegisterStep = "info" | "plan" | "payment";
+const PAID_PLANS: Array<"monthly" | "annual"> = ["monthly", "annual"];
 
 export default function Register() {
   const { setData, addNotification } = useDemo();
   const { isAuthenticated, user } = useAuthSession();
   const [, navigate] = useLocation();
-  const [selectedPlan, setSelectedPlan] = useState<SalonPlan | null>(() => {
+
+  const [step, setStep] = useState<RegisterStep>("info");
+  const [selectedPlan, setSelectedPlan] = useState<"monthly" | "annual">(() => {
     if (typeof window === "undefined") return "monthly";
     const q = new URLSearchParams(window.location.search).get("plan");
-    if (q === "monthly" || q === "annual") return q;
-    return "monthly";
+    return q === "annual" ? "annual" : "monthly";
   });
+
   const [name, setName] = useState("");
   const [ownerName, setOwnerName] = useState(user?.name ?? "");
   const [city, setCity] = useState("");
   const [address, setAddress] = useState("");
   const [phone, setPhone] = useState(user?.phone ?? "");
   const [principalPin, setPrincipalPin] = useState("");
-  const [pinError, setPinError] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
+
+  const [formError, setFormError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const formRef = useRef<HTMLDivElement>(null);
+  const [paymentOpened, setPaymentOpened] = useState(false);
 
   useEffect(() => {
     if (user?.name && !ownerName) setOwnerName(user.name);
@@ -36,31 +57,80 @@ export default function Register() {
   }, [ownerName, phone, user?.name, user?.phone]);
 
   useEffect(() => {
-    if (selectedPlan && formRef.current) {
-      formRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [selectedPlan]);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [step]);
 
-  const submit = async (event: React.FormEvent) => {
+  const handleInfoSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!selectedPlan) return;
     if (!isAuthenticated || !user) {
-      navigate(`/connexion?next=${encodeURIComponent("/inscrire")}`);
+      navigate(`/connexion?role=salon&next=${encodeURIComponent("/inscrire")}`);
       return;
     }
+    const cleanName = name.trim();
+    const cleanCity = city.trim();
+    const cleanOwner = ownerName.trim();
+    const cleanPhone = phone.replace(/\D/g, "");
+    const cleanPin = principalPin.replace(/\D/g, "");
+
+    if (cleanName.length < 2) {
+      setFormError("Indiquez le nom de votre salon (2 caractères minimum).");
+      return;
+    }
+    if (cleanOwner.length < 2) {
+      setFormError("Indiquez le prénom et nom de la gérante principale.");
+      return;
+    }
+    if (cleanCity.length < 2) {
+      setFormError("Indiquez la ville du salon.");
+      return;
+    }
+    if (cleanPhone.length < 8) {
+      setFormError("Indiquez un numéro de téléphone valide (8 chiffres minimum).");
+      return;
+    }
+    if (cleanPin.length < 4 || cleanPin.length > 6) {
+      setFormError("Définissez un code PIN de 4 à 6 chiffres pour protéger le profil Principale.");
+      return;
+    }
+    if (!acceptedTerms) {
+      setFormError("Veuillez accepter les CGU pour continuer.");
+      return;
+    }
+
+    setFormError("");
+    setSubmitError("");
+    setStep("plan");
+  };
+
+  const completeRegistration = async (requestedPlan: SalonPlan) => {
+    if (!isAuthenticated || !user) {
+      navigate(`/connexion?role=salon&next=${encodeURIComponent("/inscrire")}`);
+      return;
+    }
+
     const cleanPin = principalPin.replace(/\D/g, "");
     if (cleanPin.length < 4 || cleanPin.length > 6) {
-      setPinError("Définissez un code PIN de 4 à 6 chiffres pour protéger le rôle Principale.");
+      setStep("info");
+      setFormError("Définissez un code PIN de 4 à 6 chiffres pour protéger le profil Principale.");
       return;
     }
-    setPinError("");
+
     setSubmitError("");
     setSubmitting(true);
     const pinHash = await hashPin(cleanPin);
 
     let salonCode = "";
     let dbId: number | undefined;
-    let initialServices: Array<{ id: string; name: string; description: string; duration: number; price: number; category: "coiffure" | "maquillage" }> = [];
+    let trialEndsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    let trialDaysRemaining = 30;
+    let initialServices: Array<{
+      id: string;
+      name: string;
+      description: string;
+      duration: number;
+      price: number;
+      category: "coiffure" | "maquillage";
+    }> = [];
     const managerId = `m-${makeId().toLowerCase()}`;
     const cleanName = name.trim();
     const cleanOwner = ownerName.trim() || user.name || "Responsable salon";
@@ -71,10 +141,14 @@ export default function Register() {
         city: city.trim(),
         address: address.trim(),
         phone: phone.trim(),
-        plan: selectedPlan,
+        plan: requestedPlan,
       });
       dbId = created.id;
       salonCode = created.code;
+      if (created.trialEndsAt) trialEndsAt = created.trialEndsAt;
+      if (typeof created.trialDaysRemaining === "number") {
+        trialDaysRemaining = created.trialDaysRemaining;
+      }
       initialServices = created.services.map(s => ({
         id: String(s.id),
         name: s.name,
@@ -92,9 +166,9 @@ export default function Register() {
       );
       return;
     }
+
     setSubmitting(false);
 
-    const defaultTrialEnds = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
     const salon = {
       id: dbId ? `salon-${dbId}` : `salon-${makeId().toLowerCase()}`,
       dbId,
@@ -109,10 +183,13 @@ export default function Register() {
       description: "Votre prochain rendez-vous, dans un espace pensé pour vous.",
       services: initialServices,
       plan: "free" as SalonPlan,
-      requestedPlan: selectedPlan,
-      trialEndsAt: defaultTrialEnds,
+      requestedPlan,
+      trialEndsAt,
       trialActive: true,
-      trialDaysRemaining: 30,
+      trialDaysRemaining,
+      subscriptionExpired: false,
+      canAcceptBookings: true,
+      canAdminChangePlan: true,
       portfolioCategories: ["Tresses", "Maquillage"],
       portfolioPhotos: [],
     };
@@ -129,29 +206,40 @@ export default function Register() {
       availableSlots: DEFAULT_SLOTS.slice(0, 6),
     };
 
-    const payment = {
-      id: `pay-${makeId().toLowerCase()}`,
-      salonCode,
-      salonName: cleanName,
-      plan: selectedPlan,
-      amountXof: PLAN_DETAILS[selectedPlan].price,
-      status: "pending" as const,
-      method: "Wave" as const,
-      paidAt: new Date().toISOString(),
-    };
+    const newPayments =
+      requestedPlan !== "free"
+        ? [
+            {
+              id: `pay-${makeId().toLowerCase()}`,
+              salonCode,
+              salonName: cleanName,
+              plan: requestedPlan,
+              amountXof: PLAN_DETAILS[requestedPlan].price,
+              status: "pending" as const,
+              method: "Wave" as const,
+              paidAt: new Date().toISOString(),
+            },
+          ]
+        : [];
 
     setData(prev => ({
       ...prev,
       salons: [salon, ...prev.salons],
       managers: [...prev.managers, principalManager],
-      payments: [payment, ...prev.payments],
+      payments: [...newPayments, ...prev.payments],
       activeSalonCode: salonCode,
       activeManagerId: managerId,
     }));
 
     addNotification({
-      title: "Salon activé · 1 mois gratuit offert",
-      body: `${cleanName} (${salonCode}) est validé automatiquement ! Votre QR code fonctionne déjà sur tous les téléphones. L’administrateur activera votre pack ${PLAN_DETAILS[selectedPlan].name} dès réception du paiement.`,
+      title:
+        requestedPlan !== "free"
+          ? "Espace ouvert en mode gratuit"
+          : "Salon activé · 1 mois gratuit offert",
+      body:
+        requestedPlan !== "free"
+          ? `${cleanName} (${salonCode}) est accessible en mode gratuit en attendant la validation du pack ${PLAN_DETAILS[requestedPlan].name} par l’administrateur.`
+          : `${cleanName} (${salonCode}) est actif avec 1 mois gratuit d’essai. Votre QR code fonctionne déjà sur tous les téléphones.`,
       audience: "salon",
       salonCode,
       kind: "system",
@@ -161,146 +249,306 @@ export default function Register() {
     navigate("/gestion?registered=1");
   };
 
+  const stepIndex = step === "info" ? 1 : step === "plan" ? 2 : 3;
+  const activePlan = PLAN_DETAILS[selectedPlan];
+
   return (
     <div className="page-frame">
       <Header active="register" />
-      <main className="register-page">
-        <section className="pricing-section" aria-labelledby="pricing-title">
-          <Link href="/" className="back-link"><ArrowLeft size={15} /> Retour à l’accueil</Link>
-          <div className="pricing-heading">
-            <span className="eyebrow">Étape 01 / 02 · 1 mois gratuit inclus</span>
-            <h1 id="pricing-title">Testez 1 mois gratuit, puis <em>choisissez votre pack.</em></h1>
-            <p>Votre adhésion et votre QR code sont validés automatiquement à l’inscription. Seule l’activation de votre paiement mensuel ou annuel est confirmée par l’administrateur.</p>
-          </div>
-          <div className="pricing-grid">
-            {plans.map(planId => {
-              const plan = PLAN_DETAILS[planId];
-              const selected = selectedPlan === planId;
-              return (
-                <article key={planId} className={`pricing-card ${plan.featured ? "pricing-card-featured" : ""} ${selected ? "pricing-card-selected" : ""}`}>
-                  <div className="pricing-card-top">
-                    <span className="pricing-plan-name">{plan.name}</span>
-                    {plan.badge && <span className="pricing-badge">{plan.badge}</span>}
-                  </div>
-                  <div className="pricing-price">
-                    <strong>{formatMoney(plan.price)}</strong>
-                    <span>{plan.period}</span>
-                  </div>
-                  <p className="pricing-summary">
-                    {planId === "free"
-                      ? "Pour lancer votre présence en ligne."
-                      : planId === "monthly"
-                        ? "5 gérantes avec leurs propres créneaux."
-                        : "Clients illimités et 10 gérantes incluses toute l’année."}
-                  </p>
-                  <ul className="pricing-benefits">
-                    <li><Check size={15} /><span><b>{formatClientLimit(planId)}</b></span></li>
-                    <li><Check size={15} /><span><b>{plan.managerLimit} gérantes</b> avec créneaux individuels</span></li>
-                    <li className={plan.featured ? "benefit-highlight" : "benefit-muted"}>
-                      <Check size={15} /><span>{plan.featured ? "Mise en avant sur la page d’accueil" : "Affichage standard"}</span>
-                    </li>
-                    <li><Check size={15} /><span>Galerie photo avec durée de coiffure</span></li>
-                    <li><Check size={15} /><span>Export QR code en PNG & PDF A5</span></li>
-                  </ul>
-                  <button
-                    type="button"
-                    className={`button ${selected ? "button-primary" : "button-secondary"} button-wide plan-choice-button`}
-                    onClick={() => setSelectedPlan(planId)}
-                  >
-                    {selected ? <><Check size={15} /> Offre choisie</> : <>Choisir cette offre <ArrowRight size={15} /></>}
-                  </button>
-                </article>
-              );
-            })}
-          </div>
-          <div className="pricing-assumption">
-            <ShieldCheck size={15} />
-            <p>
-              <b>Déjà inscrit ?</b> <Link href="/gestion" style={{ textDecoration: "underline", fontWeight: 600 }}>Ouvrir mon espace salon</Link>. Connectez-vous pour créer et gérer votre établissement.
-            </p>
-          </div>
-        </section>
+      <main className="auth-page auth-page-single register-single-page">
+        <section className="auth-card auth-card-single register-single-card" aria-live="polite">
+          <div className="register-single-top">
+            {step === "info" ? (
+              <Link href="/bienvenue" className="register-back-link">
+                <ArrowLeft size={15} /> Retour
+              </Link>
+            ) : (
+              <button
+                type="button"
+                className="register-back-link"
+                onClick={() => {
+                  setSubmitError("");
+                  setStep(step === "payment" ? "plan" : "info");
+                }}
+                disabled={submitting}
+              >
+                <ArrowLeft size={15} />
+                {step === "payment" ? "Changer de pack" : "Modifier les infos"}
+              </button>
+            )}
 
-        {selectedPlan && (
-          <div ref={formRef} className="form-page" id="salon-registration-form">
-            <div className="form-aside">
-              <span className="eyebrow">Étape 02 / 02</span>
-              <h1>Votre salon est ouvert <em>immédiatement.</em></h1>
-              <p>Votre adhésion est validée automatiquement avec <b>1 mois gratuit d’essai</b> : vos clientes peuvent scanner votre QR code dès aujourd’hui. Votre pack {PLAN_DETAILS[selectedPlan].name} sera activé par l’administrateur après paiement.</p>
-              <div className="aside-benefits">
-                <div><span><Scissors size={17} /></span><div><b>Votre vitrine en ligne</b><small>QR code imprimable en PDF ou PNG.</small></div></div>
-                <div><span><Clock3 size={17} /></span><div><b>Créneaux par gérante</b><small>Chaque gérante gère ses disponibilités.</small></div></div>
-                <div><span><ShieldCheck size={17} /></span><div><b>Espace privé</b><small>Un accès dédié pour piloter votre établissement.</small></div></div>
+            {isAuthenticated && (
+              <div className="register-step-dots" aria-label={`Étape ${stepIndex} sur 3`}>
+                <span className={stepIndex >= 1 ? "dot-active" : ""} />
+                <span className={stepIndex >= 2 ? "dot-active" : ""} />
+                <span className={stepIndex >= 3 ? "dot-active" : ""} />
               </div>
-            </div>
-            <div className="form-panel">
-              <div className="form-panel-top">
-                <span className="form-step">OFFRE {PLAN_DETAILS[selectedPlan].name.toUpperCase()}</span>
-                <span className="form-spark" aria-hidden="true"><Sparkles size={16} /></span>
-              </div>
-              <span className="eyebrow">Inscription du salon</span>
-              <h2>Inscrire mon salon</h2>
+            )}
+          </div>
+
+          {!isAuthenticated ? (
+            <div className="register-gate-block">
+              <span className="eyebrow">Espace salon</span>
+              <h1>Inscrire mon salon</h1>
               <p className="panel-subtitle">
-                <b>{formatMoney(PLAN_DETAILS[selectedPlan].price)}{PLAN_DETAILS[selectedPlan].period}</b> · {formatClientLimit(selectedPlan)} · {PLAN_DETAILS[selectedPlan].managerLimit} gérantes
+                Connectez-vous ou créez votre compte salon avec votre numéro de téléphone avant de renseigner votre établissement.
               </p>
-              {PLAN_DETAILS[selectedPlan].paymentUrl && (
-                <a
-                  href={PLAN_DETAILS[selectedPlan].paymentUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="button button-secondary button-small"
-                  style={{ marginBottom: 14, display: "inline-flex" }}
-                >
-                  Payer {formatMoney(PLAN_DETAILS[selectedPlan].price)} via SasPay <ArrowRight size={14} />
-                </a>
-              )}
-
-              {!isAuthenticated ? (
-                <div className="inline-otp-gate">
-                  <ShieldCheck size={20} />
-                  <div>
-                    <b>Compte requis</b>
-                    <p>Connectez-vous ou créez votre compte avant d’enregistrer votre salon.</p>
-                  </div>
-                  <Link href="/connexion?next=/inscrire" className="button button-primary button-wide">
-                    Me connecter / m’inscrire <ArrowRight size={16} />
-                  </Link>
+              <div className="inline-otp-gate">
+                <ShieldCheck size={20} aria-hidden="true" />
+                <div>
+                  <b>Compte salon requis</b>
+                  <p>Une fois connecté·e, vous configurez votre salon et choisissez votre pack en 2 étapes simples.</p>
                 </div>
-              ) : (
-                <form className="stacked-form" onSubmit={submit}>
-                  <label>Nom du salon<input required minLength={2} placeholder="Nom de votre salon" value={name} onChange={e => setName(e.target.value)} /></label>
-                  <label>Votre prénom & nom (gérante principale)<input required minLength={2} placeholder="Prénom et nom" value={ownerName} onChange={e => setOwnerName(e.target.value)} /></label>
-                  <div className="form-row">
-                    <label>Ville<input required placeholder="Votre ville" value={city} onChange={e => setCity(e.target.value)} /></label>
-                    <label>Téléphone<input required type="tel" placeholder="+221 77 000 00 00" value={phone} onChange={e => setPhone(e.target.value)} /></label>
-                  </div>
-                  <label>Adresse du salon<input required placeholder="Quartier, rue, numéro" value={address} onChange={e => setAddress(e.target.value)} /></label>
+                <Link href="/connexion?role=salon&next=%2Finscrire" className="button button-primary button-wide">
+                  Me connecter / m’inscrire <ArrowRight size={16} />
+                </Link>
+              </div>
+              <p className="register-single-footnote">
+                Déjà inscrit·e ? <Link href="/gestion">Ouvrir mon espace salon</Link>
+              </p>
+            </div>
+          ) : step === "info" ? (
+            <>
+              <span className="eyebrow">Étape 1 / 2 · Informations du salon</span>
+              <h1>Présentez votre <em>salon.</em></h1>
+              <p className="panel-subtitle">
+                Renseignez vos coordonnées puis passez au choix de votre pack.
+              </p>
+
+              <form className="stacked-form" onSubmit={handleInfoSubmit}>
+                <label>
+                  Nom du salon
+                  <input
+                    required
+                    minLength={2}
+                    placeholder="Ex. Atelier Dakar"
+                    value={name}
+                    onChange={e => {
+                      setName(e.target.value);
+                      if (formError) setFormError("");
+                    }}
+                  />
+                </label>
+                <label>
+                  Prénom & nom (gérante principale)
+                  <input
+                    required
+                    minLength={2}
+                    placeholder="Prénom et nom"
+                    value={ownerName}
+                    onChange={e => {
+                      setOwnerName(e.target.value);
+                      if (formError) setFormError("");
+                    }}
+                  />
+                </label>
+                <div className="form-row">
                   <label>
-                    Code PIN du profil Principale (4 à 6 chiffres)
+                    Ville
                     <input
                       required
-                      type="password"
-                      inputMode="numeric"
-                      pattern="\d{4,6}"
-                      maxLength={6}
-                      placeholder="••••"
-                      value={principalPin}
-                      onChange={e => setPrincipalPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="Ex. Dakar"
+                      value={city}
+                      onChange={e => {
+                        setCity(e.target.value);
+                        if (formError) setFormError("");
+                      }}
                     />
                   </label>
-                  {pinError && <span className="form-message" role="alert">{pinError}</span>}
-                  {submitError && <span className="form-message" role="alert">{submitError}</span>}
-                  <label className="check-label"><input type="checkbox" required /><span>J’accepte les <Link href="/cgu">CGU</Link> et je confirme être autorisé·e à inscrire ce salon.</span></label>
-                  <button className="button button-primary button-wide" type="submit" disabled={submitting}>
-                    {submitting ? "Création en cours…" : <>Ouvrir mon espace <ArrowRight size={16} /></>}
-                  </button>
-                </form>
-              )}
-            </div>
-          </div>
-        )}
+                  <label>
+                    Téléphone
+                    <input
+                      required
+                      type="tel"
+                      inputMode="tel"
+                      placeholder="+221 77 000 00 00"
+                      value={phone}
+                      onChange={e => {
+                        setPhone(e.target.value);
+                        if (formError) setFormError("");
+                      }}
+                    />
+                  </label>
+                </div>
+                <label>
+                  Adresse du salon
+                  <input
+                    required
+                    placeholder="Quartier, rue, numéro"
+                    value={address}
+                    onChange={e => {
+                      setAddress(e.target.value);
+                      if (formError) setFormError("");
+                    }}
+                  />
+                </label>
+                <label>
+                  Code PIN du profil Principale (4 à 6 chiffres)
+                  <input
+                    required
+                    type="password"
+                    inputMode="numeric"
+                    pattern="\d{4,6}"
+                    maxLength={6}
+                    placeholder="••••"
+                    value={principalPin}
+                    onChange={e => {
+                      setPrincipalPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      if (formError) setFormError("");
+                    }}
+                  />
+                </label>
+
+                <label className="check-label">
+                  <input
+                    type="checkbox"
+                    checked={acceptedTerms}
+                    onChange={e => {
+                      setAcceptedTerms(e.target.checked);
+                      if (formError) setFormError("");
+                    }}
+                    required
+                  />
+                  <span>
+                    J’accepte les <Link href="/cgu">CGU</Link> et je confirme être autorisé·e à inscrire ce salon.
+                  </span>
+                </label>
+
+                {formError && <span className="form-message" role="alert">{formError}</span>}
+
+                <button className="button button-primary button-wide" type="submit">
+                  Choisir mon pack <ArrowRight size={16} />
+                </button>
+              </form>
+            </>
+          ) : step === "plan" ? (
+            <>
+              <span className="eyebrow">Étape 2 / 2 · Choix du pack</span>
+              <h1>Choisissez votre <em>pack.</em></h1>
+              <p className="panel-subtitle">
+                Sélectionnez votre formule pour accéder au paiement. Votre salon démarrera ensuite en mode gratuit jusqu’à validation par l’administrateur.
+              </p>
+
+              <div className="register-plan-list" role="radiogroup" aria-label="Forfaits disponibles">
+                {PAID_PLANS.map(planId => {
+                  const plan = PLAN_DETAILS[planId];
+                  const isSelected = selectedPlan === planId;
+                  return (
+                    <button
+                      key={planId}
+                      type="button"
+                      className={`register-plan-option ${isSelected ? "is-selected" : ""}`}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setSelectedPlan(planId);
+                        setPaymentOpened(false);
+                        setSubmitError("");
+                        setStep("payment");
+                      }}
+                    >
+                      <div className="register-plan-option-head">
+                        <div>
+                          <span className="register-plan-name">{plan.name}</span>
+                          {plan.badge && <span className="register-plan-tag">{plan.badge}</span>}
+                        </div>
+                        <div className="register-plan-price nalia-tabular">
+                          <strong>{formatMoney(plan.price)}</strong>
+                          <span>{plan.period}</span>
+                        </div>
+                      </div>
+                      <ul className="register-plan-features">
+                        <li><Check size={14} aria-hidden="true" /> {formatClientLimit(planId)}</li>
+                        <li><Check size={14} aria-hidden="true" /> {plan.managerLimit} gérantes avec créneaux individuels</li>
+                        <li><Check size={14} aria-hidden="true" /> QR code imprimable PNG &amp; PDF A5</li>
+                      </ul>
+                      <span className="register-plan-cta">
+                        Choisir ce pack et payer <ArrowRight size={15} aria-hidden="true" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {submitError && <p className="form-message" role="alert">{submitError}</p>}
+
+              <div className="register-free-divider">
+                <button
+                  type="button"
+                  className="register-free-link"
+                  disabled={submitting}
+                  onClick={() => void completeRegistration("free")}
+                >
+                  {submitting
+                    ? "Création de votre espace…"
+                    : "Commencer avec 1 mois gratuit sans payer maintenant"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="eyebrow">Paiement · Pack {activePlan.name}</span>
+              <h1>Réglez votre <em>pack.</em></h1>
+              <p className="panel-subtitle">
+                Une fois le paiement effectué, revenez ici pour ouvrir votre espace en <b>mode gratuit</b> en attendant la validation de l’administrateur.
+              </p>
+
+              <div className="register-payment-summary">
+                <div className="register-payment-row">
+                  <span className="register-payment-icon" aria-hidden="true">
+                    <CreditCard size={18} />
+                  </span>
+                  <div>
+                    <b>Pack {activePlan.name}</b>
+                    <small>{name.trim()} · {city.trim()}</small>
+                  </div>
+                  <strong className="nalia-tabular">
+                    {formatMoney(activePlan.price)}
+                    <span>{activePlan.period}</span>
+                  </strong>
+                </div>
+                <div className="register-payment-note">
+                  <Sparkles size={15} aria-hidden="true" />
+                  <span>
+                    Dès votre retour, vous accédez à la plateforme en mode gratuit. L’administrateur activera définitivement le pack {activePlan.name} après vérification du paiement.
+                  </span>
+                </div>
+              </div>
+
+              <div className="register-payment-actions">
+                {activePlan.paymentUrl && (
+                  <a
+                    href={activePlan.paymentUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="button button-primary button-wide"
+                    onClick={() => setPaymentOpened(true)}
+                  >
+                    Payer {formatMoney(activePlan.price)} via SasPay
+                    <ExternalLink size={16} aria-hidden="true" />
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  className={`button ${paymentOpened ? "button-primary" : "button-secondary"} button-wide`}
+                  disabled={submitting}
+                  onClick={() => void completeRegistration(selectedPlan)}
+                >
+                  {submitting
+                    ? "Ouverture de votre espace…"
+                    : <>J’ai effectué le paiement — accéder à mon espace <ArrowRight size={16} /></>}
+                </button>
+              </div>
+
+              {submitError && <p className="form-message" role="alert">{submitError}</p>}
+
+              <p className="register-single-footnote">
+                Votre pack payant ne pourra plus être modifié avant la fin de sa durée une fois validé par l’administrateur.
+              </p>
+            </>
+          )}
+        </section>
       </main>
-      <Footer />
     </div>
   );
 }

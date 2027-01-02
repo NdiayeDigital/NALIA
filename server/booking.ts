@@ -26,6 +26,11 @@ import {
   toPublicStaff,
   loadServicePhotosMap,
 } from "./salonWorkspace";
+import {
+  computePlanExpiresAt,
+  computeSubscriptionState,
+  TRIAL_DURATION_DAYS as SHARED_TRIAL_DURATION_DAYS,
+} from "../shared/subscription";
 
 export function isOverlapExclusionError(error: unknown): boolean {
   return safeDbErrorCode(error) === "23P01";
@@ -100,6 +105,8 @@ export type MockSalon = {
   phone: string | null;
   status: "approved" | "pending" | "rejected" | "suspended";
   plan: "free" | "monthly" | "annual";
+  requestedPlan?: "free" | "monthly" | "annual";
+  subscriptionExpiresAt?: Date | null;
   stylists: string[];
   createdAt?: Date;
 };
@@ -208,22 +215,47 @@ export function pushInAppNotification(
   return createBroadcastNotification(input, options);
 }
 
-export const TRIAL_DURATION_DAYS = 30;
+export const TRIAL_DURATION_DAYS = SHARED_TRIAL_DURATION_DAYS;
 
 export function computeTrialInfo(
   createdAt: Date | string,
   plan: "free" | "monthly" | "annual",
-): { trialEndsAt: string; trialActive: boolean; trialDaysRemaining: number } {
-  const start = createdAt instanceof Date ? createdAt : new Date(createdAt);
-  const startMs = Number.isNaN(start.getTime()) ? Date.now() : start.getTime();
-  const ends = new Date(startMs + TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000);
-  const remainingMs = ends.getTime() - Date.now();
-  const trialDaysRemaining = Math.max(0, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
+  subscriptionExpiresAt?: Date | string | null,
+) {
+  const state = computeSubscriptionState({
+    plan,
+    createdAt,
+    subscriptionExpiresAt,
+  });
   return {
-    trialEndsAt: ends.toISOString(),
-    trialActive: plan === "free" && remainingMs > 0,
-    trialDaysRemaining: plan === "free" ? trialDaysRemaining : 0,
+    trialEndsAt: state.trialEndsAt,
+    trialActive: state.trialActive,
+    trialDaysRemaining: state.trialDaysRemaining,
+    subscriptionExpiresAt: state.subscriptionExpiresAt,
+    subscriptionActive: state.subscriptionActive,
+    subscriptionExpired: state.subscriptionExpired,
+    daysRemaining: state.daysRemaining,
+    canAcceptBookings: state.canAcceptBookings,
+    canAdminChangePlan: state.canAdminChangePlan,
   };
+}
+
+/**
+ * Helper réservé aux tests unitaires en mode mémoire pour simuler l’expiration d’un pack.
+ */
+export function _setMockSalonSubscriptionForTest(
+  id: number,
+  patch: { createdAt?: Date; subscriptionExpiresAt?: Date | null },
+) {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("FORBIDDEN_IN_PRODUCTION");
+  }
+  const salon = mockSalons.find(item => item.id === id);
+  if (!salon) throw new Error("SALON_NOT_FOUND");
+  if (patch.createdAt !== undefined) salon.createdAt = patch.createdAt;
+  if (patch.subscriptionExpiresAt !== undefined) {
+    salon.subscriptionExpiresAt = patch.subscriptionExpiresAt;
+  }
 }
 
 export async function listAllSalonsForAdmin() {
@@ -242,8 +274,9 @@ export async function listAllSalonsForAdmin() {
         phone: salon.phone ?? "",
         status: salon.status,
         plan: salon.plan,
+        requestedPlan: salon.requestedPlan ?? salon.plan,
         submittedAt: createdAt.toISOString().slice(0, 10),
-        ...computeTrialInfo(createdAt, salon.plan),
+        ...computeTrialInfo(createdAt, salon.plan, salon.subscriptionExpiresAt),
         services: mockServices
           .filter(service => service.salonId === salon.id)
           .map(service => ({
@@ -271,6 +304,8 @@ export async function listAllSalonsForAdmin() {
       phone: salons.phone,
       status: salons.status,
       plan: salons.plan,
+      requestedPlan: salons.requestedPlan,
+      subscriptionExpiresAt: salons.subscriptionExpiresAt,
       createdAt: salons.createdAt,
     })
     .from(salons)
@@ -298,8 +333,9 @@ export async function listAllSalonsForAdmin() {
     phone: salon.phone ?? "",
     status: salon.status,
     plan: salon.plan,
+    requestedPlan: salon.requestedPlan,
     submittedAt: salon.createdAt.toISOString().slice(0, 10),
-    ...computeTrialInfo(salon.createdAt, salon.plan),
+    ...computeTrialInfo(salon.createdAt, salon.plan, salon.subscriptionExpiresAt),
     services: allServices
       .filter(service => service.salonId === salon.id)
       .map(service => ({
@@ -600,6 +636,8 @@ export async function registerSalonInDb(input: {
       phone: cleanPhone,
       status: "approved",
       plan: "free",
+      requestedPlan,
+      subscriptionExpiresAt: null,
       stylists: [],
       createdAt,
     };
@@ -750,6 +788,8 @@ export async function registerSalonInDb(input: {
         // Only paid plan activation (monthly/annual) requires admin validation.
         status: "approved",
         plan: "free",
+        requestedPlan,
+        subscriptionExpiresAt: null,
       })
       .returning({
         id: salons.id,
@@ -762,6 +802,8 @@ export async function registerSalonInDb(input: {
         phone: salons.phone,
         status: salons.status,
         plan: salons.plan,
+        requestedPlan: salons.requestedPlan,
+        subscriptionExpiresAt: salons.subscriptionExpiresAt,
         createdAt: salons.createdAt,
       });
     const salon = insertedSalons[0]!;
@@ -835,8 +877,8 @@ export async function registerSalonInDb(input: {
     description: created.salon.description ?? "",
     status: created.salon.status,
     plan: created.salon.plan,
-    requestedPlan,
-    ...computeTrialInfo(created.salon.createdAt, created.salon.plan),
+    requestedPlan: created.salon.requestedPlan,
+    ...computeTrialInfo(created.salon.createdAt, created.salon.plan, created.salon.subscriptionExpiresAt),
     submittedAt: created.salon.createdAt.toISOString().slice(0, 10),
     services: [
       {
@@ -923,19 +965,57 @@ export async function decideSalonInDb(
   return { success: true as const, id: salon.id, code: salon.publicCode, status };
 }
 
-export async function updateSalonPlanInDb(
+export async function recordSalonRequestedPlan(
   id: number,
-  plan: "free" | "monthly" | "annual",
+  plan: "monthly" | "annual",
 ) {
   const db = await getDb();
   if (!db) {
     const salon = mockSalons.find(item => item.id === id);
     if (!salon) throw new Error("SALON_NOT_FOUND");
+    salon.requestedPlan = plan;
+    return { ok: true as const, requestedPlan: plan };
+  }
+  await db
+    .update(salons)
+    .set({ requestedPlan: plan, updatedAt: new Date() })
+    .where(eq(salons.id, id));
+  return { ok: true as const, requestedPlan: plan };
+}
+
+export async function updateSalonPlanInDb(
+  id: number,
+  plan: "free" | "monthly" | "annual",
+) {
+  const now = new Date();
+  const db = await getDb();
+  if (!db) {
+    const salon = mockSalons.find(item => item.id === id);
+    if (!salon) throw new Error("SALON_NOT_FOUND");
+    const currentState = computeSubscriptionState({
+      plan: salon.plan,
+      createdAt: salon.createdAt ?? now,
+      subscriptionExpiresAt: salon.subscriptionExpiresAt,
+      now,
+    });
+    if (!currentState.canAdminChangePlan) {
+      throw new Error("PLAN_CHANGE_LOCKED");
+    }
     salon.plan = plan;
+    salon.requestedPlan = plan;
+    salon.subscriptionExpiresAt = computePlanExpiresAt(plan, now);
+    if (plan === "free") {
+      // Si l’admin accorde un nouvel essai gratuit après expiration, on repart sur 30 jours.
+      salon.createdAt = now;
+    }
     if (salon.status === "pending") {
       salon.status = "approved";
     }
-    const trial = computeTrialInfo(salon.createdAt ?? new Date(), salon.plan);
+    const trial = computeTrialInfo(
+      salon.createdAt ?? now,
+      salon.plan,
+      salon.subscriptionExpiresAt,
+    );
     await pushInAppNotification({
       title:
         plan === "free"
@@ -955,28 +1035,53 @@ export async function updateSalonPlanInDb(
       id: salon.id,
       code: salon.publicCode,
       plan: salon.plan,
+      requestedPlan: salon.requestedPlan,
       status: salon.status,
       ...trial,
     };
   }
 
   const existing = await db
-    .select({ status: salons.status, createdAt: salons.createdAt })
+    .select({
+      status: salons.status,
+      plan: salons.plan,
+      subscriptionExpiresAt: salons.subscriptionExpiresAt,
+      createdAt: salons.createdAt,
+    })
     .from(salons)
     .where(eq(salons.id, id))
     .limit(1);
   if (!existing[0]) throw new Error("SALON_NOT_FOUND");
 
+  const currentState = computeSubscriptionState({
+    plan: existing[0].plan,
+    createdAt: existing[0].createdAt,
+    subscriptionExpiresAt: existing[0].subscriptionExpiresAt,
+    now,
+  });
+  if (!currentState.canAdminChangePlan) {
+    throw new Error("PLAN_CHANGE_LOCKED");
+  }
+
   const nextStatus = existing[0].status === "pending" ? "approved" : existing[0].status;
+  const nextExpiresAt = computePlanExpiresAt(plan, now);
   const updated = await db
     .update(salons)
-    .set({ plan, status: nextStatus, updatedAt: new Date() })
+    .set({
+      plan,
+      requestedPlan: plan,
+      subscriptionExpiresAt: nextExpiresAt,
+      status: nextStatus,
+      updatedAt: now,
+    })
     .where(eq(salons.id, id))
     .returning({
       id: salons.id,
       name: salons.name,
       publicCode: salons.publicCode,
       plan: salons.plan,
+      requestedPlan: salons.requestedPlan,
+      subscriptionExpiresAt: salons.subscriptionExpiresAt,
       status: salons.status,
       createdAt: salons.createdAt,
     });
@@ -1003,8 +1108,9 @@ export async function updateSalonPlanInDb(
     id: salon.id,
     code: salon.publicCode,
     plan: salon.plan,
+    requestedPlan: salon.requestedPlan,
     status: salon.status,
-    ...computeTrialInfo(salon.createdAt, salon.plan),
+    ...computeTrialInfo(salon.createdAt, salon.plan, salon.subscriptionExpiresAt),
   };
 }
 
@@ -1028,6 +1134,7 @@ export async function listPublicSalons() {
         address: salon.address ?? "",
         phone: salon.phone ?? "",
         plan: salon.plan,
+        ...computeTrialInfo(salon.createdAt ?? new Date(), salon.plan, salon.subscriptionExpiresAt),
         logoUrl: ws?.logoUrl,
         portfolioCategories: ws?.portfolioCategories ?? [],
         portfolioPhotos: ws?.portfolioPhotos ?? [],
@@ -1059,6 +1166,8 @@ export async function listPublicSalons() {
       address: salons.address,
       phone: salons.phone,
       plan: salons.plan,
+      subscriptionExpiresAt: salons.subscriptionExpiresAt,
+      createdAt: salons.createdAt,
     })
     .from(salons)
     .where(eq(salons.status, "approved"));
@@ -1092,6 +1201,7 @@ export async function listPublicSalons() {
       address: salon.address ?? "",
       phone: salon.phone ?? "",
       plan: salon.plan,
+      ...computeTrialInfo(salon.createdAt, salon.plan, salon.subscriptionExpiresAt),
       logoUrl: ws?.logoUrl,
       portfolioCategories: ws?.portfolioCategories ?? [],
       portfolioPhotos: ws?.portfolioPhotos ?? [],
@@ -1142,6 +1252,8 @@ export async function getPublicSalon(publicCode: string) {
       phone: salons.phone,
       status: salons.status,
       plan: salons.plan,
+      requestedPlan: salons.requestedPlan,
+      subscriptionExpiresAt: salons.subscriptionExpiresAt,
       createdAt: salons.createdAt,
     })
     .from(salons)
@@ -1307,6 +1419,14 @@ export async function createPublicBooking(input: {
         item.status === "approved",
     );
     if (!salon) throw new Error("SALON_NOT_FOUND");
+    const subState = computeSubscriptionState({
+      plan: salon.plan,
+      createdAt: salon.createdAt ?? new Date(),
+      subscriptionExpiresAt: salon.subscriptionExpiresAt,
+    });
+    if (subState.subscriptionExpired) {
+      throw new Error("SUBSCRIPTION_EXPIRED");
+    }
     const service = mockServices.find(
       item => item.id === input.serviceId && item.salonId === salon.id && item.active,
     );
@@ -1453,6 +1573,9 @@ export async function createPublicBooking(input: {
           address: salons.address,
           phone: salons.phone,
           status: salons.status,
+          plan: salons.plan,
+          subscriptionExpiresAt: salons.subscriptionExpiresAt,
+          createdAt: salons.createdAt,
         })
         .from(salons)
         .where(
@@ -1464,6 +1587,14 @@ export async function createPublicBooking(input: {
         .limit(1);
       const salon = salonRows[0];
       if (!salon) throw new Error("SALON_NOT_FOUND");
+      const subState = computeSubscriptionState({
+        plan: salon.plan,
+        createdAt: salon.createdAt,
+        subscriptionExpiresAt: salon.subscriptionExpiresAt,
+      });
+      if (subState.subscriptionExpired) {
+        throw new Error("SUBSCRIPTION_EXPIRED");
+      }
 
       const serviceRows = await tx
         .select({

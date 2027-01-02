@@ -123,27 +123,27 @@ export function ClientBottomNav() {
   const lastTicketUrl = savedTicketUrl ?? "/ticket";
 
   const isHome = path === "/";
-  const isSearch = path === "/salon";
-  const isReserve = path.startsWith("/salon/");
+  const isSearch = path === "/salon" || path.startsWith("/salon/");
   const isTicket = path === "/ticket" || path.startsWith("/ticket/");
+  const isProfile = path === "/profil";
 
   return (
     <nav className="client-bottom-nav client-bottom-nav-4" aria-label="Navigation principale mobile">
       <Link href="/" className={isHome ? "bottom-nav-active" : ""}>
         <HomeIcon size={20} aria-hidden="true" />
-        <span>Accueil</span>
+        <span>Scanner</span>
       </Link>
       <Link href="/salon" className={isSearch ? "bottom-nav-active" : ""}>
         <Search size={20} aria-hidden="true" />
-        <span>Chercher</span>
-      </Link>
-      <Link href="/salon" className={isReserve ? "bottom-nav-active bottom-nav-featured" : "bottom-nav-featured"}>
-        <CalendarDays size={20} aria-hidden="true" />
-        <span>Réserver</span>
+        <span>Salons</span>
       </Link>
       <Link href={lastTicketUrl} className={isTicket ? "bottom-nav-active" : ""}>
         <Ticket size={20} aria-hidden="true" />
-        <span>Mon Ticket</span>
+        <span>Ticket</span>
+      </Link>
+      <Link href="/profil" className={isProfile ? "bottom-nav-active" : ""}>
+        <User size={20} aria-hidden="true" />
+        <span>Profil</span>
       </Link>
     </nav>
   );

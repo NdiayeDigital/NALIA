@@ -20,6 +20,7 @@ import {
   listPublicSalons,
   listSubscriptionPaymentsForAdmin,
   pushInAppNotification,
+  recordSalonRequestedPlan,
   registerSalonInDb,
   updateBookingStatusByAdmin,
   updateSalonPlanInDb,
@@ -139,6 +140,8 @@ async function getOwnedSalonForUser(userId: number, requestedSalonId?: number) {
       phone: salons.phone,
       status: salons.status,
       plan: salons.plan,
+      requestedPlan: salons.requestedPlan,
+      subscriptionExpiresAt: salons.subscriptionExpiresAt,
       createdAt: salons.createdAt,
     })
     .from(salons)
@@ -547,6 +550,12 @@ export const appRouter = router({
         address: value.salon.address ?? "",
         phone: value.salon.phone ?? "",
         plan: value.salon.plan,
+        requestedPlan: value.salon.requestedPlan ?? value.salon.plan,
+        ...computeTrialInfo(
+          value.salon.createdAt ?? new Date(),
+          value.salon.plan,
+          value.salon.subscriptionExpiresAt,
+        ),
         logoUrl: ws?.logoUrl,
         portfolioCategories: ws?.portfolioCategories ?? [],
         portfolioPhotos: ws?.portfolioPhotos ?? [],
@@ -680,8 +689,9 @@ export const appRouter = router({
         };
       } catch (error) {
         const code = error instanceof Error ? error.message : "UNKNOWN";
-        const messages: Record<string, { httpCode: "CONFLICT" | "BAD_REQUEST" | "NOT_FOUND"; message: string }> = {
+        const messages: Record<string, { httpCode: "CONFLICT" | "BAD_REQUEST" | "NOT_FOUND" | "FORBIDDEN"; message: string }> = {
           SALON_NOT_FOUND: { httpCode: "NOT_FOUND", message: "Ce salon n’est plus disponible. Choisissez-en un autre." },
+          SUBSCRIPTION_EXPIRED: { httpCode: "FORBIDDEN", message: "Ce salon n’accepte pas de nouvelles réservations pour le moment." },
           SERVICE_NOT_FOUND: { httpCode: "NOT_FOUND", message: "Cette prestation n’est plus disponible. Choisissez-en une autre." },
           PHOTO_NOT_FOUND: { httpCode: "BAD_REQUEST", message: "Ce modèle n’appartient pas à ce salon. Choisissez une autre coiffure." },
           STAFF_NOT_FOUND: { httpCode: "BAD_REQUEST", message: "Cette gérante n’appartient pas à ce salon. Choisissez-en une autre." },
@@ -1021,9 +1031,9 @@ export const appRouter = router({
             submittedAt: salon.createdAt.toISOString().slice(0, 10),
             description: salon.description ?? "",
             plan: salon.plan,
-            requestedPlan: salon.plan,
+            requestedPlan: salon.requestedPlan ?? salon.plan,
             logoUrl: ws?.logoUrl,
-            ...computeTrialInfo(salon.createdAt, salon.plan),
+            ...computeTrialInfo(salon.createdAt, salon.plan, salon.subscriptionExpiresAt),
             portfolioCategories: ws?.portfolioCategories ?? [],
             portfolioPhotos: ws?.portfolioPhotos ?? [],
             services: serviceRows.map(service => ({
@@ -1079,6 +1089,7 @@ export const appRouter = router({
       .mutation(async ({ input, ctx }) => {
         try {
           const { salon } = await getOwnedSalonForUser(Number(ctx.user.id));
+          await recordSalonRequestedPlan(salon.id, input.plan);
           const label = input.plan === "annual" ? "Annuel (39 900 FCFA/an)" : "Mensuel (4 900 FCFA/mois)";
           await pushInAppNotification({
             title: `Paiement signalé · Pack ${input.plan === "annual" ? "Annuel" : "Mensuel"}`,
@@ -1088,7 +1099,7 @@ export const appRouter = router({
             kind: "system",
             targetUrl: "/#admin",
           });
-          return { ok: true as const };
+          return { ok: true as const, requestedPlan: input.plan };
         } catch (error) {
           throw toSafeInternalError("salonDashboard.requestPlanActivation", error, "Impossible d’envoyer votre demande pour le moment.");
         }
@@ -1609,6 +1620,12 @@ export const appRouter = router({
           const msg = error instanceof Error ? error.message : "UNKNOWN";
           if (msg === "SALON_NOT_FOUND") {
             throw new TRPCError({ code: "NOT_FOUND", message: "Salon introuvable." });
+          }
+          if (msg === "PLAN_CHANGE_LOCKED") {
+            throw new TRPCError({
+              code: "CONFLICT",
+              message: "Impossible de changer ce pack tant que le pack actuel n’est pas expiré.",
+            });
           }
           throw toSafeInternalError("admin.updateSalonPlan", error, "Impossible d’activer ce forfait pour le moment.");
         }

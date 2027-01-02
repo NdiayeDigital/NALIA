@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
-import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, Lock, Phone, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, Lock, QrCode, Store } from "lucide-react";
 import { Footer, Header } from "@/components/Site";
 import { sanitizeNextPath, useAuthSession } from "@/contexts/AuthContext";
+import { readOnboardingChoice, saveOnboardingChoice } from "@/lib/onboarding";
 
 type AuthMode = "login" | "signup" | "reset";
 type SignupStep = "phone" | "otp" | "pin";
@@ -20,11 +21,17 @@ export default function LoginPage() {
     registerPending,
   } = useAuthSession();
 
-  const nextParam = new URLSearchParams(window.location.search).get("next");
-  const nextPath = sanitizeNextPath(nextParam, "/salon");
+  const searchParams = new URLSearchParams(window.location.search);
+  const nextParam = searchParams.get("next");
+  const isGuestAllowed = searchParams.get("guest") === "1" || searchParams.get("role") !== "salon";
+  const isSalonFlow =
+    searchParams.get("role") === "salon" ||
+    nextParam === "/gestion" ||
+    (readOnboardingChoice() === "salon" && searchParams.get("guest") !== "1");
+  const nextPath = sanitizeNextPath(nextParam, isSalonFlow ? "/gestion" : "/");
 
   const [mode, setMode] = useState<AuthMode>(() => {
-    const requested = new URLSearchParams(window.location.search).get("mode");
+    const requested = searchParams.get("mode");
     return requested === "signup" ? "signup" : "login";
   });
   const [step, setStep] = useState<SignupStep>("phone");
@@ -102,13 +109,14 @@ export default function LoginPage() {
     setBusy(true);
     try {
       const loggedInUser = await loginWithPin(phone, cleanPin);
+      saveOnboardingChoice(loggedInUser.accountType === "salon" ? "salon" : "client");
       if (loggedInUser.mustChangePin) {
         const dest = loggedInUser.accountType === "salon" ? "/gestion" : "/profil";
         navigate(nextPath === "/gestion" || nextPath === "/profil" ? nextPath : dest);
         return;
       }
-      if (!nextParam && loggedInUser.accountType !== "salon") {
-        navigate("/profil");
+      if (!nextParam) {
+        navigate(loggedInUser.accountType === "salon" ? "/gestion" : "/");
         return;
       }
       navigate(nextPath);
@@ -216,26 +224,15 @@ export default function LoginPage() {
   return (
     <div className="page-frame">
       <Header />
-      <main className="auth-page">
-        <Link href="/" className="back-link"><ArrowLeft size={15} /> Retour à l’accueil</Link>
+      <main className="auth-page auth-page-single">
+        <div className="auth-single-top">
+          <Link href="/" className="back-link"><ArrowLeft size={15} /> Retour</Link>
+        </div>
 
-        <section className="auth-layout">
-          <div className="auth-intro">
-            <span className="eyebrow">Espace NALIA</span>
-            <h1>Heureux de vous<br /><em>retrouver.</em></h1>
-            <p>
-              Accédez à vos rendez-vous, vos clientes et votre salon en quelques secondes.
-            </p>
-            <ul className="auth-security-list">
-              <li><Phone size={16} /> Vos rendez-vous et tickets réunis au même endroit</li>
-              <li><ShieldCheck size={16} /> Un espace clair pour gérer votre salon au quotidien</li>
-              <li><Lock size={16} /> Réservation rapide possible même sans compte</li>
-            </ul>
-          </div>
-
-          <div className="auth-card">
+        <section className="auth-single-wrap" aria-label="Authentification NALIA">
+          <div className="auth-card auth-card-single">
             {mode !== "reset" && (
-              <div className="auth-channel-toggle" role="tablist" aria-label="Mode d’accès" style={{ marginBottom: 16 }}>
+              <div className="auth-channel-toggle" role="tablist" aria-label="Mode d’accès" style={{ marginBottom: 18 }}>
                 <button
                   type="button"
                   role="tab"
@@ -259,11 +256,13 @@ export default function LoginPage() {
 
             <div className="auth-card-head">
               <span className="eyebrow">
-                {mode === "login"
-                  ? "ACCÈS RAPIDE"
-                  : mode === "signup"
-                    ? "INSCRIPTION"
-                    : `ÉTAPE ${step === "phone" ? "1" : step === "otp" ? "2" : "3"} / 3`}
+                {isSalonFlow
+                  ? "ESPACE SALON"
+                  : mode === "login"
+                    ? "ACCÈS CLIENT"
+                    : mode === "signup"
+                      ? "INSCRIPTION"
+                      : `ÉTAPE ${step === "phone" ? "1" : step === "otp" ? "2" : "3"} / 3`}
               </span>
               <h2>
                 {mode === "login"
@@ -332,7 +331,11 @@ export default function LoginPage() {
 
                 {error && <p className="form-message" role="alert">{error}</p>}
 
-                <button type="submit" className="button button-primary button-wide nalia-touch-btn" disabled={busy || loginPin.length !== 6}>
+                <button
+                  type="submit"
+                  className="button button-primary button-wide nalia-touch-btn"
+                  disabled={busy || (loginPin.length !== 4 && loginPin.length !== 6)}
+                >
                   {busy ? "Connexion…" : "Se connecter"} <ArrowRight size={16} />
                 </button>
 
@@ -345,10 +348,26 @@ export default function LoginPage() {
                   </button>
                 </div>
 
-                <p className="auth-legal-note">
-                  Pour réserver sans compte,{" "}
-                  <Link href="/salon">choisissez directement un salon</Link>.
-                </p>
+                {!isSalonFlow && isGuestAllowed && (
+                  <button
+                    type="button"
+                    className="button button-secondary button-wide nalia-touch-btn auth-guest-btn"
+                    onClick={() => {
+                      saveOnboardingChoice("client");
+                      navigate("/");
+                    }}
+                  >
+                    <QrCode size={16} aria-hidden="true" />
+                    <span>Continuer sans compte</span>
+                  </button>
+                )}
+
+                {isSalonFlow && (
+                  <Link href="/inscrire" className="button button-secondary button-wide nalia-touch-btn auth-guest-btn">
+                    <Store size={16} aria-hidden="true" />
+                    <span>Inscrire un nouveau salon</span>
+                  </Link>
+                )}
               </form>
             )}
 
@@ -432,7 +451,9 @@ export default function LoginPage() {
                 </label>
 
                 <p className="small-muted" style={{ margin: 0 }}>
-                  Votre accès sera activé après validation du paiement par l’administrateur.
+                  {isSalonFlow
+                    ? "Votre accès salon sera activé après validation du paiement par l’administrateur."
+                    : "Votre compte sera activé dès validation par l’administrateur."}
                 </p>
 
                 {error && <p className="form-message" role="alert">{error}</p>}
@@ -447,9 +468,30 @@ export default function LoginPage() {
 
                 <div className="auth-verify-footer">
                   <button type="button" className="text-link" onClick={() => switchMode("login")}>
-                    ← Retour à la connexion
+                    ← Déjà un compte ? Connexion
                   </button>
                 </div>
+
+                {!isSalonFlow && isGuestAllowed && (
+                  <button
+                    type="button"
+                    className="button button-secondary button-wide nalia-touch-btn auth-guest-btn"
+                    onClick={() => {
+                      saveOnboardingChoice("client");
+                      navigate("/");
+                    }}
+                  >
+                    <QrCode size={16} aria-hidden="true" />
+                    <span>Continuer sans compte</span>
+                  </button>
+                )}
+
+                {isSalonFlow && (
+                  <Link href="/inscrire" className="button button-secondary button-wide nalia-touch-btn auth-guest-btn">
+                    <Store size={16} aria-hidden="true" />
+                    <span>Ouvrir la fiche d’inscription salon</span>
+                  </Link>
+                )}
 
                 <p className="auth-legal-note">
                   En continuant, vous acceptez nos{" "}

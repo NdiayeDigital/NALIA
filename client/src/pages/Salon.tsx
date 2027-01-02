@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock3,
   Heart,
+  Lock,
   MapPin,
   Phone,
   QrCode,
@@ -363,12 +364,15 @@ export function SalonPublic() {
             ownerOpenId: existing?.ownerOpenId,
             status: "approved" as const,
             submittedAt: existing?.submittedAt ?? new Date().toISOString().slice(0, 10),
-            subscriptionExpiresAt: existing?.subscriptionExpiresAt,
+            subscriptionExpiresAt: remote.subscriptionExpiresAt ?? existing?.subscriptionExpiresAt,
             description: remote.description || existing?.description || "",
             plan: isSalonPlan(remote.plan) ? remote.plan : (existing?.plan ?? "free"),
-            trialEndsAt: existing?.trialEndsAt,
-            trialActive: existing?.trialActive,
-            trialDaysRemaining: existing?.trialDaysRemaining,
+            requestedPlan: isSalonPlan(remote.requestedPlan) ? remote.requestedPlan : existing?.requestedPlan,
+            trialEndsAt: remote.trialEndsAt ?? existing?.trialEndsAt,
+            trialActive: remote.trialActive ?? existing?.trialActive,
+            trialDaysRemaining: remote.trialDaysRemaining ?? existing?.trialDaysRemaining,
+            subscriptionExpired: remote.subscriptionExpired,
+            canAcceptBookings: remote.canAcceptBookings,
             portfolioCategories: Array.isArray(remote.portfolioCategories) ? remote.portfolioCategories : [],
             portfolioPhotos: remotePhotos,
             logoUrl: sanitizeSafeUrl(remote.logoUrl),
@@ -713,8 +717,15 @@ export function SalonPublic() {
     document.getElementById("booking-panel-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const isBookingSuspended =
+    salon.subscriptionExpired === true || salon.canAcceptBookings === false;
+
   const confirmBooking = async () => {
     if (submitting) return;
+    if (isBookingSuspended) {
+      setError("Ce salon n’accepte pas de nouvelles réservations pour le moment.");
+      return;
+    }
     setError("");
 
     if (!isOnline) {
@@ -1168,8 +1179,27 @@ export function SalonPublic() {
           <aside className="booking-panel" id="booking-panel-section">
             <div className="booking-panel-head">
               <span className="eyebrow">2. Créneau & ticket</span>
-              <span className="step-counter nalia-tabular">{formatDuration(effectiveDuration)}</span>
+              <span className="step-counter nalia-tabular">
+                {isBookingSuspended ? "Indisponible" : formatDuration(effectiveDuration)}
+              </span>
             </div>
+            {isBookingSuspended ? (
+              <div className="booking-unavailable-card" role="status">
+                <span className="booking-unavailable-icon" aria-hidden="true">
+                  <Lock size={22} />
+                </span>
+                <h2>Réservations suspendues</h2>
+                <p>
+                  Ce salon n’accepte pas de nouvelles réservations pour le moment. Vous pouvez tout de même consulter ses prestations, ses tarifs et sa galerie.
+                </p>
+                {salon.phone && (
+                  <a href={`tel:${salon.phone}`} className="button button-secondary button-wide">
+                    <Phone size={16} aria-hidden="true" /> Appeler le salon
+                  </a>
+                )}
+              </div>
+            ) : (
+            <>
             <h2>Choisissez votre créneau.</h2>
             <p className="nalia-tz-note">Heure locale : Dakar (Africa/Dakar)</p>
 
@@ -1373,11 +1403,14 @@ export function SalonPublic() {
                 Aucun compte requis · Code PIN proposé après réservation · Ticket QR lisible hors ligne.
               </p>
             </form>
+            </>
+            )}
           </aside>
         </div>
       </main>
 
       {/* Single thumb-reach primary CTA bar for mobile screens */}
+      {!isBookingSuspended && (
       <div className="nalia-sticky-cta-bar" role="region" aria-label="Action principale de réservation">
         <div className="nalia-sticky-cta-summary">
           <b>{service ? formatMoney(service.price) : "Réservation"}</b>
@@ -1399,6 +1432,7 @@ export function SalonPublic() {
           <ArrowRight size={18} aria-hidden="true" />
         </button>
       </div>
+      )}
 
       <Footer hideMobileNav />
     </div>
