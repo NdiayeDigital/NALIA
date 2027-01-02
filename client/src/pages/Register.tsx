@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { Header } from "@/components/Site";
 import { useAuthSession } from "@/contexts/AuthContext";
-import { hashPin } from "@/lib/pinSecurity";
+import { hashPin, validateStrictSixDigitPin } from "@/lib/pinSecurity";
 import {
   DEFAULT_SLOTS,
   formatClientLimit,
@@ -70,7 +70,6 @@ export default function Register() {
     const cleanCity = city.trim();
     const cleanOwner = ownerName.trim();
     const cleanPhone = phone.replace(/\D/g, "");
-    const cleanPin = principalPin.replace(/\D/g, "");
 
     if (cleanName.length < 2) {
       setFormError("Indiquez le nom de votre salon (2 caractères minimum).");
@@ -88,8 +87,9 @@ export default function Register() {
       setFormError("Indiquez un numéro de téléphone valide (8 chiffres minimum).");
       return;
     }
-    if (cleanPin.length < 4 || cleanPin.length > 6) {
-      setFormError("Définissez un code PIN de 4 à 6 chiffres pour protéger le profil Principale.");
+    const pinCheck = validateStrictSixDigitPin(principalPin);
+    if (!pinCheck.ok) {
+      setFormError(pinCheck.error || "Définissez un code PIN de 6 chiffres pour protéger le profil Principale.");
       return;
     }
     if (!acceptedTerms) {
@@ -108,12 +108,13 @@ export default function Register() {
       return;
     }
 
-    const cleanPin = principalPin.replace(/\D/g, "");
-    if (cleanPin.length < 4 || cleanPin.length > 6) {
+    const pinCheck = validateStrictSixDigitPin(principalPin);
+    if (!pinCheck.ok) {
       setStep("info");
-      setFormError("Définissez un code PIN de 4 à 6 chiffres pour protéger le profil Principale.");
+      setFormError(pinCheck.error || "Définissez un code PIN de 6 chiffres pour protéger le profil Principale.");
       return;
     }
+    const cleanPin = pinCheck.clean;
 
     setSubmitError("");
     setSubmitting(true);
@@ -383,14 +384,15 @@ export default function Register() {
                   />
                 </label>
                 <label>
-                  Code PIN du profil Principale (4 à 6 chiffres)
+                  Code PIN du profil Principale (6 chiffres)
                   <input
                     required
                     type="password"
                     inputMode="numeric"
-                    pattern="\d{4,6}"
+                    pattern="\d{6}"
+                    minLength={6}
                     maxLength={6}
-                    placeholder="••••"
+                    placeholder="••••••"
                     value={principalPin}
                     onChange={e => {
                       setPrincipalPin(e.target.value.replace(/\D/g, "").slice(0, 6));

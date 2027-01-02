@@ -4,7 +4,8 @@ import { jwtVerify, SignJWT } from "jose";
 import { bookings, salonMembers, salons, users } from "../drizzle/schema";
 import { getDb, safeDbErrorCode } from "./db";
 import { ENV } from "./_core/env";
-import { checkRateLimit } from "./_core/rateLimit";
+import { checkRateLimitPersistent } from "./_core/rateLimit";
+import { isWeakSixDigitPin } from "../shared/pinPolicy";
 import { createBroadcastNotification } from "./notificationsHub";
 
 export type AuthChannel = "email" | "phone";
@@ -183,10 +184,10 @@ export async function requestOtpCode(input: {
     throw new Error("INVALID_IDENTIFIER");
   }
 
-  const ipLimit = checkRateLimit(`otp-req-ip:${input.ip}`, 20, 15 * 60 * 1000);
+  const ipLimit = await checkRateLimitPersistent(`otp-req-ip:${input.ip}`, 20, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
-  const idLimit = checkRateLimit(`otp-req-id:${normalized}`, 5, 15 * 60 * 1000);
+  const idLimit = await checkRateLimitPersistent(`otp-req-id:${normalized}`, 5, 15 * 60 * 1000);
   if (!idLimit.allowed) throw new Error(`RATE_LIMITED:${idLimit.retryAfterSeconds}`);
 
   const maskedIdentifier =
@@ -602,7 +603,7 @@ export async function registerPendingAccount(input: {
   plan?: "free" | "monthly" | "annual";
   ip: string;
 }): Promise<{ ok: true; status: "active" | "pending_approval" }> {
-  const ipLimit = checkRateLimit(`signup-pending-ip:${input.ip}`, 10, 15 * 60 * 1000);
+  const ipLimit = await checkRateLimitPersistent(`signup-pending-ip:${input.ip}`, 10, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
   const normalized = normalizePhoneE164(input.phone);
@@ -612,6 +613,9 @@ export async function registerPendingAccount(input: {
   const cleanPin = input.pin.replace(/\D/g, "");
   if (!isValidSecretPin(cleanPin)) {
     throw new Error("INVALID_PIN");
+  }
+  if (isWeakSixDigitPin(cleanPin)) {
+    throw new Error("WEAK_PIN");
   }
   const cleanName = input.name.trim().slice(0, 120);
   if (cleanName.length < 2) {
@@ -729,7 +733,7 @@ export async function changeOwnPin(input: {
   currentPin?: string;
   ip: string;
 }): Promise<{ ok: true; mustChangePin: false }> {
-  const rate = checkRateLimit(`pin-change:${input.openId}:${input.ip}`, 10, 15 * 60 * 1000);
+  const rate = await checkRateLimitPersistent(`pin-change:${input.openId}:${input.ip}`, 10, 15 * 60 * 1000);
   if (!rate.allowed) throw new Error(`RATE_LIMITED:${rate.retryAfterSeconds}`);
 
   const account = (await loadAccountFromDbByOpenId(input.openId)) ?? accountsByOpenId.get(input.openId);
@@ -746,6 +750,7 @@ export async function changeOwnPin(input: {
 
   const cleanNew = input.newPin.replace(/\D/g, "");
   if (!isValidSecretPin(cleanNew)) throw new Error("INVALID_PIN");
+  if (isWeakSixDigitPin(cleanNew)) throw new Error("WEAK_PIN");
 
   const { salt, hash } = hashSecretPin(cleanNew);
   account.pinSalt = salt;
@@ -880,7 +885,7 @@ export async function verifyOtpCode(input: {
     throw new Error("INVALID_CODE");
   }
 
-  const ipLimit = checkRateLimit(`otp-ver-ip:${input.ip}`, 30, 15 * 60 * 1000);
+  const ipLimit = await checkRateLimitPersistent(`otp-ver-ip:${input.ip}`, 30, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
   const supabaseOrigin = getSupabaseHttpsOrigin();
@@ -1063,12 +1068,15 @@ export async function completePhonePinSetup(input: {
   name?: string;
   ip: string;
 }): Promise<{ token: string; user: OtpSessionUser }> {
-  const ipLimit = checkRateLimit(`pin-setup-ip:${input.ip}`, 20, 15 * 60 * 1000);
+  const ipLimit = await checkRateLimitPersistent(`pin-setup-ip:${input.ip}`, 20, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
   const cleanPin = input.pin.replace(/\D/g, "");
   if (!isValidSecretPin(cleanPin)) {
     throw new Error("INVALID_PIN");
+  }
+  if (isWeakSixDigitPin(cleanPin)) {
+    throw new Error("WEAK_PIN");
   }
 
   let phone = "";
@@ -1153,7 +1161,7 @@ export async function createClientPinFromTicket(input: {
   pin: string;
   ip: string;
 }): Promise<{ token: string; user: OtpSessionUser }> {
-  const ipLimit = checkRateLimit(`client-pin-setup-ip:${input.ip}`, 15, 15 * 60 * 1000);
+  const ipLimit = await checkRateLimitPersistent(`client-pin-setup-ip:${input.ip}`, 15, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
   const normalized = normalizePhoneE164(input.phone);
@@ -1225,7 +1233,7 @@ export async function loginWithPhonePin(input: {
     throw new Error("INVALID_PIN");
   }
 
-  const ipLimit = checkRateLimit(`pin-login-ip:${input.ip}`, 30, 15 * 60 * 1000);
+  const ipLimit = await checkRateLimitPersistent(`pin-login-ip:${input.ip}`, 30, 15 * 60 * 1000);
   if (!ipLimit.allowed) throw new Error(`RATE_LIMITED:${ipLimit.retryAfterSeconds}`);
 
   const openId = `phone:${normalized}`;

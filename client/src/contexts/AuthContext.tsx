@@ -51,6 +51,7 @@ type AuthContextValue = {
     plan?: "free" | "monthly" | "annual";
   }) => Promise<{ ok: true; status: "active" | "pending_approval" }>;
   changeOwnPin: (newPin: string, currentPin?: string) => Promise<{ ok: true; mustChangePin: false }>;
+  setAdminSession: (token: string, adminUser: AuthUser) => void;
   claimAdmin: () => Promise<AuthUser>;
   logout: () => Promise<void>;
 };
@@ -293,6 +294,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res;
   }, []);
 
+  const setAdminSession = useCallback((adminToken: string, adminUser: AuthUser) => {
+    persistMemorySession(adminToken, adminUser);
+  }, [persistMemorySession]);
+
   const claimAdmin = useCallback(async (): Promise<AuthUser> => {
     await trpcClient.auth.claimAdmin.mutate();
     throw new Error("L’accès administrateur exige la double authentification via /#admin.");
@@ -321,6 +326,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     loginWithPin,
     registerPending,
     changeOwnPin,
+    setAdminSession,
     claimAdmin,
     logout,
   }), [
@@ -332,6 +338,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     registerPending,
     requestOtp,
     requestSignupOtp,
+    setAdminSession,
     setSecretPin,
     setupClientPinFromTicket,
     token,

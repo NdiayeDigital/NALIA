@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
@@ -38,8 +38,10 @@ import {
 } from "recharts";
 import { Footer } from "@/components/Site";
 import BackgroundRefreshButton, { NALIA_REFRESH_EVENT } from "@/components/BackgroundRefreshButton";
-import { getAuthToken, setAuthToken } from "@/lib/authToken";
+import { useAuthSession } from "@/contexts/AuthContext";
+import { setAuthToken } from "@/lib/authToken";
 import { formatDate, formatMoney, makeId, PLAN_DETAILS, useDemo, type Salon } from "@/lib/demoStore";
+import { saveOnboardingChoice } from "@/lib/onboarding";
 import { showBrowserNotification } from "@/lib/push";
 import { trpcClient } from "@/lib/trpcClient";
 
@@ -49,7 +51,7 @@ type BookingStatusFilter = "all" | "confirmed" | "checked_in" | "cancelled";
 type PaymentStatusFilter = "all" | "validated" | "pending" | "failed";
 type AccountTypeFilter = "all" | "user" | "salon";
 type AccountStatusFilter = "all" | "active" | "pending_approval" | "rejected" | "pin_reset";
-type AuthPhase = "loading" | "setup" | "password" | "otp" | "unlocked";
+type AuthPhase = "loading" | "setup" | "password" | "otp" | "choose" | "unlocked";
 
 type AdminBookingRow = {
   id: number;
@@ -158,35 +160,32 @@ function extractTrpcMessage(error: unknown, fallback: string) {
 }
 
 export default function AdminPage() {
-  const previousTokenRef = useRef<string | null>(null);
-  const [phase, setPhase] = useState<AuthPhase>("loading");
+  const { user: authUser, token: authToken, setAdminSession, logout } = useAuthSession();
+  const { setData } = useDemo();
+  const [phase, setPhase] = useState<AuthPhase>(() =>
+    authUser?.role === "admin" && authToken ? "unlocked" : "loading",
+  );
   const [status, setStatus] = useState<AdminStatus | null>(null);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => authUser?.email || "");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [challenge, setChallenge] = useState<OtpChallenge | null>(null);
-  const [adminUser, setAdminUser] = useState<AdminIdentity | null>(null);
+  const [adminUser, setAdminUser] = useState<AdminIdentity | null>(() =>
+    authUser?.role === "admin" && authToken
+      ? { email: authUser.email || "", verifiedAt: new Date().toISOString() }
+      : null,
+  );
   const [busy, setBusy] = useState(false);
+  const [openingSalon, setOpeningSalon] = useState(false);
   const [statusError, setStatusError] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
 
-  const restorePreviousToken = useCallback(() => {
-    setAuthToken(previousTokenRef.current);
-  }, []);
-
   const lockConsole = useCallback(async (exitHash = false, fullLogout = false) => {
     if (fullLogout) {
-      try {
-        await trpcClient.auth.logout.mutate();
-      } catch {
-        // Ignore network errors on logout
-      }
+      await logout();
       setAuthToken(null);
-      previousTokenRef.current = null;
-    } else {
-      restorePreviousToken();
     }
     setAdminUser(null);
     setChallenge(null);
@@ -204,7 +203,7 @@ export default function AdminPage() {
       window.history.replaceState(null, "", "/");
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
-  }, [restorePreviousToken, status?.setupRequired]);
+  }, [logout, status?.setupRequired]);
 
   const checkAdminStatus = useCallback(async (isActiveRef?: { current: boolean }) => {
     setPhase("loading");
@@ -224,16 +223,69 @@ export default function AdminPage() {
   }, []);
 
   useEffect(() => {
-    previousTokenRef.current = getAuthToken();
+    if (authUser?.role === "admin" && authToken) {
+      setAdminUser(prev => prev ?? { email: authUser.email || "", verifiedAt: new Date().toISOString() });
+      setPhase(prev => (prev === "choose" ? "choose" : "unlocked"));
+      return;
+    }
     const activeRef = { current: true };
     void checkAdminStatus(activeRef);
-
     return () => {
       activeRef.current = false;
-      // Never leave an elevated admin MFA token active in memory after leaving /#admin
-      setAuthToken(previousTokenRef.current);
     };
-  }, [checkAdminStatus]);
+  }, [authToken, authUser?.email, authUser?.role, checkAdminStatus]);
+
+  const handleOpenAdminSalon = useCallback(async () => {
+    setErrorMsg("");
+    setOpeningSalon(true);
+    try {
+      const ensured = await trpcClient.adminAuth.ensureSalon.mutate();
+      const s = ensured.salon;
+      const upperCode = s.code.toUpperCase();
+      setData(prev => {
+        const existing = prev.salons.find(item => item.code.toUpperCase() === upperCode);
+        const mergedSalon: Salon = {
+          id: existing?.id ?? `salon-${s.id}`,
+          dbId: Number.isFinite(Number(s.id)) ? Number(s.id) : existing?.dbId,
+          name: s.name,
+          code: s.code,
+          city: s.city,
+          address: s.address,
+          phone: s.phone,
+          ownerOpenId: ensured.openId,
+          status: s.status,
+          submittedAt: s.submittedAt,
+          subscriptionExpiresAt: s.subscriptionExpiresAt ?? existing?.subscriptionExpiresAt,
+          description: s.description || existing?.description || "",
+          plan: s.plan,
+          requestedPlan: s.requestedPlan,
+          subscriptionExpired: false,
+          canAcceptBookings: true,
+          canAdminChangePlan: false,
+          services: existing?.services ?? [],
+          portfolioCategories: existing?.portfolioCategories ?? [],
+          portfolioPhotos: existing?.portfolioPhotos ?? [],
+          logoUrl: existing?.logoUrl,
+        };
+        const others = prev.salons.filter(item => item.code.toUpperCase() !== upperCode);
+        return {
+          ...prev,
+          activeSalonCode: s.code,
+          salons: [mergedSalon, ...others],
+        };
+      });
+      saveOnboardingChoice("salon");
+      if (typeof window !== "undefined") {
+        window.history.pushState(null, "", "/gestion");
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      }
+    } catch (error) {
+      setErrorMsg(extractTrpcMessage(error, "Impossible d’ouvrir votre espace salon pour le moment."));
+      setPhase("choose");
+    } finally {
+      setOpeningSalon(false);
+    }
+  }, [setData]);
 
   const handleSetupPassword = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -275,15 +327,24 @@ export default function AdminPage() {
         password,
       });
       if (!res.otpRequired) {
-        // Direct server-verified admin session (memory-only JWT) when email OTP provider is not configured
-        setAuthToken(res.token);
+        // Direct server-verified admin session (memory-only JWT shared across Admin & Salon)
+        setAdminSession(res.token, {
+          id: res.user.id,
+          openId: res.user.openId,
+          name: res.user.name,
+          email: res.user.email || email.trim(),
+          phone: null,
+          role: "admin",
+          accountType: "salon",
+          loginMethod: "email",
+        });
         setAdminUser({
           email: res.user.email || email.trim(),
           verifiedAt: res.user.verifiedAt,
         });
         setPassword("");
         setChallenge(null);
-        setPhase("unlocked");
+        setPhase("choose");
         return;
       }
       setChallenge(res);
@@ -312,15 +373,24 @@ export default function AdminPage() {
         challengeId: challenge.challengeId,
         code: cleanCode,
       });
-      // Keep the short-lived MFA Admin JWT in memory ONLY (never in localStorage).
-      setAuthToken(res.token);
+      // Keep the short-lived Admin JWT in memory ONLY (shared across Admin & Salon, never in localStorage).
+      setAdminSession(res.token, {
+        id: res.user.id,
+        openId: res.user.openId,
+        name: res.user.name,
+        email: res.user.email || email.trim(),
+        phone: null,
+        role: "admin",
+        accountType: "salon",
+        loginMethod: "email",
+      });
       setAdminUser({
         email: res.user.email || email.trim(),
         verifiedAt: res.user.verifiedAt,
       });
       setOtpCode("");
       setChallenge(null);
-      setPhase("unlocked");
+      setPhase("choose");
     } catch (error) {
       setErrorMsg(extractTrpcMessage(error, "Code OTP administrateur invalide."));
     } finally {
@@ -332,8 +402,11 @@ export default function AdminPage() {
     return (
       <AdminConsole
         adminUser={adminUser}
+        openingSalon={openingSalon}
+        onOpenSalon={() => { void handleOpenAdminSalon(); }}
         onLock={() => { void lockConsole(false, true); }}
         onSessionExpired={() => {
+          void logout();
           setAuthToken(null);
           setAdminUser(null);
           setChallenge(null);
@@ -367,18 +440,20 @@ export default function AdminPage() {
               <ShieldCheck size={22} />
             </span>
             <div>
-              <span className="eyebrow">ACCÈS RESTREINT</span>
+              <span className="eyebrow">{phase === "choose" ? "SESSION VÉRIFIÉE" : "ACCÈS RESTREINT"}</span>
               <h1>
                 {phase === "setup"
                   ? "Initialiser le mot de passe"
                   : phase === "otp"
                     ? "Vérification par code OTP"
-                    : "Connexion Administrateur"}
+                    : phase === "choose"
+                      ? "Choisir votre espace"
+                      : "Connexion Administrateur"}
               </h1>
             </div>
           </div>
 
-          {status?.emailOtpConfigured !== false ? (
+          {phase !== "choose" && status?.emailOtpConfigured !== false ? (
             <div className="admin-mfa-steps" aria-hidden="true">
               <span className={phase === "password" || phase === "setup" ? "admin-step-active" : "admin-step-done"}>
                 1. Mot de passe
@@ -415,6 +490,54 @@ export default function AdminPage() {
 
           {phase === "loading" && (
             <p className="admin-mfa-muted">Vérification de la configuration serveur…</p>
+          )}
+
+          {phase === "choose" && adminUser && (
+            <div className="admin-choice-block">
+              <p className="admin-mfa-muted">
+                Connecté en tant que <b>{adminUser.email}</b>. Vous pourrez basculer entre vos deux espaces à tout moment.
+              </p>
+              <div className="admin-choice-grid">
+                <button
+                  type="button"
+                  className="admin-choice-btn admin-choice-btn-primary"
+                  onClick={() => setPhase("unlocked")}
+                  disabled={openingSalon}
+                >
+                  <span className="admin-choice-icon" aria-hidden="true">
+                    <ShieldCheck size={20} />
+                  </span>
+                  <span className="admin-choice-copy">
+                    <b>Ouvrir l’espace Admin</b>
+                    <small>Salons, comptes, packs et annonces</small>
+                  </span>
+                  <ArrowRight size={17} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="admin-choice-btn"
+                  onClick={() => { void handleOpenAdminSalon(); }}
+                  disabled={openingSalon}
+                >
+                  <span className="admin-choice-icon" aria-hidden="true">
+                    <Store size={20} />
+                  </span>
+                  <span className="admin-choice-copy">
+                    <b>{openingSalon ? "Ouverture du salon…" : "Ouvrir mon espace Salon"}</b>
+                    <small>Dashboard, planning, offres et carte QR</small>
+                  </span>
+                  <ArrowRight size={17} aria-hidden="true" />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="button button-secondary w-full justify-center"
+                onClick={() => { void lockConsole(false, true); }}
+                disabled={openingSalon}
+              >
+                <LogOut size={14} aria-hidden="true" /> Se déconnecter
+              </button>
+            </div>
           )}
 
           {phase === "setup" && (
@@ -580,11 +703,15 @@ function getLastSixMonths(): { key: string; label: string }[] {
 
 function AdminConsole({
   adminUser,
+  openingSalon,
+  onOpenSalon,
   onLock,
   onSessionExpired,
   onExit,
 }: {
   adminUser: AdminIdentity;
+  openingSalon: boolean;
+  onOpenSalon: () => void;
   onLock: () => void;
   onSessionExpired: () => void;
   onExit: () => void;
@@ -1471,6 +1598,14 @@ function AdminConsole({
         </div>
         <div className="admin-console-actions">
           <BackgroundRefreshButton />
+          <button
+            type="button"
+            className="button button-secondary button-small"
+            onClick={onOpenSalon}
+            disabled={openingSalon}
+          >
+            <Store size={14} aria-hidden="true" /> <span>{openingSalon ? "Ouverture…" : "Mon salon"}</span>
+          </button>
           <button type="button" className="button button-secondary button-small" onClick={onLock}>
             <LogOut size={14} aria-hidden="true" /> <span>Se déconnecter</span>
           </button>

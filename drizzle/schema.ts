@@ -364,6 +364,22 @@ export const salonBlockedRanges = pgTable("salon_blocked_ranges", {
     .notNull(),
 });
 
+export const rateLimitBuckets = pgTable("rate_limit_buckets", {
+  key: varchar("key", { length: 191 }).primaryKey(),
+  count: integer("count").default(1).notNull(),
+  resetAt: timestamp("resetAt", { withTimezone: true }).notNull(),
+});
+
+export const processedWebhookEvents = pgTable("processed_webhook_events", {
+  eventId: varchar("eventId", { length: 191 }).primaryKey(),
+  provider: varchar("provider", { length: 32 }).notNull(),
+  eventType: varchar("eventType", { length: 64 }).notNull(),
+  status: varchar("status", { length: 32 }).notNull(),
+  receivedAt: timestamp("receivedAt", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type Salon = typeof salons.$inferSelect;
@@ -378,3 +394,5 @@ export type AdminAuthChallengeRow = typeof adminAuthChallenges.$inferSelect;
 export type SalonPortfolioPhotoRow = typeof salonPortfolioPhotos.$inferSelect;
 export type SalonStaffRow = typeof salonStaff.$inferSelect;
 export type SalonBlockedRangeRow = typeof salonBlockedRanges.$inferSelect;
+export type RateLimitBucketRow = typeof rateLimitBuckets.$inferSelect;
+export type ProcessedWebhookEventRow = typeof processedWebhookEvents.$inferSelect;

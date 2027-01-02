@@ -15020,3 +15020,123 @@ textarea:focus-visible {
     padding: 24px 18px;
   }
 }
+
+/* Guide d'installation iOS Safari */
+.ios-install-modal {
+  max-width: 390px;
+}
+
+.ios-install-modal h3 {
+  margin: 6px 0 12px;
+  font-size: 1.25rem;
+}
+
+.ios-install-steps {
+  margin: 0 0 18px;
+  padding-left: 20px;
+  display: grid;
+  gap: 8px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--ink-soft, #4b3e35);
+}
+
+/* Double espace Admin & Salon dédié */
+.admin-choice-block {
+  display: grid;
+  gap: 14px;
+}
+
+.admin-choice-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.admin-choice-btn {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 14px;
+  border-radius: 14px;
+  border: 1px solid #e6d7e2;
+  background: #fbf6f3;
+  color: #2f1a29;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.admin-choice-btn:hover:not(:disabled) {
+  border-color: #4a1d3e;
+  background: #f5ebf1;
+  transform: translateY(-1px);
+}
+
+.admin-choice-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.admin-choice-btn-primary {
+  background: #4a1d3e;
+  border-color: #4a1d3e;
+  color: #ffffff;
+}
+
+.admin-choice-btn-primary:hover:not(:disabled) {
+  background: #5c254d;
+  border-color: #5c254d;
+}
+
+.admin-choice-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(74, 29, 62, 0.12);
+  color: #4a1d3e;
+}
+
+.admin-choice-btn-primary .admin-choice-icon {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.admin-choice-copy {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-choice-copy b {
+  font-size: 0.98rem;
+  line-height: 1.25;
+}
+
+.admin-choice-copy small {
+  font-size: 0.82rem;
+  line-height: 1.35;
+  opacity: 0.82;
+}
+
+.profile-menu-row-admin {
+  border-color: rgba(74, 29, 62, 0.28) !important;
+  background: #faf3f7 !important;
+}
+
+.profile-menu-icon-admin {
+  background: #4a1d3e !important;
+  color: #ffffff !important;
+}
+
+@media (max-width: 640px) {
+  .admin-console-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+}
+

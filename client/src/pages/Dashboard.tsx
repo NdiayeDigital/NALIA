@@ -50,7 +50,7 @@ import SalonQrSwipeCard from "@/components/SalonQrSwipeCard";
 import SubscriptionFloat from "@/components/SubscriptionFloat";
 import { useAuthSession } from "@/contexts/AuthContext";
 import { clearOnboardingChoice } from "@/lib/onboarding";
-import { hashPin, verifyPin } from "@/lib/pinSecurity";
+import { hashPin, validateStrictSixDigitPin, verifyPin } from "@/lib/pinSecurity";
 import { formatDateFr, getDakarTodayIso, hhmmToMinutes } from "@/lib/locale";
 import { findFirstFreeManager, isSlotBlocked } from "@/lib/availability";
 import {
@@ -141,11 +141,11 @@ function DashboardInner() {
     navigate("/connexion?next=%2Fgestion");
   };
 
-  const ownedSalons = useMemo(
-    () =>
-      data.salons.filter(item => !item.ownerOpenId || item.ownerOpenId === user?.openId),
-    [data.salons, user?.openId],
-  );
+  const ownedSalons = useMemo(() => {
+    const strict = data.salons.filter(item => item.ownerOpenId && item.ownerOpenId === user?.openId);
+    if (user?.role === "admin" && strict.length > 0) return strict;
+    return data.salons.filter(item => !item.ownerOpenId || item.ownerOpenId === user?.openId);
+  }, [data.salons, user?.openId, user?.role]);
 
   const salon = useMemo(() => {
     const active = data.activeSalonCode
@@ -861,12 +861,12 @@ function DashboardInner() {
   const addManager = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!isPrincipal || !managerName.trim() || managerSlotsUsed >= managerLimit) return;
-    const cleanPin = managerPin.replace(/\D/g, "");
-    if (cleanPin.length < 4 || cleanPin.length > 6) {
-      showToast("Définissez un PIN de 4 à 6 chiffres.");
+    const pinCheck = validateStrictSixDigitPin(managerPin);
+    if (!pinCheck.ok) {
+      showToast(pinCheck.error || "Définissez un PIN sécurisé de 6 chiffres.");
       return;
     }
-    const pinHash = await hashPin(cleanPin);
+    const pinHash = await hashPin(pinCheck.clean);
     const defaultDays = [1, 2, 3, 4, 5, 6];
     const defaultSlots = DEFAULT_SLOTS.slice(0, 6);
     let staffId = `m-${makeId().toLowerCase()}`;
@@ -908,12 +908,12 @@ function DashboardInner() {
   const saveResetPin = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!isPrincipal || !resetPinTarget) return;
-    const cleanPin = resetPinValue.replace(/\D/g, "");
-    if (cleanPin.length < 4 || cleanPin.length > 6) {
-      showToast("Le code PIN doit contenir 4 à 6 chiffres.");
+    const pinCheck = validateStrictSixDigitPin(resetPinValue);
+    if (!pinCheck.ok) {
+      showToast(pinCheck.error || "Le code PIN doit contenir 6 chiffres sécurisés.");
       return;
     }
-    const pinHash = await hashPin(cleanPin);
+    const pinHash = await hashPin(pinCheck.clean);
     if (salon.dbId && !resetPinTarget.id.startsWith("member-")) {
       try {
         await trpcClient.salonDashboard.updateStaff.mutate({
@@ -1349,7 +1349,8 @@ function DashboardInner() {
     subscriptionExpiresAt: salon.subscriptionExpiresAt,
   });
   const isSubscriptionExpired =
-    salon.subscriptionExpired === true || subscriptionState.subscriptionExpired;
+    user?.role !== "admin" &&
+    (salon.subscriptionExpired === true || subscriptionState.subscriptionExpired);
 
   const handleRequestRenewal = async (plan: "monthly" | "annual") => {
     try {
@@ -1758,6 +1759,25 @@ function DashboardInner() {
                     </span>
                     <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
                   </Link>
+
+                  {user?.role === "admin" && (
+                    <button
+                      type="button"
+                      className="profile-menu-row salon-menu-btn profile-menu-row-admin"
+                      onClick={() => {
+                        if (typeof window !== "undefined") {
+                          window.location.hash = "#admin";
+                        }
+                      }}
+                    >
+                      <span className="profile-menu-icon profile-menu-icon-admin" aria-hidden="true"><ShieldCheck size={18} /></span>
+                      <span className="profile-menu-copy">
+                        <b>Passer en espace Admin</b>
+                        <small>Retour direct à la console Super Admin</small>
+                      </span>
+                      <ChevronRight size={18} className="profile-menu-chevron" aria-hidden="true" />
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -2442,14 +2462,15 @@ function DashboardInner() {
                           <option value="Catalogue">Catalogue (offres & galerie)</option>
                         </select>
                       </label>
-                      <label>Code PIN (4–6 chiffres)
+                      <label>Code PIN (6 chiffres)
                         <input
                           required
                           type="password"
                           inputMode="numeric"
-                          pattern="\d{4,6}"
+                          pattern="\d{6}"
+                          minLength={6}
                           maxLength={6}
-                          placeholder="••••"
+                          placeholder="••••••"
                           value={managerPin}
                           onChange={e => setManagerPin(e.target.value.replace(/\D/g, "").slice(0, 6))}
                         />
@@ -2706,14 +2727,15 @@ function DashboardInner() {
             <p className="small-muted">Le code PIN est haché avant enregistrement.</p>
             <form className="stacked-form" onSubmit={saveResetPin} style={{ marginTop: 12 }}>
               <label>
-                Nouveau code PIN (4 à 6 chiffres)
+                Nouveau code PIN (6 chiffres)
                 <input
                   required
                   type="password"
                   inputMode="numeric"
-                  pattern="\d{4,6}"
+                  pattern="\d{6}"
+                  minLength={6}
                   maxLength={6}
-                  placeholder="••••"
+                  placeholder="••••••"
                   className="otp-digit-input"
                   value={resetPinValue}
                   onChange={e => setResetPinValue(e.target.value.replace(/\D/g, "").slice(0, 6))}

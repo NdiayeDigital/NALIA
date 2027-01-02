@@ -42,6 +42,7 @@ import {
   savePushSubscription,
 } from "./webPush";
 import {
+  ensureAdminDedicatedSalon,
   getAdminAuthStatus,
   setupInitialAdminPassword,
   verifyAdminMfaOtp,
@@ -338,6 +339,9 @@ export const appRouter = router({
           if (msg === "INVALID_PIN") {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Le code secret doit contenir exactement 6 chiffres." });
           }
+          if (msg === "WEAK_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Choisissez un code PIN moins prévisible (évitez 000000, 123456 ou les répétitions)." });
+          }
           if (msg === "INVALID_SETUP_TOKEN") {
             throw new TRPCError({ code: "UNAUTHORIZED", message: "La vérification a expiré. Recommencez avec un nouveau code OTP." });
           }
@@ -466,6 +470,9 @@ export const appRouter = router({
           if (msg === "INVALID_PIN") {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Le code secret doit contenir exactement 6 chiffres." });
           }
+          if (msg === "WEAK_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Choisissez un code PIN moins prévisible (évitez 000000, 123456 ou les répétitions)." });
+          }
           if (msg === "INVALID_NAME") {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Indiquez votre prénom et nom." });
           }
@@ -495,6 +502,9 @@ export const appRouter = router({
           const msg = error instanceof Error ? error.message : "UNKNOWN";
           if (msg === "INVALID_PIN") {
             throw new TRPCError({ code: "BAD_REQUEST", message: "Le nouveau code PIN doit contenir exactement 6 chiffres." });
+          }
+          if (msg === "WEAK_PIN") {
+            throw new TRPCError({ code: "BAD_REQUEST", message: "Choisissez un code PIN moins prévisible (évitez 000000, 123456 ou les répétitions)." });
           }
           if (msg === "INVALID_CREDENTIALS") {
             throw new TRPCError({ code: "UNAUTHORIZED", message: "Le code PIN actuel est incorrect." });
@@ -957,6 +967,37 @@ export const appRouter = router({
   salonDashboard: router({
     summary: protectedProcedure.query(async ({ ctx }) => {
       try {
+        if (ctx.user.role === "admin" && ctx.isAdminMfa && ctx.user.email) {
+          const ensured = await ensureAdminDedicatedSalon(ctx.user.email);
+          const activeDb = await getDb();
+          if (!activeDb) {
+            const s = ensured.salon;
+            return {
+              salon: {
+                id: String(s.id),
+                name: s.name,
+                code: s.publicCode,
+                city: s.city,
+                address: s.address ?? "",
+                phone: s.phone ?? "",
+                status: s.status,
+                submittedAt: s.createdAt.toISOString().slice(0, 10),
+                description: s.description ?? "",
+                plan: s.plan,
+                requestedPlan: s.requestedPlan,
+                logoUrl: undefined,
+                ...computeTrialInfo(s.createdAt, s.plan, s.subscriptionExpiresAt),
+                portfolioCategories: [],
+                portfolioPhotos: [],
+                services: [],
+              },
+              services: [],
+              bookings: [],
+              managers: [],
+              blockedRanges: [],
+            };
+          }
+        }
         const { db, salon } = await getOwnedSalonForUser(Number(ctx.user.id));
         const [serviceRows, bookingRows, memberRows, workspaceMap, servicePhotoMap] = await Promise.all([
           db
@@ -1439,14 +1480,39 @@ export const appRouter = router({
   }),
   adminAuth: router({
     status: publicProcedure.query(() => getAdminAuthStatus()),
+    ensureSalon: adminProcedure.mutation(async ({ ctx }) => {
+      if (!ctx.user.email) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Adresse administrateur introuvable." });
+      }
+      const ensured = await ensureAdminDedicatedSalon(ctx.user.email);
+      const s = ensured.salon;
+      return {
+        ownerUserId: ensured.ownerUserId,
+        openId: ensured.openId,
+        salon: {
+          id: String(s.id),
+          code: s.publicCode,
+          name: s.name,
+          city: s.city,
+          address: s.address ?? "",
+          phone: s.phone ?? "",
+          description: s.description ?? "",
+          status: s.status,
+          plan: s.plan,
+          requestedPlan: s.requestedPlan,
+          submittedAt: s.createdAt.toISOString().slice(0, 10),
+          subscriptionExpiresAt: s.subscriptionExpiresAt ? s.subscriptionExpiresAt.toISOString() : undefined,
+        },
+      };
+    }),
     setupPassword: publicProcedure
       .input(z.object({
         email: z.string().trim().email().max(254),
         password: z.string().min(10).max(160),
       }))
-      .mutation(({ input, ctx }) => {
+      .mutation(async ({ input, ctx }) => {
         try {
-          return setupInitialAdminPassword({
+          return await setupInitialAdminPassword({
             email: input.email,
             password: input.password,
             ip: getClientIp(ctx.req),

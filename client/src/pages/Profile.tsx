@@ -469,7 +469,25 @@ function ProfileInner() {
             </div>
           </div>
           <div className="profile-hero-actions">
-            <Link href="/ticket" className="button button-primary button-small">
+            {user?.role === "admin" && (
+              <>
+                <button
+                  type="button"
+                  className="button button-primary button-small"
+                  onClick={() => {
+                    if (typeof window !== "undefined") {
+                      window.location.hash = "#admin";
+                    }
+                  }}
+                >
+                  <ShieldCheck size={14} /> Passer en espace Admin
+                </button>
+                <Link href="/gestion" className="button button-secondary button-small">
+                  <Store size={14} /> Mon salon
+                </Link>
+              </>
+            )}
+            <Link href="/ticket" className={`button ${user?.role === "admin" ? "button-secondary" : "button-primary"} button-small`}>
               <QrCode size={14} /> Mon ticket
             </Link>
             <Link href="/salon" className="button button-secondary button-small">

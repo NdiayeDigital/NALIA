@@ -1,10 +1,12 @@
-const CACHE = "nalia-v10";
+const CACHE = "nalia-v11";
 const APP_SHELL = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
-  "/icon.svg",
-  "/brand/nalia-app-icon.png",
+  "/pwa-192x192.png",
+  "/pwa-512x512.png",
+  "/pwa-maskable-512x512.png",
+  "/apple-touch-icon.png",
   "/brand/nalia-wordmark.png",
 ];
 
@@ -89,8 +91,8 @@ function displayNaliaNotification(payload) {
 
   return self.registration.showNotification(title, {
     body,
-    icon: "/brand/nalia-app-icon.png",
-    badge: "/brand/nalia-app-icon.png",
+    icon: "/pwa-192x192.png",
+    badge: "/pwa-192x192.png",
     vibrate: [200, 100, 200],
     tag,
     renotify: true,

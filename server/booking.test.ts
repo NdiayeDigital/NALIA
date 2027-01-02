@@ -350,9 +350,29 @@ describe("salons & bookings lifecycle + notification filtering", () => {
 
   it("marque mustChangePin après reset admin puis l’efface quand l’utilisateur change son PIN", async () => {
     const phone = "+221778887766";
+    await expect(
+      registerPendingAccount({
+        phone,
+        pin: "123456",
+        name: "Cliente PIN Faible",
+        accountType: "user",
+        ip: "127.0.0.1",
+      }),
+    ).rejects.toThrow("WEAK_PIN");
+
+    await expect(
+      registerPendingAccount({
+        phone,
+        pin: "000000",
+        name: "Cliente PIN Faible",
+        accountType: "user",
+        ip: "127.0.0.1",
+      }),
+    ).rejects.toThrow("WEAK_PIN");
+
     await registerPendingAccount({
       phone,
-      pin: "112233",
+      pin: "592847",
       name: "Cliente Reset Test",
       accountType: "user",
       ip: "127.0.0.1",
@@ -360,20 +380,25 @@ describe("salons & bookings lifecycle + notification filtering", () => {
     await setAccountStatusByAdmin({ openId: `phone:${phone}`, status: "active" });
 
     // Admin resets PIN to temporary value
-    const afterReset = await resetAccountPinByAdmin({ openId: `phone:${phone}`, pin: "654321" });
+    const afterReset = await resetAccountPinByAdmin({ openId: `phone:${phone}`, pin: "738294" });
     expect(afterReset.mustChangePin).toBe(true);
 
     // Login with temporary PIN exposes mustChangePin === true
-    const tempLogin = await loginWithPhonePin({ phone, pin: "654321", ip: "127.0.0.1" });
+    const tempLogin = await loginWithPhonePin({ phone, pin: "738294", ip: "127.0.0.1" });
     expect(tempLogin.user.mustChangePin).toBe(true);
     expect((await verifyBearerToken(`Bearer ${tempLogin.token}`))?.mustChangePin).toBe(true);
 
-    // User sets their own new PIN
+    // User cannot pick a weak PIN when changing
+    await expect(
+      changeOwnPin({ openId: `phone:${phone}`, newPin: "112233", ip: "127.0.0.1" }),
+    ).rejects.toThrow("WEAK_PIN");
+
+    // User sets their own new strong PIN
     const changed = await changeOwnPin({ openId: `phone:${phone}`, newPin: "908070", ip: "127.0.0.1" });
     expect(changed.mustChangePin).toBe(false);
 
     // Temporary PIN no longer works; new PIN logs in with mustChangePin === false
-    await expect(loginWithPhonePin({ phone, pin: "654321", ip: "127.0.0.1" })).rejects.toThrow("INVALID_CREDENTIALS");
+    await expect(loginWithPhonePin({ phone, pin: "738294", ip: "127.0.0.1" })).rejects.toThrow("INVALID_CREDENTIALS");
     const finalLogin = await loginWithPhonePin({ phone, pin: "908070", ip: "127.0.0.1" });
     expect(finalLogin.user.mustChangePin).toBe(false);
   });
@@ -991,6 +1016,29 @@ describe("étapes 1 à 3 : durée serveur, staffId obligatoire et anti-chevauche
     });
     expect(rebooked.reference).toBeTruthy();
     expect(rebooked.staffId).toBe(staff.id);
+  });
+
+  it("crée un salon dédié permanent pour l’admin avec un openId borné à 64 caractères", async () => {
+    const {
+      buildAdminOwnerOpenId,
+      ensureAdminDedicatedSalon,
+      verifyAdminMfaToken,
+    } = await import("./adminAuth");
+    const longEmail = `${"superlongadminprefix".repeat(4)}@example.com`;
+    const longOpenId = buildAdminOwnerOpenId(longEmail);
+    expect(longOpenId.length).toBeLessThanOrEqual(64);
+    expect(longOpenId.startsWith("admin:")).toBe(true);
+
+    const first = await ensureAdminDedicatedSalon("admin-salon@nalia.sn");
+    const second = await ensureAdminDedicatedSalon("admin-salon@nalia.sn");
+    expect(first.openId).toBe(second.openId);
+    expect(first.salon.publicCode).toBe(second.salon.publicCode);
+    expect(first.salon.status).toBe("approved");
+    expect(first.salon.plan).toBe("annual");
+    expect(first.salon.subscriptionExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+
+    // A non-admin Bearer token must never pass verifyAdminMfaToken
+    expect(await verifyAdminMfaToken("Bearer not-a-valid-admin-jwt")).toBeNull();
   });
 });
 

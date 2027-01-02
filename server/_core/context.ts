@@ -1,6 +1,6 @@
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
 import type { User } from "../../drizzle/schema";
-import { verifyAdminMfaToken } from "../adminAuth";
+import { resolveAdminOwnerId, verifyAdminMfaToken } from "../adminAuth";
 import { verifyBearerToken } from "../otpAuth";
 
 export type AuthenticatedUser = User;
@@ -18,22 +18,28 @@ export async function createContext(
   const authHeader = opts.req.headers.authorization;
   const now = new Date();
 
-  // Admin endpoints strictly require a dedicated MFA-verified JWT (password + email OTP).
+  // Admin endpoints strictly require a dedicated verified admin JWT (password + optional email OTP).
   const adminUser = await verifyAdminMfaToken(authHeader);
   if (adminUser) {
+    const resolvedOwner = adminUser.email
+      ? await resolveAdminOwnerId(adminUser.email).catch(() => ({
+          id: adminUser.id,
+          openId: adminUser.openId,
+        }))
+      : { id: adminUser.id, openId: adminUser.openId };
     return {
       req: opts.req,
       res: opts.res,
       isAdminMfa: true,
       user: {
-        id: adminUser.id,
-        openId: adminUser.openId,
+        id: resolvedOwner.id,
+        openId: resolvedOwner.openId,
         name: adminUser.name,
         email: adminUser.email,
         phone: adminUser.phone,
         pinSalt: null,
         pinHash: null,
-        accountType: "user",
+        accountType: "salon",
         accountStatus: "active",
         loginMethod: adminUser.loginMethod,
         teamRole: null,

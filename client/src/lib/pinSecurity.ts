@@ -2,13 +2,15 @@
 // PINs are never stored in plaintext inside localStorage.
 // Backward-compatible verification is preserved for existing v1 SHA-256 hashes.
 
+export { isWeakSixDigitPin, validateStrictSixDigitPin } from "@shared/pinPolicy";
+
 const PBKDF2_ITERATIONS = 100_000;
 const PBKDF2_PREFIX = "pbkdf2v2";
 
 export async function hashPin(pin: string, existingSaltHex?: string): Promise<string> {
   const clean = pin.replace(/\D/g, "");
   if (clean.length < 4 || clean.length > 6) {
-    throw new Error("Le code PIN doit contenir entre 4 et 6 chiffres.");
+    throw new Error("Le code PIN doit contenir exactement 6 chiffres.");
   }
   const saltBytes = existingSaltHex
     ? hexToBytes(existingSaltHex)

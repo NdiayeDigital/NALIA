@@ -37,19 +37,25 @@ export function Header({ active = "" }: { active?: string }) {
   const { isAuthenticated, user, logout } = useAuthSession();
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [installed, setInstalled] = useState(false);
+  const [isIos, setIsIos] = useState(false);
+  const [showIosGuide, setShowIosGuide] = useState(false);
   const [online, setOnline] = useState(typeof navigator === "undefined" ? true : navigator.onLine);
 
   useEffect(() => {
     const capture = (event: Event) => { event.preventDefault(); setInstallPrompt(event as BeforeInstallPromptEvent); };
-    const onInstalled = () => { setInstalled(true); setInstallPrompt(null); };
+    const onInstalled = () => { setInstalled(true); setInstallPrompt(null); setShowIosGuide(false); };
     const onOnline = () => setOnline(true);
     const onOffline = () => setOnline(false);
     window.addEventListener("beforeinstallprompt", capture);
     window.addEventListener("appinstalled", onInstalled);
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
-    const standalone = window.matchMedia?.("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone;
+    const standalone = window.matchMedia?.("(display-mode: standalone)").matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
     if (standalone) setInstalled(true);
+    const ua = (navigator.userAgent || "").toLowerCase();
+    const isIosDevice = /iphone|ipad|ipod/.test(ua);
+    const isSafari = /safari/.test(ua) && !/crios|fxios|edgios|opios/.test(ua);
+    setIsIos(isIosDevice && isSafari);
     return () => {
       window.removeEventListener("beforeinstallprompt", capture);
       window.removeEventListener("appinstalled", onInstalled);
@@ -71,6 +77,7 @@ export function Header({ active = "" }: { active?: string }) {
   };
 
   return (
+    <>
     <header className="site-header">
       <div className="header-inner">
         <Brand />
@@ -82,7 +89,16 @@ export function Header({ active = "" }: { active?: string }) {
         </nav>
         <div className="header-actions">
           {!online && <span className="offline-pill" aria-live="polite"><WifiOff size={14} /> <span>Hors ligne</span></span>}
-          {installPrompt && !installed && <button type="button" className="icon-label install-button" onClick={install}><Download size={15} /> <span>Installer</span></button>}
+          {!installed && installPrompt && (
+            <button type="button" className="icon-label install-button" onClick={install} aria-label="Installer l’application NALIA">
+              <Download size={15} /> <span>Installer</span>
+            </button>
+          )}
+          {!installed && !installPrompt && isIos && (
+            <button type="button" className="icon-label install-button" onClick={() => setShowIosGuide(true)} aria-label="Installer NALIA sur iPhone">
+              <Download size={15} /> <span>Installer</span>
+            </button>
+          )}
           {installed && <span className="icon-label installed-pill"><Smartphone size={15} /> <span>Installée</span></span>}
           <BackgroundRefreshButton />
           <NotificationsBell audience="client" />
@@ -113,6 +129,33 @@ export function Header({ active = "" }: { active?: string }) {
         </div>
       </div>
     </header>
+    {showIosGuide && (
+      <div className="modal-backdrop" role="presentation" onClick={() => setShowIosGuide(false)}>
+        <section
+          className="scan-modal ios-install-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ios-install-title"
+          onClick={e => e.stopPropagation()}
+        >
+          <span className="eyebrow">Application mobile · iPhone</span>
+          <h3 id="ios-install-title">Installer NALIA sur votre écran d’accueil</h3>
+          <ol className="ios-install-steps">
+            <li>Touchez le bouton <b>Partager</b> en bas de Safari.</li>
+            <li>Faites défiler puis choisissez <b>Sur l’écran d’accueil</b>.</li>
+            <li>Appuyez sur <b>Ajouter</b> : NALIA s’ouvrira comme une vraie application.</li>
+          </ol>
+          <button
+            type="button"
+            className="button button-primary button-wide"
+            onClick={() => setShowIosGuide(false)}
+          >
+            Compris
+          </button>
+        </section>
+      </div>
+    )}
+    </>
   );
 }
 

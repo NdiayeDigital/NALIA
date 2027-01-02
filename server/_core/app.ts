@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import express from "express";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { eq } from "drizzle-orm";
-import { salons } from "../../drizzle/schema";
+import { processedWebhookEvents, salons } from "../../drizzle/schema";
 import { filterNotificationsForViewer } from "../booking";
 import { getDb, safeDbErrorCode } from "../db";
 import { verifyAdminMfaToken } from "../adminAuth";
@@ -11,6 +11,52 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { ENV } from "./env";
 import { notificationEmitter, runDueRemindersTick, type BroadcastNotification } from "../notificationsHub";
+
+const seenWebhookIdsMemory = new Set<string>();
+const MAX_SEEN_WEBHOOK_IDS = 5_000;
+const WEBHOOK_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+const PRODUCTION_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: wss:; worker-src 'self' blob:; frame-src 'self' https://link.saspay.me; object-src 'none'; base-uri 'self'; form-action 'self' https://link.saspay.me";
+
+async function recordWebhookEventOnce(input: {
+  eventId: string;
+  provider: string;
+  eventType: string;
+  status: string;
+}): Promise<boolean> {
+  const db = await getDb();
+  if (!db) {
+    if (seenWebhookIdsMemory.has(input.eventId)) return false;
+    if (seenWebhookIdsMemory.size >= MAX_SEEN_WEBHOOK_IDS) {
+      const first = seenWebhookIdsMemory.values().next().value;
+      if (first) seenWebhookIdsMemory.delete(first);
+    }
+    seenWebhookIdsMemory.add(input.eventId);
+    return true;
+  }
+  try {
+    const inserted = await db
+      .insert(processedWebhookEvents)
+      .values({
+        eventId: input.eventId.slice(0, 191),
+        provider: input.provider.slice(0, 32),
+        eventType: input.eventType.slice(0, 64),
+        status: input.status.slice(0, 32),
+      })
+      .onConflictDoNothing({ target: processedWebhookEvents.eventId })
+      .returning({ eventId: processedWebhookEvents.eventId });
+    return inserted.length > 0;
+  } catch (error) {
+    // Graceful fallback before migration 0010 is executed in Supabase
+    if (safeDbErrorCode(error) === "42P01") {
+      if (seenWebhookIdsMemory.has(input.eventId)) return false;
+      seenWebhookIdsMemory.add(input.eventId);
+      return true;
+    }
+    throw error;
+  }
+}
 
 export function createApiApp() {
   const app = express();
@@ -26,6 +72,9 @@ export function createApiApp() {
     res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
     if (ENV.isProduction || req.headers["x-forwarded-proto"] === "https") {
       res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    }
+    if (ENV.isProduction) {
+      res.setHeader("Content-Security-Policy", PRODUCTION_CSP);
     }
     if (req.path === "/sw.js" || req.path.startsWith("/api/")) {
       res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -84,11 +133,11 @@ export function createApiApp() {
     next();
   });
 
-  // SasPay payment webhook (raw body HMAC-SHA256 verification)
+  // SasPay payment webhook (raw body HMAC-SHA256 verification + replay & idempotency guard)
   app.post(
     "/api/webhooks/saspay",
     express.raw({ type: "application/json", limit: "256kb" }),
-    (req, res) => {
+    async (req, res) => {
       const secret = process.env.SASPAY_WEBHOOK_SECRET?.trim();
       if (!secret) {
         return res.status(503).json({ error: "Service de notification indisponible." });
@@ -101,6 +150,24 @@ export function createApiApp() {
       if (!sigHeader || rawBody.length === 0) {
         return res.status(401).json({ error: "Signature manquante." });
       }
+
+      // Optional timestamp replay guard when provider includes a timestamp header
+      const tsHeader =
+        (typeof req.headers["x-saspay-timestamp"] === "string" && req.headers["x-saspay-timestamp"]) ||
+        (typeof req.headers["x-webhook-timestamp"] === "string" && req.headers["x-webhook-timestamp"]) ||
+        "";
+      if (tsHeader) {
+        const parsedTs = Number(tsHeader);
+        const tsMs = Number.isFinite(parsedTs)
+          ? parsedTs < 10_000_000_000
+            ? parsedTs * 1000
+            : parsedTs
+          : Date.parse(tsHeader);
+        if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > WEBHOOK_MAX_CLOCK_SKEW_MS) {
+          return res.status(401).json({ error: "Horodatage expiré." });
+        }
+      }
+
       const expectedHex = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
       const providedHex = sigHeader.replace(/^sha256=/i, "").trim().toLowerCase();
       if (!/^[0-9a-f]+$/.test(providedHex)) {
@@ -111,11 +178,37 @@ export function createApiApp() {
       if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
         return res.status(401).json({ error: "Signature invalide." });
       }
+
       try {
-        const event = JSON.parse(rawBody.toString("utf8")) as { event?: string; status?: string };
-        console.info("[SasPay webhook]", typeof event.event === "string" ? event.event.slice(0, 40) : "unknown", typeof event.status === "string" ? event.status.slice(0, 24) : "n/a");
+        const event = JSON.parse(rawBody.toString("utf8")) as {
+          id?: string;
+          event_id?: string;
+          reference?: string;
+          event?: string;
+          status?: string;
+        };
+        const eventType = typeof event.event === "string" ? event.event.slice(0, 64) : "unknown";
+        const status = typeof event.status === "string" ? event.status.slice(0, 32) : "n/a";
+        const rawEventId =
+          (typeof event.id === "string" && event.id.trim()) ||
+          (typeof event.event_id === "string" && event.event_id.trim()) ||
+          (typeof event.reference === "string" && `${event.reference.trim()}:${status}`) ||
+          `sha256:${crypto.createHash("sha256").update(rawBody).digest("hex")}`;
+
+        const isFresh = await recordWebhookEventOnce({
+          eventId: `saspay:${rawEventId}`,
+          provider: "saspay",
+          eventType,
+          status,
+        });
+        if (!isFresh) {
+          return res.status(200).json({ received: true, duplicate: true });
+        }
+
+        console.info("[SasPay webhook]", eventType, status);
         return res.status(200).json({ received: true });
-      } catch {
+      } catch (error) {
+        console.error(`[SasPay webhook] failed (${safeDbErrorCode(error)})`);
         return res.status(400).json({ error: "Charge utile invalide." });
       }
     },
